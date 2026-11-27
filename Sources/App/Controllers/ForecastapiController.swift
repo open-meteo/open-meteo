@@ -870,6 +870,9 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
     case chmi_aladin_central_europe_2km
     case chmi_aladin_seamless
 
+    case arso_aladin_slovenia_4km
+    case arso_aladin_seamless
+
     case cma_grapes_global
 
     case bom_access_global
@@ -1847,6 +1850,16 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return .init(primary: [
                 .domain(ChmiDomain.aladin_central_europe_2km, ChmiVariable.self),
                 .domain(ChmiDomain.aladin_cz_1km, ChmiSurfaceVariable.self)
+            ], secondary: [
+                .domain(EcmwfDomain.ifs025_ensemble, ProbabilityVariable.self),
+                .domain(EcmwfDomain.ifs025, EcmwfIfsVariable.self),
+                .domain(EcmwfEcpdsDomain.ifs, EcmwfEcdpsIfsVariable.self)
+            ], requirePrimaryCoverage: true)
+        case .arso_aladin_slovenia_4km:
+            return .single(ArsoDomain.aladin_slovenia_4km, ArsoVariable.self)
+        case .arso_aladin_seamless:
+            return .init(primary: [
+                .domain(ArsoDomain.aladin_slovenia_4km, ArsoVariable.self)
             ], secondary: [
                 .domain(EcmwfDomain.ifs025_ensemble, ProbabilityVariable.self),
                 .domain(EcmwfDomain.ifs025, EcmwfIfsVariable.self),

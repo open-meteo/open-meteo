@@ -660,6 +660,8 @@ paths:
                 - geosphere_seamless
                 - geosphere_arome_austria
                 - geosphere_claef_austria
+                - arso_aladin_seamless
+                - arso_aladin_slovenia_4km
       responses:
         '200':
           description: OK

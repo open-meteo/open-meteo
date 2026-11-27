@@ -169,6 +169,8 @@ enum DomainRegistry: String, CaseIterable {
     case chmi_aladin_cz_1km
     case chmi_aladin_central_europe_2km
 
+    case arso_aladin_slovenia_4km
+
     case nasa_imerg_daily
 
     case cma_grapes_global
@@ -493,6 +495,8 @@ enum DomainRegistry: String, CaseIterable {
             return ChmiDomain.aladin_cz_1km
         case .chmi_aladin_central_europe_2km:
             return ChmiDomain.aladin_central_europe_2km
+        case .arso_aladin_slovenia_4km:
+            return ArsoDomain.aladin_slovenia_4km
         case .nasa_imerg_daily:
             return SatelliteDomain.imerg_daily
         case .cmip_CMCC_CM2_VHR4:

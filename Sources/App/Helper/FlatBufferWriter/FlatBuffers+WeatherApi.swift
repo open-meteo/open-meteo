@@ -1231,6 +1231,9 @@ extension MultiDomains {
             return .chmiAladinCentralEurope2km
         case .chmi_aladin_seamless:
             return .chmiAladinSeamless
+        case .arso_aladin_slovenia_4km, .arso_aladin_seamless:
+            // TODO: add ARSO ALADIN model identifiers to the SDK.
+            return .undefined
         case .era5_seamless, .copernicus_era5_seamless:
             return .era5Seamless
         case .era5, .copernicus_era5:

@@ -63,6 +63,7 @@ Commands:
                  download-cma Download a specified CMA model run
                download-cmip6 Download CMIP6 data and convert
                  download-dem Convert digital elevation model
+                download-arso Download ARSO Slovenia ALADIN model
                  download-dmi Download Dmi models
              download-dwd-sis Download DWD satellite radiation data
                download-ecmwf Download a specified ecmwf model run
