@@ -153,48 +153,115 @@ struct ArsoPressureVariable: PressureVariableRespresentable, GenericVariable, Ha
 /// Combined surface and pressure level variables for ARSO ALADIN.
 typealias ArsoVariable = SurfaceAndPressureVariable<ArsoSurfaceVariable, ArsoPressureVariable>
 
-/// GRIB1 parameter mapping metadata for an ARSO ALADIN message.
+/// Variables published by the hourly 1 km ARSO INCA nowcast (`nowcast_yyyyMMdd-HHmm.zip`).
+enum ArsoIncaVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+    case temperature_2m
+    case wind_u_component_10m
+    case wind_v_component_10m
+
+    private var surface: ArsoSurfaceVariable {
+        switch self {
+        case .temperature_2m: return .temperature_2m
+        case .wind_u_component_10m: return .wind_u_component_10m
+        case .wind_v_component_10m: return .wind_v_component_10m
+        }
+    }
+
+    var storePreviousForecast: Bool { surface.storePreviousForecast }
+    var omFileName: (file: String, level: Int) { (rawValue, 0) }
+    var scalefactor: Float { surface.scalefactor }
+    var interpolation: ReaderInterpolation { surface.interpolation }
+    var unit: SiUnit { surface.unit }
+    var isElevationCorrectable: Bool { surface.isElevationCorrectable }
+}
+
+/// Variables published by the 30-minute 1 km ARSO INCA nowcast (`nowcast_30min_yyyyMMdd-HHmm.zip`).
+enum ArsoInca30MinVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+    case precipitation
+    case cloud_cover
+
+    private var surface: ArsoSurfaceVariable {
+        switch self {
+        case .precipitation: return .precipitation
+        case .cloud_cover: return .cloud_cover
+        }
+    }
+
+    var storePreviousForecast: Bool { surface.storePreviousForecast }
+    var omFileName: (file: String, level: Int) { (rawValue, 0) }
+    var scalefactor: Float { surface.scalefactor }
+    var interpolation: ReaderInterpolation { surface.interpolation }
+    var unit: SiUnit { surface.unit }
+    var isElevationCorrectable: Bool { surface.isElevationCorrectable }
+}
+
+/// GRIB1 parameter mapping metadata for an ARSO ALADIN or INCA message.
 struct ArsoGribParameter {
     let variable: ArsoVariable
     let multiplyAdd: (multiply: Float, add: Float)?
     let isAccumulated: Bool
 
-    /// Map GRIB1 `indicatorOfParameter`, `typeOfLevel`, and `level` to an Open-Meteo variable.
-    static func fromGrib(indicatorOfParameter: Int, typeOfLevel: String, level: Int) -> ArsoGribParameter? {
-        switch (indicatorOfParameter, typeOfLevel, level) {
-        case (11, "heightAboveGround", 2):
-            return .init(variable: .surface(.temperature_2m), multiplyAdd: (1, -273.15), isAccumulated: false)
-        case (52, "heightAboveGround", 2):
-            // ALADIN GRIB1 encodes relative humidity as a 0..1 fraction.
-            return .init(variable: .surface(.relative_humidity_2m), multiplyAdd: (100, 0), isAccumulated: false)
-        case (33, "heightAboveGround", 10):
-            return .init(variable: .surface(.wind_u_component_10m), multiplyAdd: nil, isAccumulated: false)
-        case (34, "heightAboveGround", 10):
-            return .init(variable: .surface(.wind_v_component_10m), multiplyAdd: nil, isAccumulated: false)
-        case (2, "meanSea", 0):
-            return .init(variable: .surface(.pressure_msl), multiplyAdd: (1.0 / 100.0, 0), isAccumulated: false)
-        case (71, "surface", 0):
-            // ALADIN GRIB1 encodes total cloud cover as a 0..1 fraction.
-            return .init(variable: .surface(.cloud_cover), multiplyAdd: (100, 0), isAccumulated: false)
-        case (61, "surface", 0):
-            return .init(variable: .surface(.precipitation), multiplyAdd: nil, isAccumulated: true)
-        case (_, "isobaricInhPa", _) where ArsoDomain.pressureLevels.contains(level):
-            switch indicatorOfParameter {
-            case 11:
-                return .init(variable: .pressure(.init(variable: .temperature, level: level)), multiplyAdd: (1, -273.15), isAccumulated: false)
-            case 52:
-                return .init(variable: .pressure(.init(variable: .relative_humidity, level: level)), multiplyAdd: (100, 0), isAccumulated: false)
-            case 6:
-                return .init(variable: .pressure(.init(variable: .geopotential_height, level: level)), multiplyAdd: (1 / 9.80665, 0), isAccumulated: false)
-            case 33:
-                return .init(variable: .pressure(.init(variable: .wind_u_component, level: level)), multiplyAdd: nil, isAccumulated: false)
-            case 34:
-                return .init(variable: .pressure(.init(variable: .wind_v_component, level: level)), multiplyAdd: nil, isAccumulated: false)
+    /// Map GRIB1 `indicatorOfParameter`, `typeOfLevel`, and `level` for the given `ArsoDomain`.
+    static func fromGrib(domain: ArsoDomain = .aladin_slovenia_4km, indicatorOfParameter: Int, typeOfLevel: String, level: Int) -> ArsoGribParameter? {
+        switch domain {
+        case .aladin_slovenia_4km:
+            switch (indicatorOfParameter, typeOfLevel, level) {
+            case (11, "heightAboveGround", 2):
+                return .init(variable: .surface(.temperature_2m), multiplyAdd: (1, -273.15), isAccumulated: false)
+            case (52, "heightAboveGround", 2):
+                // ALADIN GRIB1 encodes relative humidity as a 0..1 fraction.
+                return .init(variable: .surface(.relative_humidity_2m), multiplyAdd: (100, 0), isAccumulated: false)
+            case (33, "heightAboveGround", 10):
+                return .init(variable: .surface(.wind_u_component_10m), multiplyAdd: nil, isAccumulated: false)
+            case (34, "heightAboveGround", 10):
+                return .init(variable: .surface(.wind_v_component_10m), multiplyAdd: nil, isAccumulated: false)
+            case (2, "meanSea", 0):
+                return .init(variable: .surface(.pressure_msl), multiplyAdd: (1.0 / 100.0, 0), isAccumulated: false)
+            case (71, "surface", 0):
+                // ALADIN GRIB1 encodes total cloud cover as a 0..1 fraction.
+                return .init(variable: .surface(.cloud_cover), multiplyAdd: (100, 0), isAccumulated: false)
+            case (61, "surface", 0):
+                return .init(variable: .surface(.precipitation), multiplyAdd: nil, isAccumulated: true)
+            case (_, "isobaricInhPa", _) where ArsoDomain.pressureLevels.contains(level):
+                switch indicatorOfParameter {
+                case 11:
+                    return .init(variable: .pressure(.init(variable: .temperature, level: level)), multiplyAdd: (1, -273.15), isAccumulated: false)
+                case 52:
+                    return .init(variable: .pressure(.init(variable: .relative_humidity, level: level)), multiplyAdd: (100, 0), isAccumulated: false)
+                case 6:
+                    return .init(variable: .pressure(.init(variable: .geopotential_height, level: level)), multiplyAdd: (1 / 9.80665, 0), isAccumulated: false)
+                case 33:
+                    return .init(variable: .pressure(.init(variable: .wind_u_component, level: level)), multiplyAdd: nil, isAccumulated: false)
+                case 34:
+                    return .init(variable: .pressure(.init(variable: .wind_v_component, level: level)), multiplyAdd: nil, isAccumulated: false)
+                default:
+                    return nil
+                }
             default:
                 return nil
             }
-        default:
-            return nil
+        case .inca_slovenia_1km:
+            switch (indicatorOfParameter, typeOfLevel, level) {
+            case (11, "heightAboveGround", 2):
+                return .init(variable: .surface(.temperature_2m), multiplyAdd: (1, -273.15), isAccumulated: false)
+            case (33, "heightAboveGround", 10):
+                return .init(variable: .surface(.wind_u_component_10m), multiplyAdd: nil, isAccumulated: false)
+            case (34, "heightAboveGround", 10):
+                return .init(variable: .surface(.wind_v_component_10m), multiplyAdd: nil, isAccumulated: false)
+            default:
+                return nil
+            }
+        case .inca_slovenia_1km_30min:
+            switch (indicatorOfParameter, typeOfLevel, level) {
+            case (61, "surface", 0):
+                // INCA 30-min precipitation is already per 30-minute step (not accumulated from run start).
+                return .init(variable: .surface(.precipitation), multiplyAdd: nil, isAccumulated: false)
+            case (149, "surface", 0):
+                // WMO/ARSO table2Version=219 param 149 is clear-sky fraction ("odprtost neba") in 0..100%.
+                return .init(variable: .surface(.cloud_cover), multiplyAdd: (-1, 100), isAccumulated: false)
+            default:
+                return nil
+            }
         }
     }
 }

@@ -31,6 +31,29 @@ import Testing
 
         let resolved = try await DomainRegistry.arso_aladin_slovenia_4km.getDomain()
         #expect(resolved?.domainRegistry == .arso_aladin_slovenia_4km)
+
+        let inca = ArsoDomain.inca_slovenia_1km
+        #expect(inca.domainRegistry == .arso_inca_slovenia_1km)
+        #expect(inca.domainRegistryStatic == nil)
+        #expect(inca.dtSeconds == 3600)
+        #expect(inca.updateIntervalSeconds == 3600)
+        #expect(inca.omFileLength == 48)
+        #expect(inca.grid.nx == 401)
+        #expect(inca.grid.ny == 301)
+        let incaSw = inca.grid.getCoordinates(gridpoint: 0)
+        #expect(abs(incaSw.latitude - 44.688) < 0.001)
+        #expect(abs(incaSw.longitude - 12.235) < 0.001)
+        #expect(inca.grid.findPoint(lat: 46.0569, lon: 14.5058) != nil)
+        #expect(inca.grid.findPoint(lat: 52.52, lon: 13.41) == nil)
+        #expect(try await DomainRegistry.arso_inca_slovenia_1km.getDomain()?.domainRegistry == .arso_inca_slovenia_1km)
+
+        let inca30 = ArsoDomain.inca_slovenia_1km_30min
+        #expect(inca30.domainRegistry == .arso_inca_slovenia_1km_30min)
+        #expect(inca30.domainRegistryStatic == nil)
+        #expect(inca30.dtSeconds == 1800)
+        #expect(inca30.updateIntervalSeconds == 1800)
+        #expect(inca30.omFileLength == 96)
+        #expect(try await DomainRegistry.arso_inca_slovenia_1km_30min.getDomain()?.domainRegistry == .arso_inca_slovenia_1km_30min)
     }
 
     @Test func archiveUrlFormatting() {
@@ -38,6 +61,15 @@ import Testing
         let domain = ArsoDomain.aladin_slovenia_4km
         #expect(domain.zipFileName(run: run) == "nwp_20261127-1200.zip")
         #expect(domain.zipUrl(run: run) == "https://meteo.arso.gov.si/uploads/probase/www/model/data/nwp_20261127-1200.zip")
+
+        let incaRun = Timestamp(2026, 11, 27, 19, 30)
+        let inca = ArsoDomain.inca_slovenia_1km
+        #expect(inca.zipFileName(run: incaRun) == "nowcast_20261127-1900.zip")
+        #expect(inca.zipUrl(run: incaRun) == "https://meteo.arso.gov.si/uploads/probase/www/nowcast/data/nowcast_20261127-1900.zip")
+
+        let inca30 = ArsoDomain.inca_slovenia_1km_30min
+        #expect(inca30.zipFileName(run: incaRun) == "nowcast_30min_20261127-1930.zip")
+        #expect(inca30.zipUrl(run: incaRun) == "https://meteo.arso.gov.si/uploads/probase/www/nowcast/data/nowcast_30min_20261127-1930.zip")
     }
 
     @Test func variableDefinitionsAndGribMapping() throws {
@@ -105,6 +137,30 @@ import Testing
         // RawValue round-trip
         #expect(ArsoVariable(rawValue: "temperature_2m") == .surface(.temperature_2m))
         #expect(ArsoVariable(rawValue: "temperature_850hPa") == .pressure(ArsoPressureVariable(variable: .temperature, level: 850)))
+
+        // INCA 1km hourly nowcast parameters
+        let incaTemp = try #require(ArsoGribParameter.fromGrib(domain: .inca_slovenia_1km, indicatorOfParameter: 11, typeOfLevel: "heightAboveGround", level: 2))
+        #expect(incaTemp.variable == .surface(.temperature_2m))
+        #expect(incaTemp.multiplyAdd?.add == -273.15)
+        let incaU = try #require(ArsoGribParameter.fromGrib(domain: .inca_slovenia_1km, indicatorOfParameter: 33, typeOfLevel: "heightAboveGround", level: 10))
+        #expect(incaU.variable == .surface(.wind_u_component_10m))
+        let incaV = try #require(ArsoGribParameter.fromGrib(domain: .inca_slovenia_1km, indicatorOfParameter: 34, typeOfLevel: "heightAboveGround", level: 10))
+        #expect(incaV.variable == .surface(.wind_v_component_10m))
+        #expect(ArsoGribParameter.fromGrib(domain: .inca_slovenia_1km, indicatorOfParameter: 61, typeOfLevel: "surface", level: 0) == nil)
+        #expect(ArsoIncaVariable(rawValue: "temperature_2m") == .temperature_2m)
+        #expect(ArsoIncaVariable(rawValue: "pressure_msl") == nil)
+
+        // INCA 1km 30-min nowcast parameters
+        let incaPrecip = try #require(ArsoGribParameter.fromGrib(domain: .inca_slovenia_1km_30min, indicatorOfParameter: 61, typeOfLevel: "surface", level: 0))
+        #expect(incaPrecip.variable == .surface(.precipitation))
+        #expect(incaPrecip.multiplyAdd == nil)
+        #expect(!incaPrecip.isAccumulated)
+        let incaClearSky = try #require(ArsoGribParameter.fromGrib(domain: .inca_slovenia_1km_30min, indicatorOfParameter: 149, typeOfLevel: "surface", level: 0))
+        #expect(incaClearSky.variable == .surface(.cloud_cover))
+        #expect(incaClearSky.multiplyAdd?.multiply == -1)
+        #expect(incaClearSky.multiplyAdd?.add == 100)
+        #expect(ArsoInca30MinVariable(rawValue: "cloud_cover") == .cloud_cover)
+        #expect(ArsoInca30MinVariable(rawValue: "temperature_2m") == nil)
     }
 
     @Test func apiModelRegistration() async throws {
@@ -112,7 +168,16 @@ import Testing
         #expect(direct != nil)
         let seamless = try await MultiDomains.arso_aladin_seamless.getDomainAndVariable()
         #expect(seamless != nil)
+        let inca = try await MultiDomains.arso_inca_slovenia_1km.getDomainAndVariable()
+        #expect(inca != nil)
+        let inca30 = try await MultiDomains.arso_inca_slovenia_1km_30min.getDomainAndVariable()
+        #expect(inca30 != nil)
+        let arsoSeamless = try await MultiDomains.arso_seamless.getDomainAndVariable()
+        #expect(arsoSeamless != nil)
         #expect(MultiDomains.arso_aladin_slovenia_4km.flatBufferModel == .undefined)
         #expect(MultiDomains.arso_aladin_seamless.flatBufferModel == .undefined)
+        #expect(MultiDomains.arso_inca_slovenia_1km.flatBufferModel == .undefined)
+        #expect(MultiDomains.arso_inca_slovenia_1km_30min.flatBufferModel == .undefined)
+        #expect(MultiDomains.arso_seamless.flatBufferModel == .undefined)
     }
 }

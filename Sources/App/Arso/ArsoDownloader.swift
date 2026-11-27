@@ -4,15 +4,12 @@ import OmFileFormat
 import OmFileIO
 @preconcurrency import SwiftEccodes
 
-/// Download ARSO Slovenia ALADIN model runs.
+/// Download ARSO Slovenia ALADIN NWP and INCA nowcast runs.
 ///
-/// ARSO publishes one zip archive per model run containing 73 hourly GRIB1 files
-/// (`nwp_YYYYMMDDHH_0000.grb` through `nwp_YYYYMMDDHH_0072.grb`):
-///   https://meteo.arso.gov.si/uploads/probase/www/model/data/nwp_{YYYYMMDD}-{HH}00.zip
-///
-/// Step 0 includes surface geopotential (`indicatorOfParameter == 6`, `typeOfLevel == "surface"`)
-/// which is used to generate the static `HSURF` elevation file if missing. Steps 1..72 include
-/// total precipitation (`indicatorOfParameter == 61`) accumulated from run start.
+/// Domains:
+/// - `aladin_slovenia_4km`: 73 hourly GRIB1 files (`nwp_{YYYYMMDD}-{HH}00.zip`, step 0 includes static `HSURF`, precip accumulated from run start).
+/// - `inca_slovenia_1km`: 1 multi-message GRIB1 file (`nowcast_{YYYYMMDD}-{HH}00.zip`, +0..+6h 2 m temp & 10 m wind).
+/// - `inca_slovenia_1km_30min`: 1 multi-message GRIB1 file (`nowcast_30min_{YYYYMMDD}-{HHmm}.zip`, +0..+60m precip & clear sky).
 struct ArsoDownload: AsyncCommand {
     struct Signature: CommandSignature {
         @Argument(name: "domain")
@@ -38,7 +35,7 @@ struct ArsoDownload: AsyncCommand {
     }
 
     var help: String {
-        "Download ARSO Slovenia ALADIN model"
+        "Download ARSO Slovenia ALADIN and INCA nowcast models"
     }
 
     enum Error: Swift.Error {
@@ -52,7 +49,16 @@ struct ArsoDownload: AsyncCommand {
         let domain = try ArsoDomain.load(rawValue: signature.domain)
 
         let run = try signature.run.flatMap(Timestamp.fromRunHourOrYYYYMMDD) ?? domain.lastRun
-        let onlyVariables = try ArsoVariable.load(commaSeparatedOptional: signature.onlyVariables.map { [$0] })
+        let onlyVariablesRaw = signature.onlyVariables.map { [$0] }
+        let onlyVariables: Set<String>?
+        switch domain {
+        case .aladin_slovenia_4km:
+            onlyVariables = try ArsoVariable.load(commaSeparatedOptional: onlyVariablesRaw).map { Set($0.map(\.rawValue)) }
+        case .inca_slovenia_1km:
+            onlyVariables = try ArsoIncaVariable.load(commaSeparatedOptional: onlyVariablesRaw).map { Set($0.map(\.rawValue)) }
+        case .inca_slovenia_1km_30min:
+            onlyVariables = try ArsoInca30MinVariable.load(commaSeparatedOptional: onlyVariablesRaw).map { Set($0.map(\.rawValue)) }
+        }
         let nConcurrent = signature.concurrent ?? 1
 
         logger.info("Downloading domain '\(domain.rawValue)' run '\(run.iso8601_YYYY_MM_dd_HH_mm)'")
@@ -63,7 +69,7 @@ struct ArsoDownload: AsyncCommand {
         logger.info("Finished in \(start.timeElapsedPretty())")
     }
 
-    func download(application: Application, domain: ArsoDomain, run: Timestamp, onlyVariables: [ArsoVariable]?, concurrent: Int, uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
+    func download(application: Application, domain: ArsoDomain, run: Timestamp, onlyVariables: Set<String>?, concurrent: Int, uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
         let logger = application.logger
         let deadLineHours: Double = 4
         Process.alarm(seconds: Int(deadLineHours + 1) * 3600)
@@ -75,7 +81,7 @@ struct ArsoDownload: AsyncCommand {
 
         let zipName = domain.zipFileName(run: run)
         let zipFile = "\(domain.downloadDirectory)\(zipName)"
-        let extractDir = "\(domain.downloadDirectory)nwp_\(run.format_YYYYMMdd)-\(run.hh)00/"
+        let extractDir = "\(domain.downloadDirectory)\(domain.rawValue)_\(run.format_YYYYMMddHHmm)/"
 
         try FileManager.default.createDirectory(atPath: domain.downloadDirectory, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(atPath: extractDir)
@@ -96,7 +102,7 @@ struct ArsoDownload: AsyncCommand {
             throw Error.noGribFilesInArchive(url)
         }
 
-        let generateElevationFile = !FileManager.default.fileExists(atPath: domain.surfaceElevationFileOm.getFilePath())
+        let generateElevationFile = domain.domainRegistryStatic != nil && !FileManager.default.fileExists(atPath: domain.surfaceElevationFileOm.getFilePath())
         let writer = OmSpatialMultistepWriter(domain: domain, run: run, storeOnDisk: true, realm: nil, logger: logger)
         let deaverager = GribDeaverager()
 
@@ -112,8 +118,8 @@ struct ArsoDownload: AsyncCommand {
                     continue
                 }
 
-                // Step 0 carries surface geopotential (m²/s²); write static HSURF once if absent.
-                if indicatorOfParameter == 6, typeOfLevel == "surface", level == 0 {
+                // ALADIN step 0 carries surface geopotential (m²/s²); write static HSURF once if absent.
+                if domain == .aladin_slovenia_4km, indicatorOfParameter == 6, typeOfLevel == "surface", level == 0 {
                     if generateElevationFile && !FileManager.default.fileExists(atPath: domain.surfaceElevationFileOm.getFilePath()) {
                         try domain.surfaceElevationFileOm.createDirectory()
                         var grib2d = GribArray2D(nx: nx, ny: ny)
@@ -125,11 +131,11 @@ struct ArsoDownload: AsyncCommand {
                     continue
                 }
 
-                guard let param = ArsoGribParameter.fromGrib(indicatorOfParameter: indicatorOfParameter, typeOfLevel: typeOfLevel, level: level) else {
+                guard let param = ArsoGribParameter.fromGrib(domain: domain, indicatorOfParameter: indicatorOfParameter, typeOfLevel: typeOfLevel, level: level) else {
                     continue
                 }
 
-                if let onlyVariables, !onlyVariables.contains(param.variable) {
+                if let onlyVariables, !onlyVariables.contains(param.variable.rawValue) {
                     continue
                 }
 
