@@ -9,17 +9,16 @@ extension AsyncBodyStreamWriter {
         }
         do {
             try await task()
-        } catch {
-            logger.warning("Error during streaming. Error \(error)")
             if let concurrencySlot {
                 await ConcurrencyGroupLimiter.instance.release(slot: concurrencySlot)
             }
+        } catch {
+            if let concurrencySlot {
+                await ConcurrencyGroupLimiter.instance.release(slot: concurrencySlot)
+            }
+            logger.warning("Error during streaming. Error \(error)")
             try? await write(.buffer(.init(string: "Unexpected error while streaming data: \(error)")))
             try await write(.error(error))
-            return
-        }
-        if let concurrencySlot {
-            await ConcurrencyGroupLimiter.instance.release(slot: concurrencySlot)
         }
     }
 }
