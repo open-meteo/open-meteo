@@ -29,12 +29,12 @@ jobs:
       id: get-swift-version
       run: echo "version=$(swift -version | head -n 1 | sed s/,// )" >> $GITHUB_OUTPUT
       shell: bash
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
     - name: Cache resolved dependencies
       id: cache-resolved-dependencies
-      uses: actions/cache@v6
+      uses: actions/cache@v6.1.0
       with:
         path: |
           .build
