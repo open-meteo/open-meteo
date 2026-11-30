@@ -5,6 +5,9 @@ on:
     tags:
       - '*.*.*'
 
+permissions:
+  contents: read
+
 env:
   REGISTRY: ghcr.io
   REGISTRY_IMAGE: ghcr.io/${{ github.repository }}
@@ -21,6 +24,9 @@ jobs:
           - os: ubuntu-22.04-arm
             platform: linux/arm64
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write # push the image to ghcr.io
     steps:
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v6.3.0
@@ -106,6 +112,9 @@ jobs:
 
   merge:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push the manifest list to ghcr.io
     needs:
       - build
     steps:
