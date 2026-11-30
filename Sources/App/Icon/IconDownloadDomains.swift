@@ -48,7 +48,7 @@ enum IconDownloadDomains: String, CaseIterable, Sendable {
               let variable = variable as? IconSurfaceVariable else { return false }
         switch self {
         case .iconD2Ruc:
-            return [.direct_radiation, .diffuse_radiation, .precipitation, .rain, .hail, .snowfall_water_equivalent, .cape, .convective_inhibition, .lightning_potential, .snowfall_height, .freezing_level_height, .updraft, .visibility].contains(variable)
+            return [.direct_radiation, .diffuse_radiation, .precipitation, .rain, .hail, .snowfall_water_equivalent, .cape, .convective_inhibition, .lightning_potential, .snowfall_height, .freezing_level_height, .updraft].contains(variable)
         case .iconD2:
             return [.direct_radiation, .diffuse_radiation, .precipitation, .cape, .lightning_potential, .snowfall_height, .snowfall_water_equivalent, .snowfall_convective_water_equivalent, .freezing_level_height, .rain, .showers].contains(variable)
         default:
@@ -270,7 +270,6 @@ enum IconDownloadDomains: String, CaseIterable, Sendable {
                  .soil_moisture_0_to_1cm, .soil_moisture_1_to_3cm, .soil_moisture_3_to_9cm, .soil_moisture_9_to_27cm, .soil_moisture_27_to_81cm,
                  .sensible_heat_flux, .latent_heat_flux, .convective_cloud_base, .convective_cloud_top, .showers, .snowfall_convective_water_equivalent:
                 return nil
-            case .visibility: return ("VIS", "single-level", nil)
             default: break
             }
         }

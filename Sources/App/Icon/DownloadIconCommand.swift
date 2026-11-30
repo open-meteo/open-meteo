@@ -84,7 +84,7 @@ struct DownloadIconCommand: AsyncCommand {
         }
         if let onlyVariables {
             return try onlyVariables.split(separator: ",").map { name in
-                if name == "visibility", feed != .iconD2Ruc {
+                if name == "visibility" {
                     throw Abort(.badRequest, reason: "Visibility is not available in the DWD ICON v1 feed.")
                 }
                 if let variable = IconPressureVariable(rawValue: String(name)) { return variable }
