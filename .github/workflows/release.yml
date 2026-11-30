@@ -61,7 +61,7 @@ jobs:
     - name: Rename deb file
       run: mv openmeteo-api_${{github.ref_name}}_amd64.deb openmeteo-api_${{github.ref_name}}_jammy_amd64.deb
     - name: Release
-      uses: ncipollo/release-action@v1
+      uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
       with:
         allowUpdates: true
         omitBodyDuringUpdate: true
@@ -72,7 +72,7 @@ jobs:
         artifacts: 'openmeteo-api_${{github.ref_name}}_jammy_amd64.deb'
         draft: true
     - name: Create APT repository
-      uses: patrick-zippenfenig/apt-repo-action@master
+      uses: patrick-zippenfenig/apt-repo-action@e85e1d4747cec9707a8b2affdc96afb4173ff2dd # master
       with:
         repo_supported_arch: amd64
         repo_supported_version: jammy
@@ -84,7 +84,7 @@ jobs:
     - name: Get eccodes
       run: curl -L https://github.com/patrick-zippenfenig/ecCodes-ubuntu/releases/download/2.41.0/libeccodes0_2.41.0_jammy_amd64.deb -o libeccodes0_2.41.0_jammy_amd64.deb
     - name: Create APT repository
-      uses: patrick-zippenfenig/apt-repo-action@master
+      uses: patrick-zippenfenig/apt-repo-action@e85e1d4747cec9707a8b2affdc96afb4173ff2dd # master
       with:
         repo_supported_arch: amd64
         repo_supported_version: jammy
@@ -94,7 +94,9 @@ jobs:
         private_key: ${{ secrets.GPG_PRIVATE }}
         key_passphrase: ${{ secrets.GPG_SECRET }}
     - name: Upload to FTP
-      uses: SamKirkland/FTP-Deploy-Action@v4.4.0
+      # Pinned here and kept out of actions.lock: upstream has a branch and a tag named
+      # v4.4.0, and the runner refuses a lockfile entry for a name that is both.
+      uses: SamKirkland/FTP-Deploy-Action@110f9186c050f71550953127052e77650219c287 # v4.4.0
       with:
         server: storage.bunnycdn.com
         username: apt-repo
