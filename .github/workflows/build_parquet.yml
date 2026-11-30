@@ -47,9 +47,9 @@ jobs:
           cp .build/release/openmeteo-api openmeteo-api
           cp -r .build/release/*.resources Resources/
       - name: Package
-        uses: gravitl/github-action-fpm@master
+        uses: docker://docker.io/gravitl/github-action-fpm@sha256:b014037fd7e75023872d5ab7bc5e86bb93ffb99e5c65918fbcc8caa243464473
         with:
-          fpm_args: './build'
+          args: './build'
           # -d swiftlang-slim -d libeccodes0
           # -d gir1.2-parquet-1.0... ideally would get the correct library version....
           # -d libarrow-glib-dev -d libparquet-glib-dev
