@@ -268,7 +268,7 @@ extension OmFileSystemLocal.File {
     nonisolated func with<T: OmLocalPayload, R>(payloadType: T.Type, fn: (T) async throws -> R, reopen: () async -> OmFileSystemLocal.File?) async throws -> R {
         do {
             return try await fn(getPayload(ofType: T.self))
-        } catch OmFileFormatSwiftError.cannotReadFile(let code, let message) where OpenMeteo.dataDirectoryNetworkFileSystem && (code == ESTALE || code == EIO) {
+        } catch OmFileFormatSwiftError.cannotReadFile(let code, let message) where OpenMeteo.dataReadBackendPread && (code == ESTALE || code == EIO) {
             guard let reopened = await reopen() else {
                 throw OmFileFormatSwiftError.cannotReadFile(errno: code, error: message)
             }

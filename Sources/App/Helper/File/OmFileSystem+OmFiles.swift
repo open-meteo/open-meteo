@@ -20,7 +20,7 @@ struct OmFileLocalRemoteOmReader {
 extension OmFileLocalRemoteOmReader: OmFilePayload {
     init(fd: FileHandle, size: Int64) async throws {
         // On a network file system, a mapped file that another machine replaces raises SIGBUS on the next page fault and ends the process. pread only fails the read
-        if OpenMeteo.dataDirectoryNetworkFileSystem {
+        if OpenMeteo.dataReadBackendPread {
             try await self.init(localFile: FileHandleWithCount(fd))
         } else {
             // TODO because the size is known already, this should be passed to MmapFile.init

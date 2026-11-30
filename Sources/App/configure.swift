@@ -8,9 +8,6 @@ import OmFileIO
 /// is documented in `docs/remote-data.md` at the repository root.
 enum OpenMeteo {
     static let remotePressureLevelsOnly = Environment.get("REMOTE_PRESSURE_LEVELS_ONLY") == "true"
-
-    /// Set `DATA_DIRECTORY_NETWORK_FS=true` when the data directory is on a network file system (NFS) that another machine writes to
-    static let dataDirectoryNetworkFileSystem = Environment.get("DATA_DIRECTORY_NETWORK_FS") == "true"
   
     /// HTTP/1 connection limit per remote host, with headroom for metadata and health checks.
     static let remoteDataHTTPConnections: Int = {
@@ -55,6 +52,9 @@ enum OpenMeteo {
         }
         return  "./data/"
     }()
+
+    /// Set `DATA_READ_BACKEND=pread` (default mmap) when the data directory is on a network file system (NFS)
+    static let dataReadBackendPread = Environment.get("DATA_READ_BACKEND") == "pread"
     
     /// Remote data directory like `https://openmeteo.s3.amazonaws.com/data/`. If multiple servers separated by coma are given, requests are hashed between them
     static let remoteDataDirectory: [S3BucketEndpoint]? = {
