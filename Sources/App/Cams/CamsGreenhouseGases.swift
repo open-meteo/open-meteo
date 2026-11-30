@@ -43,11 +43,16 @@ extension DownloadCamsCommand {
             month: nil,
             model_level: [137]
         )
+        guard !query.variable.isEmpty else {
+            throw Abort(.badRequest, reason: "Select at least one CAMS global greenhouse gas variable.")
+        }
+        let isCurrentRun = run == Timestamp.now().with(hour: 0)
         return try await curl.withCdsApi(
             dataset: "cams-global-greenhouse-gas-forecasts",
             query: query,
             apikey: cdskey,
-            server: "https://ads.atmosphere.copernicus.eu/api"
+            server: "https://ads.atmosphere.copernicus.eu/api",
+            retryInvalidSelection: isCurrentRun
         ) { messages in
             let writer = OmSpatialMultistepWriter(domain: domain, run: run, storeOnDisk: true, realm: nil, logger: logger)
             try await messages.foreachConcurrent(nConcurrent: concurrent) { message in
