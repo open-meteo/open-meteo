@@ -1,4 +1,5 @@
 import Foundation
+import OmFileFormat
 @testable import OmFileIO
 import Testing
 import OmTime
@@ -98,6 +99,20 @@ import OmTime
         let reopened = try #require(await directory.reopenFile(name: "file", stale: oldFile))
         #expect(try reopened.fd.readToEnd() == Data("replacement".utf8))
         #expect(await directory.getFile(name: "file") === reopened)
+    }
+
+    @Test func staleFirstReadIsRecognised() throws {
+        // A pipe cannot seek, which shows where `FileHandle` puts the errno
+        let seekError = #expect(throws: (any Error).self) { try Pipe().fileHandleForReading.seekToEnd() }
+        let error = try #require(seekError)
+        let posix = try #require((error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError)
+        #expect(posix.domain == NSPOSIXErrorDomain && posix.code == Int(ESPIPE))
+        #expect(error.isStaleFileRead == false)
+
+        let stale = NSError(domain: NSPOSIXErrorDomain, code: Int(ESTALE))
+        #expect(NSError(domain: NSCocoaErrorDomain, code: 256, userInfo: [NSUnderlyingErrorKey: stale]).isStaleFileRead)
+        #expect(OmFileFormatSwiftError.cannotReadFile(errno: EIO, error: "").isStaleFileRead)
+        #expect(OmFileFormatSwiftError.cannotReadFile(errno: ENOENT, error: "").isStaleFileRead == false)
     }
 
     @Test func fileSystemCacheBackgroundRefreshTraversesSyntheticRoot() async throws {

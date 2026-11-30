@@ -385,6 +385,17 @@ public enum OmFileSystemLocal {
 }
 
 
+extension Error {
+    /// The read failed because another machine replaced the file. `pread` reports the errno as `cannotReadFile`, `FileHandle` (used on the first read of a file) as the underlying error of an NSError
+    public var isStaleFileRead: Bool {
+        if case .cannotReadFile(let code, _)? = self as? OmFileFormatSwiftError {
+            return code == ESTALE || code == EIO
+        }
+        let posix = (self as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+        return posix?.domain == NSPOSIXErrorDomain && (posix?.code == Int(ESTALE) || posix?.code == Int(EIO))
+    }
+}
+
 fileprivate extension FileHandle {
     enum OFlags {
         case fileReadOnly
