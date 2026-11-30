@@ -19,7 +19,7 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
         var execute: Bool
     }
 
-    var help: String { "Repair sunset NaNs and excessive radiation in timestamp-corrected SARAH-3 files" }
+    var help: String { "Repair sunrise/sunset NaNs and excessive radiation in timestamp-corrected SARAH-3 files" }
 
     func run(using context: CommandContext, signature: Signature) async throws {
         let concurrent = signature.concurrent ?? 1
@@ -146,6 +146,7 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                         for step in t..<end {
                             let index = i * readCount + step - lower
                             var value = source[index]
+                            let next = step + 1 < expectedCount ? source[index + 1] : .nan
                             // At the file start there is no previous KT; use zero if the next interval is dark.
                             if step == 0, value.isNaN, solar[i, step + 1] == 0 {
                                 value = 0
@@ -154,8 +155,12 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                                 solarPrevious: solar[i, step - 1], solarCurrent: solar[i, step], solarNext: solar[i, step + 1]) {
                                 value = replacement
                                 states[stateIndex].repaired += 1
+                            } else if step > 0, value.isNaN, let replacement = Self.reconstructSunrise(
+                                previous: source[index - 1], next: next, solarPrevious: solar[i, step - 1],
+                                solarCurrent: solar[i, step], solarNext: solar[i, step + 1]) {
+                                value = replacement
+                                states[stateIndex].repaired += 1
                             }
-                            let next = step + 1 < expectedCount ? source[index + 1] : .nan
                             let limited = Self.limitRadiation(value, solarFactor: solar[i, step],
                                 next: next, solarNext: solar[i, step + 1])
                             if limited < value { states[stateIndex].limited += 1 }
@@ -176,7 +181,7 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                 try handle.close()
                 try FileManager.default.moveFileOverwrite(from: state.temporary, to: state.output)
             }
-            logger.info("\(execute ? "Wrote" : "Would write") \(state.output), repairing \(state.repaired) sunset NaNs and limiting \(state.limited) radiation peaks from \(state.file)")
+            logger.info("\(execute ? "Wrote" : "Would write") \(state.output), repairing \(state.repaired) sunrise/sunset NaNs and limiting \(state.limited) radiation peaks from \(state.file)")
         }
     }
 
@@ -214,6 +219,19 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                 [y..<min(y + chunks[0], dimensions[0]), x..<min(x + chunks[1], dimensions[1])]
             }
         }
+    }
+
+    /// A sunrise hole cannot use KT from the preceding zero observation at low sun.
+    /// Use the next original observation; the 5 W/m² solar cutoff matches the SARAH
+    /// instantaneous-to-average conversion. Do not bridge outages or daytime gaps.
+    static func reconstructSunrise(previous: Float, next: Float, solarPrevious: Float, solarCurrent: Float, solarNext: Float) -> Float? {
+        guard previous == 0, next.isFinite, next >= 0,
+              solarPrevious.isFinite, solarPrevious >= 0, solarPrevious * Zensun.solarConstant < 5,
+              solarCurrent.isFinite, solarCurrent >= solarPrevious,
+              solarNext.isFinite, solarNext > solarCurrent else { return nil }
+        let kt = next / (solarNext * Zensun.solarConstant)
+        let result = kt * solarCurrent * Zensun.solarConstant
+        return result.isFinite ? result : nil
     }
 
     /// Fill the final sunlit interval or a fully dark interval followed by darkness.

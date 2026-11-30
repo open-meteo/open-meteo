@@ -59,6 +59,36 @@ import Testing
         #expect(abs(result - 0.1) < 0.0001)
     }
 
+    @Test func septemberSunriseHole() throws {
+        let grid = RegularGrid(nx: 1, ny: 1, latMin: 51.4, lonMin: 6.9500046, dx: 1, dy: 1)
+        let time = TimerangeDt(start: Timestamp(2025, 9, 5, 5), nTime: 3, dtSeconds: 1800)
+        let solar = Zensun.calculateRadiationBackwardsAveraged(grid: grid, locationRange: 0..<1, timerange: time).data
+        #expect(solar[0] * Zensun.solarConstant < 5 && solar[1] > solar[0] && solar[2] > solar[1])
+        let repaired = try #require(EumetsatSarahRepairSunsetCommand.reconstructSunrise(previous: 0, next: 81,
+            solarPrevious: solar[0], solarCurrent: solar[1], solarNext: solar[2]))
+        #expect(abs(repaired - 81 * solar[1] / solar[2]) < 0.0001)
+        #expect(abs(repaired - 30.3) < 0.1)
+        #expect(EumetsatSarahRepairSunsetCommand.limitRadiation(repaired,
+            solarFactor: solar[1], next: 81, solarNext: solar[2]) == repaired)
+    }
+
+    @Test func sunriseRequiresAdjacentObservations() {
+        for next: Float in [.nan, .infinity, -1] {
+            #expect(EumetsatSarahRepairSunsetCommand.reconstructSunrise(previous: 0, next: next,
+                solarPrevious: 0, solarCurrent: 0.01, solarNext: 0.1) == nil)
+        }
+        for previous: Float in [.nan, 10] {
+            #expect(EumetsatSarahRepairSunsetCommand.reconstructSunrise(previous: previous, next: 81,
+                solarPrevious: 0, solarCurrent: 0.01, solarNext: 0.1) == nil)
+        }
+        for (previous, current, next): (Float, Float, Float) in [(0.1, 0.2, 0.3), (0, 0.1, 0), (0, 0, 0), (0, .nan, 0.1)] {
+            #expect(EumetsatSarahRepairSunsetCommand.reconstructSunrise(previous: 0, next: 81,
+                solarPrevious: previous, solarCurrent: current, solarNext: next) == nil)
+        }
+        #expect(EumetsatSarahRepairSunsetCommand.reconstructSunrise(previous: 0, next: 0,
+            solarPrevious: 0, solarCurrent: 0.01, solarNext: 0.1) == 0)
+    }
+
     @Test func berlinSunriseSpike() {
         let grid = RegularGrid(nx: 1, ny: 1, latMin: 52.5, lonMin: 13.400002, dx: 1, dy: 1)
         let time = TimerangeDt(start: Timestamp(2025, 10, 25, 6, 30), nTime: 2, dtSeconds: 1800)
