@@ -2,7 +2,7 @@ import Foundation
 import Vapor
 
 extension AsyncBodyStreamWriter {
-    /// Fail the body stream if producing the response throws.
+    /// Try to send a diagnostic before failing the stream with the original error.
     func submit(concurrencySlot: Int?, logger: Logger, _ task: @escaping () async throws -> Void) async throws {
         if let concurrencySlot {
             try await ConcurrencyGroupLimiter.instance.wait(slot: concurrencySlot, maxConcurrent: .max, maxConcurrentHard: .max)
@@ -14,6 +14,7 @@ extension AsyncBodyStreamWriter {
             if let concurrencySlot {
                 await ConcurrencyGroupLimiter.instance.release(slot: concurrencySlot)
             }
+            try? await write(.buffer(.init(string: "Unexpected error while streaming data: \(error)")))
             try await write(.error(error))
             return
         }
