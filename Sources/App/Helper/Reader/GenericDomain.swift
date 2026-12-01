@@ -38,9 +38,16 @@ protocol GenericDomain: Sendable {
 
     /// Whether metadata exists for the requested run. Invalid metadata must throw.
     func isRunAvailable(run: Timestamp) async throws -> Bool
+
+    /// How to combine native samples for coarser output.
+    func aggregationInterpolation(for variable: any GenericVariable, outputDtSeconds: Int) -> ReaderInterpolation
 }
 
 extension GenericDomain {
+    func aggregationInterpolation(for variable: any GenericVariable, outputDtSeconds: Int) -> ReaderInterpolation {
+        return variable.interpolation
+    }
+
     func isRunAvailable(run: Timestamp) async throws -> Bool {
         try await domainRegistry.getFullRunMeta(run: run) != nil
     }

@@ -167,10 +167,9 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
             return
         }
 
-        let interpolationType = variable.interpolation
         let timeRead = time.dtSeconds > domain.dtSeconds ?
-            time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: interpolationType) :
-            time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
+            time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: domain.aggregationInterpolation(for: variable, outputDtSeconds: time.dtSeconds)) :
+            time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: variable.interpolation)
 
         try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time.with(time: timeRead), run: run)
     }
@@ -204,10 +203,9 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
             let data = try await readRaw(variable: variable, time: time)
             return scale(data: data, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
         }
-        let interpolationType = variable.interpolation
-
         if time.dtSeconds > domain.dtSeconds {
             // Aggregate data
+            let interpolationType = domain.aggregationInterpolation(for: variable, outputDtSeconds: time.dtSeconds)
             let timeRead = time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
             let data = try await readRaw(variable: variable, time: time.with(time: timeRead))
             let aggregated = data.aggregate(type: interpolationType, timeOld: timeRead, timeNew: time.time)
@@ -215,6 +213,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         }
 
         // Interpolate data
+        let interpolationType = variable.interpolation
         let timeLow = time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
         let data = try await readRaw(variable: variable, time: time.with(time: timeLow))
         let interpolated = data.interpolate(type: interpolationType, timeOld: timeLow, timeNew: time.time, latitude: modelLat, longitude: modelLon, scalefactor: variable.scalefactor)

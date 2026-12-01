@@ -137,6 +137,13 @@ enum GfsDomain: String, GenericDomain, CaseIterable {
         }
     }
 
+    func aggregationInterpolation(for variable: any GenericVariable, outputDtSeconds: Int) -> ReaderInterpolation {
+        if self == .hrrr_conus_15min && outputDtSeconds == Self.hrrr_conus.dtSeconds && variable.rawValue == Hrrr15MinVariable.wind_gusts_10m.rawValue {
+            return .backwards_max
+        }
+        return variable.interpolation
+    }
+
     var isGlobal: Bool {
         switch self {
         case .gfs013:

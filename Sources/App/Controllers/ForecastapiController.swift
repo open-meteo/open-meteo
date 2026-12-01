@@ -1047,6 +1047,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         let domains: [Domain]
         let variableType: Variable.Type
         let derivationDomain: Domain
+        var smoothTransitions: (Variable, Int) -> Bool = { _, _ in true }
 
         func makeReader(selection: RawReaderSelection, elevation: Float, options: GenericReaderOptions) async throws -> RawReaderResult? {
             var resolvedElevation = elevation
@@ -1078,7 +1079,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             }
             // Preserve ordinary spatial coverage; an explicit run may use another generation.
             guard derivationDomainInitialized || options.run != nil else { return nil }
-            let mixer = GenericReaderMixerSameVariableType(reader: initialized)
+            let mixer = GenericReaderMixerSameVariableType(reader: initialized, smoothTransitions: smoothTransitions)
             let reader = VariableHourlyDeriver(
                 reader: mixer,
                 options: options,
@@ -1254,7 +1255,11 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         SameVariableReaderGroup(
             domains: include15Min ? [GfsDomain.hrrr_conus, .hrrr_conus_15min] : [.hrrr_conus],
             variableType: HrrrVariable.self,
-            derivationDomain: .hrrr_conus
+            derivationDomain: .hrrr_conus,
+            smoothTransitions: { variable, dtSeconds in
+                // Hourly fallback only fills gusts with an incomplete subhourly window.
+                variable != .surface(.wind_gusts_10m) || dtSeconds != GfsDomain.hrrr_conus.dtSeconds
+            }
         )
     }
 
