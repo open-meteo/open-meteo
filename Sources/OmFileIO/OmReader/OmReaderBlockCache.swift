@@ -5,6 +5,7 @@ import Synchronization
 
 public enum OmReaderCacheError: Error {
     case cacheMiss
+    case invalidPrefetchRange(offset: Int, count: Int, fileSize: Int)
 }
 
 /// Adapts file byte-range reads to a shared `AtomicCacheCoordinator` and its atomic block cache.
@@ -96,6 +97,10 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
     /// Returns after scheduling; backend failures are not returned. Cancellation or queue exhaustion
     /// may throw after earlier work has already been scheduled. Misses incur coordinator scheduling costs.
     public func prefetchData(offset: Int, count: Int) async throws {
+        let fileSize = backend.count
+        guard offset >= 0, offset <= fileSize, count >= 0, count <= fileSize - offset else {
+            throw OmReaderCacheError.invalidPrefetchRange(offset: offset, count: count, fileSize: fileSize)
+        }
         try await prefetch(byteRange: offset..<(offset + count), allowedWait: .seconds(1))
     }
 

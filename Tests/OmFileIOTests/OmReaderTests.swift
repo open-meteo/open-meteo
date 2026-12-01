@@ -4,6 +4,25 @@ import Testing
 import OmFileFormat
 
 @Suite struct OmReaderTests {
+    @Test func prefetchRejectsInvalidRangesBeforeScheduling() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let cache = AtomicCacheCoordinator(cache: try AtomicBlockCache(file: path, blockSize: 64, blockCount: 2))
+        let reader = OmReaderBlockCache(backend: DataAsClass(data: Data(count: 65)), cache: cache, cacheKey: 123)
+        for (offset, count) in [(-1, 1), (0, -1), (64, 2), (65, 1), (66, 0), (1, Int.max), (22_263_659_233_280, 64)] {
+            do {
+                try await reader.prefetchData(offset: offset, count: count)
+                Issue.record("Accepted invalid prefetch range")
+            } catch OmReaderCacheError.invalidPrefetchRange(let start, let length, let fileSize) {
+                #expect(start == offset && length == count && fileSize == 65)
+            }
+        }
+        try await reader.prefetchData(offset: 65, count: 0)
+        #expect(reader.countCachedBlocks() == 0)
+        try await reader.prefetchData(offset: 64, count: 1)
+        try await waitForPrefetch { reader.countCachedBlocks() == 1 }
+    }
+
     @Test func cacheOnlyReadsNeverFetchMissingBlocks() async throws {
         let blockSize = 64 * 1024
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
