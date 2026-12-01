@@ -1215,13 +1215,14 @@ struct DownloadCmipCommand: AsyncCommand {
         let output = domain.getBiasCorrectionFile(for: variable.rawValue)
         let options = try GenericReaderOptions()
         let settings = time.toSettings()
-        let inputs = domain.dailyEt0Inputs
+        // CMCC estimates missing shortwave radiation from the daily temperature range.
+        let requiredInputs = domain.dailyEt0Inputs.filter { !(domain == .CMCC_CM2_VHR4 && $0 == .shortwave_radiation_sum) }
         var weights = [Float]()
         weights.reserveCapacity(grid.count * bins)
         for position in 0..<grid.count {
             let raw = try await GenericReader<Cmip6Domain, Cmip6Variable>(domain: domain, position: position, options: options)
             let cached = GenericReaderCached(reader: raw)
-            for input in inputs {
+            for input in requiredInputs {
                 let series = try await cached.get(variable: input, time: settings).data
                 if let missing = series.firstIndex(where: { !$0.isFinite }) {
                     let date = time.range.lowerBound.add(missing * domain.dtSeconds)
