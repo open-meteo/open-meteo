@@ -287,6 +287,9 @@ struct ApiQueryParameter: Content, ApiUnitsSelectable {
         }
 
         let coordinates = try await getCoordinatesWithTimezone(allowTimezones: allowTimezones)
+        guard !coordinates.isEmpty else {
+            throw ForecastApiError.generic(message: "Provide latitude and longitude, or a bounding_box.")
+        }
 
         /// If no start/end dates are set, leav it `nil`
         guard dates.count > 0 else {
