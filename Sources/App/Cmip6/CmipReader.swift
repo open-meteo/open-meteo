@@ -632,6 +632,20 @@ struct Cmip6ReaderPostBiasCorrected<ReaderNext: GenericReaderProtocol>: GenericR
     }
 }
 
+extension Cmip6Domain {
+    var hasDailyHumidityExtremes: Bool {
+        self != .FGOALS_f3_H && self != .HiRAM_SIT_HR && self != .MPI_ESM1_2_XR
+    }
+
+    var dailyEt0Inputs: [Cmip6Variable] {
+        let humidity: [Cmip6Variable] = hasDailyHumidityExtremes
+            ? [.relative_humidity_2m_min, .relative_humidity_2m_max]
+            : [.relative_humidity_2m_mean]
+        return [.temperature_2m_max, .temperature_2m_min, .temperature_2m_mean,
+                .wind_speed_10m_mean, .shortwave_radiation_sum] + humidity
+    }
+}
+
 /// Raw input is used and bias correction is performed afterwards
 struct Cmip6ReaderPreBiasCorrection<ReaderNext: GenericReaderProtocol>: GenericReaderDerivedSimple, GenericReaderProtocol where ReaderNext.MixingVar == Cmip6Variable {
     typealias Derived = Cmip6VariableDerivedBiasCorrected
@@ -649,7 +663,7 @@ struct Cmip6ReaderPreBiasCorrection<ReaderNext: GenericReaderProtocol>: GenericR
             let wind = try await get(raw: .wind_speed_10m_mean, time: time).data
             let radiation = try await get(raw: .shortwave_radiation_sum, time: time).data
             let exradMJSum = Zensun.extraTerrestrialRadiationBackwards(latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time.with(dtSeconds: 3600)).map { $0 * 0.0036 }.sum(by: 24)
-            let hasRhMinMax = !(domain == .FGOALS_f3_H || domain == .HiRAM_SIT_HR || domain == .MPI_ESM1_2_XR || domain == .FGOALS_f3_H)
+            let hasRhMinMax = domain.hasDailyHumidityExtremes
             let rhmin = hasRhMinMax ? try await get(raw: .relative_humidity_2m_min, time: time).data : nil
             let rhmaxOrMean = hasRhMinMax ? try await get(raw: .relative_humidity_2m_max, time: time).data : try await get(raw: .relative_humidity_2m_mean, time: time).data
             let elevation = reader.targetElevation.isNaN ? reader.modelElevation.numeric : reader.targetElevation
@@ -677,7 +691,7 @@ struct Cmip6ReaderPreBiasCorrection<ReaderNext: GenericReaderProtocol>: GenericR
         case .vapour_pressure_deficit_max:
             let tempmax = try await get(raw: .temperature_2m_max, time: time).data
             let tempmin = try await get(raw: .temperature_2m_min, time: time).data
-            let hasRhMinMax = !(domain == .FGOALS_f3_H || domain == .HiRAM_SIT_HR || domain == .MPI_ESM1_2_XR || domain == .FGOALS_f3_H)
+            let hasRhMinMax = domain.hasDailyHumidityExtremes
             let rhmin = hasRhMinMax ? try await get(raw: .relative_humidity_2m_min, time: time).data : nil
             let rhmaxOrMean = hasRhMinMax ? try await get(raw: .relative_humidity_2m_max, time: time).data : try await get(raw: .relative_humidity_2m_mean, time: time).data
 
@@ -699,7 +713,7 @@ struct Cmip6ReaderPreBiasCorrection<ReaderNext: GenericReaderProtocol>: GenericR
         case .leaf_wetness_probability_mean:
             let tempmax = try await get(raw: .temperature_2m_max, time: time).data
             let tempmin = try await get(raw: .temperature_2m_min, time: time).data
-            let hasRhMinMax = !(domain == .FGOALS_f3_H || domain == .HiRAM_SIT_HR || domain == .MPI_ESM1_2_XR || domain == .FGOALS_f3_H)
+            let hasRhMinMax = domain.hasDailyHumidityExtremes
             let rhmin = hasRhMinMax ? try await get(raw: .relative_humidity_2m_min, time: time).data : nil
             let rhmaxOrMean = hasRhMinMax ? try await get(raw: .relative_humidity_2m_max, time: time).data : try await get(raw: .relative_humidity_2m_mean, time: time).data
             let preciptitation = try await get(raw: .precipitation_sum, time: time).data
@@ -770,22 +784,13 @@ struct Cmip6ReaderPreBiasCorrection<ReaderNext: GenericReaderProtocol>: GenericR
     func prefetchData(derived: Cmip6VariableDerivedBiasCorrected, time: TimerangeDtAndSettings) async throws {
         switch derived {
         case .et0_fao_evapotranspiration_sum:
-            try await prefetchData(raw: .temperature_2m_max, time: time)
-            try await prefetchData(raw: .temperature_2m_min, time: time)
-            try await prefetchData(raw: .temperature_2m_mean, time: time)
-            try await prefetchData(raw: .wind_speed_10m_mean, time: time)
-            try await prefetchData(raw: .shortwave_radiation_sum, time: time)
-            let hasRhMinMax = !(domain == .FGOALS_f3_H || domain == .HiRAM_SIT_HR || domain == .MPI_ESM1_2_XR || domain == .FGOALS_f3_H)
-            if hasRhMinMax {
-                try await prefetchData(raw: .relative_humidity_2m_min, time: time)
-                try await prefetchData(raw: .relative_humidity_2m_max, time: time)
-            } else {
-                try await prefetchData(raw: .relative_humidity_2m_mean, time: time)
+            for variable in domain.dailyEt0Inputs {
+                try await prefetchData(raw: variable, time: time)
             }
         case .vapour_pressure_deficit_max:
             try await prefetchData(raw: .temperature_2m_max, time: time)
             try await prefetchData(raw: .temperature_2m_min, time: time)
-            let hasRhMinMax = !(domain == .FGOALS_f3_H || domain == .HiRAM_SIT_HR || domain == .MPI_ESM1_2_XR || domain == .FGOALS_f3_H)
+            let hasRhMinMax = domain.hasDailyHumidityExtremes
             if hasRhMinMax {
                 try await prefetchData(raw: .relative_humidity_2m_min, time: time)
                 try await prefetchData(raw: .relative_humidity_2m_max, time: time)
@@ -796,7 +801,7 @@ struct Cmip6ReaderPreBiasCorrection<ReaderNext: GenericReaderProtocol>: GenericR
             try await prefetchData(raw: .temperature_2m_max, time: time)
             try await prefetchData(raw: .temperature_2m_min, time: time)
             try await prefetchData(raw: .precipitation_sum, time: time)
-            let hasRhMinMax = !(domain == .FGOALS_f3_H || domain == .HiRAM_SIT_HR || domain == .MPI_ESM1_2_XR || domain == .FGOALS_f3_H)
+            let hasRhMinMax = domain.hasDailyHumidityExtremes
             if hasRhMinMax {
                 try await prefetchData(raw: .relative_humidity_2m_min, time: time)
                 try await prefetchData(raw: .relative_humidity_2m_max, time: time)

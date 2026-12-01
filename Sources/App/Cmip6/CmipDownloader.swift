@@ -1,5 +1,6 @@
 import Foundation
 import Vapor
+import OmFileIO
 import OmFileFormat
 import SwiftNetCDF
 
@@ -855,6 +856,9 @@ struct DownloadCmipCommand: AsyncCommand {
         @Flag(name: "keep-netcdf")
         var keepNetCdf: Bool
 
+        @Flag(name: "regenerate-et0-weights", help: "Rebuild seasonal ET₀ weights from archived daily data for 1960–2022.")
+        var regenerateEt0Weights: Bool
+
         var years: ClosedRange<Int> {
             if let year, let yearInt = Int(year) {
                 return yearInt...yearInt
@@ -868,11 +872,15 @@ struct DownloadCmipCommand: AsyncCommand {
     }
 
     var help: String {
-        "Download CMIP6 data and convert"
+        "Regenerate seasonal ET₀ weights from archived CMIP6 data."
     }
 
     func run(using context: CommandContext, signature: Signature) async throws {
-        fatalError("CMIP downloader not available anymore du to file format changes")
+        guard signature.regenerateEt0Weights else {
+            throw ForecastApiError.generic(message: "CMIP6 downloads are unavailable after the file format change. Use --regenerate-et0-weights to rebuild weights from archived data.")
+        }
+        let domain = try Cmip6Domain.load(rawValue: signature.domain)
+        try await regenerateEt0Weights(domain: domain, logger: context.application.logger)
 
         /*let logger = context.application.logger
         let deleteNetCDF = !signature.keepNetCdf
@@ -1193,6 +1201,48 @@ struct DownloadCmipCommand: AsyncCommand {
         }
         
         try generateBiasCorrectionFields(logger: logger, domain: domain, variables: variables)*/
+    }
+
+    private func regenerateEt0Weights(domain: Cmip6Domain, logger: Logger) async throws {
+        if domain.versionOrography != nil, await domain.getStaticFile(type: .elevation) == nil {
+            throw ForecastApiError.generic(message: "Missing model elevation for \(domain)")
+        }
+
+        let grid = domain.grid
+        let time = TimerangeDt(start: Timestamp(1960, 1, 1), to: Timestamp(2023, 1, 1), dtSeconds: domain.dtSeconds)
+        let bins = 6
+        let variable = Cmip6VariableDerivedBiasCorrected.et0_fao_evapotranspiration_sum
+        let output = domain.getBiasCorrectionFile(for: variable.rawValue)
+        let options = try GenericReaderOptions()
+        let settings = time.toSettings()
+        let inputs = domain.dailyEt0Inputs
+        var weights = [Float]()
+        weights.reserveCapacity(grid.count * bins)
+        for position in 0..<grid.count {
+            let raw = try await GenericReader<Cmip6Domain, Cmip6Variable>(domain: domain, position: position, options: options)
+            let cached = GenericReaderCached(reader: raw)
+            for input in inputs {
+                let series = try await cached.get(variable: input, time: settings).data
+                if let missing = series.firstIndex(where: { !$0.isFinite }) {
+                    let date = time.range.lowerBound.add(missing * domain.dtSeconds)
+                    throw ForecastApiError.generic(message: "Missing \(input) at grid point \(position) on \(date.iso8601_YYYY_MM_dd)")
+                }
+            }
+            let reader = Cmip6ReaderPreBiasCorrection(reader: cached, domain: domain)
+            let et0 = try await reader.get(derived: variable, time: settings).data
+            guard et0.allSatisfy(\.isFinite) else {
+                throw ForecastApiError.generic(message: "Invalid daily ET₀ at grid point \(position)")
+            }
+            let seasonal = BiasCorrectionSeasonalLinear(et0[...], time: time, binsPerYear: bins)
+            weights.append(contentsOf: seasonal.meansPerYear)
+            if weights.count % (grid.nx * bins) == 0 {
+                logger.info("Calculated ET₀ weights for \(weights.count / bins) of \(grid.count) grid points")
+            }
+        }
+        try output.createDirectory()
+        let writer = OmFileWriterHelper(dimensions: [grid.ny, grid.nx, bins], chunks: [1, min(64, grid.nx), bins])
+        try writer.write(file: output.getFilePath(), compressionType: .fpx_xor2d, scalefactor: 1, all: weights, overwrite: true)
+        logger.info("Wrote \(output.getFilePath())")
     }
 
     /// Generate seasonal averages for bias corrections
