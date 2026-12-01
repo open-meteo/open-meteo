@@ -55,6 +55,8 @@ extension OmFileLocalRemoteOmReader: OmFilePayload {
               let updatedReader = self.reader as? OmFileReaderArray<OmReaderBlockCache<OmHttpReaderBackend, MmapFile>, Float> else {
             fatalError("preloadBackground requires remote OM readers")
         }
+        // Reopening the same cache key already gives the replacement access to all cached blocks.
+        guard reader.fn.cacheKey != updatedReader.fn.cacheKey else { return }
         // Retire old blocks even if optional preloading is disabled or fails. Live readers and backend
         // jobs retain this reader, so deletion still waits for their final reference.
         reader.fn.deleteCachedBlocksOnDeinit()

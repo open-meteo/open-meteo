@@ -34,7 +34,7 @@ public enum OmReaderCacheError: Error, Equatable {
 public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: AtomicBlockCacheStorable>: OmFileReaderBackend, Sendable {
     public let backend: Backend
     private let coordinator: AtomicCacheCoordinator<Cache>
-    let cacheKey: UInt64
+    package let cacheKey: UInt64
     private let deleteOnDeinit = Atomic(false)
     
     public typealias DataType = Data
