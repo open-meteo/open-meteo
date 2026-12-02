@@ -197,6 +197,15 @@ public struct OmFileSystemS3: Sendable {
         }
         
         /// Initiate cached HTTP reader
+        public func makeCachedClient(context: S3ServerHealth) -> OmHttpReaderBackend {
+            switch payload {
+            case .none(let version), .loading(let version, _, _), .deleted(let version), .error(_, _, let version):
+                return makeCachedClient(context: context, version: version)
+            case .ready(let revision), .updatingPreloadBackground(_, let revision):
+                return makeCachedClient(context: context, version: revision.version)
+            }
+        }
+
         private func makeCachedClient(context: S3ServerHealth, version: FileVersion) -> OmHttpReaderBackend{
             return OmHttpReaderBackend(context: context, directory: directory, objectName: objectName, count: version.contentLength, eTag: version.eTag, lastModified: version.lastModified)
         }
