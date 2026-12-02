@@ -30,7 +30,7 @@ import OmFileFormat
         let coordinator = AtomicCacheCoordinator(cache: cache)
         // A modified HTTP backend throws a different error if any fetch reaches it.
         let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
-        let backend = OmHttpReaderBackend(context: context, object: "test.om", count: 130 * blockSize, eTag: "\"new\"", lastModified: .init(0))
+        let backend = OmHttpReaderBackend(context: context, directory: "", objectName: "test.om", count: 130 * blockSize, eTag: "\"new\"", lastModified: .init(0))
         backend.markModified()
         let reader = OmReaderBlockCache(backend: backend, cache: coordinator, cacheKey: 123).cachedOnly()
         for block in [127, 129] {
@@ -152,18 +152,20 @@ import OmFileFormat
     }*/
     
     @Test func httpRead() async throws {
-        let object = "data/dwd_icon_d2_eps/static/HSURF.om"
+        let directory = "data/dwd_icon_d2_eps/static/"
+        let objectName = "HSURF.om"
         let context = S3ServerHealth(client: .shared, logger: .init(label: "logger"), servers: [.init(rawEndpoint: "https://openmeteo.s3.amazonaws.com/", profile: nil)])
-        let readFn = try await OmHttpReaderBackend(context: context, object: object)
+        let readFn = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
         let read = try await OmFileReader(fn: readFn).expectArray(of: Float.self)
         let value = try await read.read(range: [250..<251, 420..<421])
         #expect(value.first == 214)
     }
 
     @Test func blockCache() async throws {
-        let object = "data/dwd_icon_d2_eps/static/HSURF.om"
+        let directory = "data/dwd_icon_d2_eps/static/"
+        let objectName = "HSURF.om"
         let context = S3ServerHealth(client: .shared, logger: .init(label: "logger"), servers: [.init(rawEndpoint: "https://openmeteo.s3.amazonaws.com/", profile: nil)])
-        let readFn = try await OmHttpReaderBackend(context: context, object: object)
+        let readFn = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
         let file = "cache64k50.bin"
         try? FileManager.default.removeItem(atPath: file)
         defer { try! FileManager.default.removeItem(atPath: file) }
@@ -241,9 +243,10 @@ import OmFileFormat
     }
 
     @Test func blockCacheConcurrent() async throws {
-        let object = "data/dwd_icon_d2_eps/static/HSURF.om"
+        let directory = "data/dwd_icon_d2_eps/static/"
+        let objectName = "HSURF.om"
         let context = S3ServerHealth(client: .shared, logger: .init(label: "logger"), servers: [.init(rawEndpoint: "https://openmeteo.s3.amazonaws.com/", profile: nil)])
-        let readFn = try await OmHttpReaderBackend(context: context, object: object)
+        let readFn = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
         let file = "cache64k50_2.bin"
         try? FileManager.default.removeItem(atPath: file)
         defer { try! FileManager.default.removeItem(atPath: file) }

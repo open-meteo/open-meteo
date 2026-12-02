@@ -96,7 +96,8 @@ public struct OmFileSystemS3: Sendable {
     }
 
     public actor File {
-        /// Full object name e.g. `data/dwd_icon/temperature_2m/chunk_1234.om`
+        /// Directory prefix and filename are kept separate for endpoint selection.
+        public nonisolated let directory: String
         public nonisolated let objectName: String
         var contentLength: Int
         var lastModified: Timestamp
@@ -160,8 +161,9 @@ public struct OmFileSystemS3: Sendable {
             return false
         }
 
-        init(objectName: String, contentLength: Int, lastModified: Timestamp, eTag: String) {
+        init(directory: String, objectName: String, contentLength: Int, lastModified: Timestamp, eTag: String) {
             OmFileSystemMetrics.fileRemoteOpen.add(1, ordering: .relaxed)
+            self.directory = directory
             self.objectName = objectName
             self.contentLength = contentLength
             self.lastModified = lastModified
@@ -177,7 +179,7 @@ public struct OmFileSystemS3: Sendable {
         
         /// Initiate cached HTTP reader
         public func makeCachedClient(context: S3ServerHealth) -> OmHttpReaderBackend{
-            return OmHttpReaderBackend(context: context, object: objectName, count: contentLength, eTag: eTag, lastModified: lastModified)
+            return OmHttpReaderBackend(context: context, directory: directory, objectName: objectName, count: contentLength, eTag: eTag, lastModified: lastModified)
         }
 
         /// Called from directory listing updates. Most of the times, content length and last modified did not change
@@ -238,7 +240,7 @@ public struct OmFileSystemS3: Sendable {
                     try await new.value.preloadBackground(from: old.value)
                 } catch {
                     // Preload is optional. The new payload can still fetch data on demand.
-                    context.logger.warning("Background preload failed for \(objectName): \(error)")
+                    context.logger.warning("Background preload failed for \(directory)\(objectName): \(error)")
                 }
                 // Another update or deletion may have occurred while preload was suspended.
                 // Even if the state is still preloading, a different identity belongs to a newer update.
@@ -267,7 +269,7 @@ public struct OmFileSystemS3: Sendable {
             case .updatingMetaData(let old, _):
                 // Retire the old revision even if metadata construction subsequently fails.
                 do { try await old.value.remoteDeleted() } catch {
-                    context.logger.warning("Payload retirement failed for \(objectName): \(error)")
+                    context.logger.warning("Payload retirement failed for \(directory)\(objectName): \(error)")
                 }
                 // Retirement suspended; inspect the current state again before registering.
                 guard case .updatingMetaData(let current, let currentQueue) = payload else {
@@ -288,7 +290,7 @@ public struct OmFileSystemS3: Sendable {
             payload = .deleted
             for value in retired {
                 do { try await value.remoteDeleted() } catch {
-                    context.logger.warning("Payload retirement failed for \(objectName): \(error)")
+                    context.logger.warning("Payload retirement failed for \(directory)\(objectName): \(error)")
                 }
             }
         }
@@ -312,8 +314,8 @@ public struct OmFileSystemS3: Sendable {
                     let p: T
                     if modified {
                         // File modified errors can happen if the S3 listing is already outdated the first time the file is retrieved
-                        let newReader = try await OmHttpReaderBackend(context: context, object: objectName)
-                        context.logger.warning("Initial s3 file open but received file modified error for \(objectName) [Old size: \(self.contentLength), new size: \(newReader.count), old etag: \(self.eTag), new etag: \(newReader.eTag), old lastModified: \(self.lastModified.iso8601_YYYY_MM_dd_HH_mm_ss), new lastModified: \(newReader.lastModified.iso8601_YYYY_MM_dd_HH_mm_ss), delta: \(Double(newReader.lastModified.timeIntervalSince1970 - lastModified.timeIntervalSince1970).asSecondsPrettyPrint)]")
+                        let newReader = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
+                        context.logger.warning("Initial s3 file open but received file modified error for \(directory)\(objectName) [Old size: \(self.contentLength), new size: \(newReader.count), old etag: \(self.eTag), new etag: \(newReader.eTag), old lastModified: \(self.lastModified.iso8601_YYYY_MM_dd_HH_mm_ss), new lastModified: \(newReader.lastModified.iso8601_YYYY_MM_dd_HH_mm_ss), delta: \(Double(newReader.lastModified.timeIntervalSince1970 - lastModified.timeIntervalSince1970).asSecondsPrettyPrint)]")
                         self.contentLength = newReader.count
                         self.lastModified = newReader.lastModified
                         self.eTag = newReader.eTag
@@ -380,7 +382,7 @@ public struct OmFileSystemS3: Sendable {
                 // At this stage there could be dozens of failing calls coming in
                 self.payload = .updatingMetaData(old: payload, [])
                 do {
-                    let newReader = try await OmHttpReaderBackend(context: context, object: objectName)
+                    let newReader = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
                     self.contentLength = newReader.count
                     self.lastModified = newReader.lastModified
                     self.eTag = newReader.eTag
@@ -563,7 +565,7 @@ public struct OmFileSystemS3: Sendable {
                         guard !isRetired else { return }
                     } else {
                         OmFileSystemMetrics.fileRemoteModifiedTotal.add(1, ordering: .relaxed)
-                        files[name] = File(objectName: "\(prefix)\(name)", contentLength: file.fileSize, lastModified: file.modificationTime, eTag: file.eTag)
+                        files[name] = File(directory: prefix, objectName: name, contentLength: file.fileSize, lastModified: file.modificationTime, eTag: file.eTag)
                     }
                 }
 

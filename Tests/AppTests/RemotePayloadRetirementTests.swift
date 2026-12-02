@@ -14,12 +14,12 @@ struct RemotePayloadRetirementTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
         let cache = AtomicCacheCoordinator(cache: try AtomicBlockCache(file: path, blockSize: 4096, blockCount: 16))
         let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
-        let oldBackend = OmHttpReaderBackend(context: context, object: "test.om", count: bytes.count, eTag: "\"old\"", lastModified: .init(0))
+        let oldBackend = OmHttpReaderBackend(context: context, directory: "", objectName: "test.om", count: bytes.count, eTag: "\"old\"", lastModified: .init(0))
         let oldKey = cache.calculateCacheKey(fileKey: oldBackend.cacheKey, block: 0)
 
         // Keep reader references in this scope so returning exercises their actual deinitializers.
         func replace() async throws {
-            let newBackend = OmHttpReaderBackend(context: context, object: "test.om", count: bytes.count, eTag: "\"new\"", lastModified: .init(sameRevision ? 0 : 1))
+            let newBackend = OmHttpReaderBackend(context: context, directory: "", objectName: "test.om", count: bytes.count, eTag: "\"new\"", lastModified: .init(sameRevision ? 0 : 1))
             let oldReader = OmReaderBlockCache(backend: oldBackend, cache: cache, cacheKey: oldBackend.cacheKey)
             let newReader = OmReaderBlockCache(backend: newBackend, cache: cache, cacheKey: newBackend.cacheKey)
             // Metadata construction reads only cached bytes; no network is involved.

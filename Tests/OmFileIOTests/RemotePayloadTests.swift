@@ -65,7 +65,7 @@ struct RemotePayloadTests {
     @Test(arguments: ["hit", "miss", "bothMiss"])
     func triesCachedReplacementBeforeOldPayload(scenario: String) async throws {
         let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
-        let file = OmFileSystemS3.File(objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
+        let file = OmFileSystemS3.File(directory: "", objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
         _ = try await file.resolvePayload(ofType: TestRemotePayload.self, context: context)?.value
         await file.updateFromDirectoryListing(context: context, objectKey: "test.om", contentLength: 2, lastModified: Timestamp(1), eTag: "\"new\"")
         let new = try #require(await file.resolvePayload(ofType: TestRemotePayload.self, context: context, modified: true)?.value)
@@ -98,7 +98,7 @@ struct RemotePayloadTests {
     @Test func lateModificationFromOldReaderReusesReadyReplacement() async throws {
         // No endpoint is configured: a redundant HEAD would fail the request.
         let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
-        let file = OmFileSystemS3.File(objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
+        let file = OmFileSystemS3.File(directory: "", objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
         let inFlight = PreloadGate()
         let read = Task {
             try await OmFileSystemS3.FileWithContext(file: file, context: context).with { (payload: TestRemotePayload) in
@@ -126,7 +126,7 @@ struct RemotePayloadTests {
     @Test func modifiedBackendRejectsReadsWithoutContactingServer() async throws {
         // With no endpoints, attempting network access would fail with a server selection error.
         let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
-        let backend = OmHttpReaderBackend(context: context, object: "test.om", count: 1, eTag: "\"old\"", lastModified: Timestamp(0))
+        let backend = OmHttpReaderBackend(context: context, directory: "", objectName: "test.om", count: 1, eTag: "\"old\"", lastModified: Timestamp(0))
         backend.markModified()
 
         for _ in 0..<2 {
@@ -144,7 +144,7 @@ struct RemotePayloadTests {
     @Test(arguments: [false, true])
     func metadataAvailableBeforePreloadFinishes(preloadFails: Bool) async throws {
         let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
-        let file = OmFileSystemS3.File(objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
+        let file = OmFileSystemS3.File(directory: "", objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
         _ = try #require(await file.resolvePayload(ofType: TestRemotePayload.self, context: context)?.value)
         let version = preloadFails ? "\"failure\"" : "\"new\""
         await file.updateFromDirectoryListing(context: context, objectKey: "test.om", contentLength: 2, lastModified: Timestamp(1), eTag: version)
@@ -167,7 +167,7 @@ struct RemotePayloadTests {
     @Test(arguments: [false, true])
     func deletionRetiresRetainedPayloads(preloading: Bool) async throws {
         let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
-        let file = OmFileSystemS3.File(objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
+        let file = OmFileSystemS3.File(directory: "", objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
         let old = try #require(await file.resolvePayload(ofType: TestRemotePayload.self, context: context)?.value)
         var new: TestRemotePayload?
         if preloading {
@@ -287,7 +287,7 @@ struct RemotePayloadTests {
             let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [
                 .init(rawEndpoint: "http://127.0.0.1:\(port)/", profile: nil)
             ], checksHealth: false)
-            let file = OmFileSystemS3.File(objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
+            let file = OmFileSystemS3.File(directory: "", objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
             _ = try await file.resolvePayload(ofType: TestRemotePayload.self, context: context)?.value
             await file.updateFromDirectoryListing(context: context, objectKey: "test.om", contentLength: 2, lastModified: Timestamp(1), eTag: "\"new\"")
             let pending = try #require(await file.resolvePayload(ofType: TestRemotePayload.self, context: context, modified: true)?.value)
