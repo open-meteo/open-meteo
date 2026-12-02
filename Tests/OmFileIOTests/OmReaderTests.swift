@@ -4,23 +4,22 @@ import Testing
 import OmFileFormat
 
 @Suite struct OmReaderTests {
-    @Test func prefetchRejectsInvalidRangesBeforeScheduling() async throws {
+    @Test func rejectsInvalidRangesBeforeReadingOrScheduling() async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         defer { try? FileManager.default.removeItem(atPath: path) }
         let cache = AtomicCacheCoordinator(cache: try AtomicBlockCache(file: path, blockSize: 64, blockCount: 2))
         let reader = OmReaderBlockCache(backend: DataAsClass(data: Data(count: 65)), cache: cache, cacheKey: 123)
-        for (offset, count) in [(-1, 1), (0, -1), (64, 2), (65, 1), (66, 0), (1, Int.max), (22_263_659_233_280, 64)] {
-            do {
-                try await reader.prefetchData(offset: offset, count: count)
-                Issue.record("Accepted invalid prefetch range")
-            } catch OmReaderCacheError.invalidPrefetchRange(let start, let length, let fileSize) {
-                #expect(start == offset && length == count && fileSize == 65)
-            }
+
+        // Warm the partial final block so a cache hit must still respect EOF.
+        #expect(try await reader.getData(offset: 64, count: 1) == Data([0]))
+        for (offset, count) in [(-1, 1), (0, -1), (64, 2), (66, 0), (1, Int.max), (22_263_659_233_280, 64)] {
+            let error = OmReaderCacheError.invalidReadRange(offset: offset, count: count, fileSize: 65)
+            await #expect(throws: error) { try await reader.prefetchData(offset: offset, count: count) }
+            await #expect(throws: error) { try await reader.getData(offset: offset, count: count) }
+            #expect(throws: error) { try reader.cachedOnly().getData(offset: offset, count: count) }
         }
         try await reader.prefetchData(offset: 65, count: 0)
-        #expect(reader.countCachedBlocks() == 0)
-        try await reader.prefetchData(offset: 64, count: 1)
-        try await waitForPrefetch { reader.countCachedBlocks() == 1 }
+        #expect(try await reader.getData(offset: 65, count: 0).isEmpty)
     }
 
     @Test func cacheOnlyReadsNeverFetchMissingBlocks() async throws {
