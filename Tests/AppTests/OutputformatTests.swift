@@ -115,6 +115,7 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
 
     @Test(arguments: [false, true])
     func dataReadFailureAbortsStream(failBufferWrite: Bool) async {
+        let initialCount = OmMetrics.streamingErrors.snapshot()["StreamFailure", default: 0]
         let writer = RecordingWriter(failBufferWrite: failBufferWrite)
         await #expect(throws: StreamFailure.dataRead) {
             try await writer.submit(concurrencySlot: nil, logger: Logger(label: "OutputformatTests")) {
@@ -123,6 +124,7 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
         }
         let diagnostic = "Unexpected error while streaming data: \(StreamFailure.dataRead)"
         #expect(await writer.events == [diagnostic, "error"])
+        #expect(OmMetrics.streamingErrors.snapshot()["StreamFailure", default: 0] > initialCount)
     }
 
     private actor PrefetchEvents {
