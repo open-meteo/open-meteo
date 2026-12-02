@@ -16,7 +16,8 @@ extension AsyncBodyStreamWriter {
             if let concurrencySlot {
                 await ConcurrencyGroupLimiter.instance.release(slot: concurrencySlot)
             }
-            logger.warning("Error during streaming. Error \(error)")
+            OmMetrics.streamingErrors.record(error)
+            logger.info("Error during streaming. Error \(error)")
             try? await write(.buffer(.init(string: "Unexpected error while streaming data: \(error)")))
             try await write(.error(error))
         }
