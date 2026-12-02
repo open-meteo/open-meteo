@@ -38,7 +38,7 @@ public protocol OmRemotePayload: Sendable {
     func preloadBackground(from previous: any OmRemotePayload) async throws
     /// A view whose reads fail with cacheMiss instead of fetching missing data.
     func cachedOnly() async throws -> Self
-    func remoteDeleted() async throws
+    func markAsRemoteDeleted()
 }
 
 public protocol OmLocalPayload: Sendable {

@@ -58,29 +58,31 @@ public struct OmFileSystemS3: Sendable {
         public let file: File
         public let context: S3ServerHealth
         
-        /// Execute a closure with the resolved payload. May retries if file modified errors occur
+        /// Execute a closure with the resolved payload, retrying if file-modified errors occur.
         public func with<R, Payload: OmRemotePayload>(fn: (_ value: Payload) async throws -> R) async throws -> R? {
-            var revision: UUID?
+            var version: File.FileVersion?
             do {
-                if let new = await file.getPreloadingPayload(ofType: Payload.self) {
-                    revision = new.id
+                if case .updatingPreloadBackground(_, let replacement) = await file.payload {
+                    let new = replacement.typed(Payload.self)
+                    version = new.version
                     do {
                         return try await fn(new.value.cachedOnly())
                     } catch OmReaderCacheError.cacheMiss {
                         // Retry the operation with the old revision below.
                     }
                 }
-                revision = nil
+                version = nil
                 guard let payload = try await file.resolvePayload(ofType: Payload.self, context: context) else {
                     return nil
                 }
-                revision = payload.id
+                version = payload.version
                 return try await fn(payload.value)
             } catch CurlError.fileNotFound {
-                await file.receivedObjectDeletedError(context: context)
+                await file.receivedObjectDeletedError(context: context, failedVersion: version)
                 return nil
             } catch CurlErrorNonRetry.fileModifiedOrPrevalidationFailed {
-                guard let payload = try await file.resolvePayload(ofType: Payload.self, context: context, modified: true, failedRevision: revision) else {
+                let request = version.map(File.PayloadRequest.retryVersion) ?? .retryInitialization
+                guard let payload = try await file.resolvePayload(ofType: Payload.self, context: context, request: request) else {
                     return nil
                 }
                 do {
@@ -88,7 +90,7 @@ public struct OmFileSystemS3: Sendable {
                 } catch CurlErrorNonRetry.fileModifiedOrPrevalidationFailed {
                     // The replacement can also become stale while its preload is still pending.
                     // Retry once more. Refresh metadata only if the failed revision is still current.
-                    guard let refreshed = try await file.resolvePayload(ofType: Payload.self, context: context, modified: true, failedRevision: payload.id) else { return nil }
+                    guard let refreshed = try await file.resolvePayload(ofType: Payload.self, context: context, request: .retryVersion(payload.version)) else { return nil }
                     return try await fn(refreshed.value)
                 }
             }
@@ -99,49 +101,69 @@ public struct OmFileSystemS3: Sendable {
         /// Directory prefix and filename are kept separate for endpoint selection.
         public nonisolated let directory: String
         public nonisolated let objectName: String
-        var contentLength: Int
-        var lastModified: Timestamp
-        var eTag: String
+        struct FileVersion: Hashable, Sendable {
+            let contentLength: Int
+            let lastModified: Timestamp
+            let eTag: String
+        }
+
         
         /// Reference to the open-meteo file or json file
-        private var payload: RemotePayloadState
+        private(set) var payload: RemotePayloadState
         
-        /// Keep the identity with the payload, including when a waiting caller resumes after a later update.
-        private struct Revision: Sendable {
-            let value: any OmRemotePayload
-            let id = UUID()
+        enum PayloadRequest: Equatable, Sendable {
+            case read
+            /// Metadata construction failed before a revision could be returned.
+            case retryInitialization
+            case retryVersion(FileVersion)
+        }
 
-            func typed<T: OmRemotePayload>(_ type: T.Type) -> (value: T, id: UUID) {
+        struct ResolvedPayload<T: OmRemotePayload>: Sendable {
+            let value: T
+            let version: FileVersion
+        }
+
+        /// Keep the file version with the payload. Reference identity distinguishes refreshes of the same version.
+        final class Revision: Sendable {
+            let value: any OmRemotePayload
+            let version: FileVersion
+
+            init(value: any OmRemotePayload, version: FileVersion) {
+                self.value = value
+                self.version = version
+            }
+
+            func typed<T: OmRemotePayload>(_ type: T.Type) -> ResolvedPayload<T> {
                 guard let value = value as? T else {
                     fatalError("Unexpected payload type")
                 }
-                return (value, id)
+                return ResolvedPayload(value: value, version: version)
             }
         }
 
-        private enum RemotePayloadState {
+        /// States are in the order of execution
+        enum RemotePayloadState: Sendable {
             /// Payload has not been requested yet by the application
-            case none
+            case none(FileVersion)
             
-            /// Payload is currently initialising. Consecutive requets are queued
-            case initialising([CheckedContinuation<Revision, Error>])
+            /// One loader owns the state. An old revision permits cached reads during a refresh;
+            /// without one, all readers wait for initialization. The owner resumes every waiter.
+            /// It is not permitted to overwrite the loading state from a new file modification
+            case loading(version: FileVersion, old: Revision?, waiters: [CheckedContinuation<Revision, Error>])
+            
+            /// Replacement metadata is available and all queued readers have been resumed.
+            /// Try the replacement's cached blocks first while its background preload runs.
+            case updatingPreloadBackground(old: Revision, new: Revision)
             
             /// Payload got initialised and should be in sync with remote server
             case ready(Revision)
             
-            /// The S3 directory listing detected a modification or a HTTP request threw a file modified error. Start reloading the new payload meta data, but no preloaded data yet
-            /// The old payload remains available for reads that can still use its cached blocks.
-            case updatingMetaData(old: Revision, [CheckedContinuation<Revision, Error>])
-
-            /// The new file is preloading. Try its cached blocks first, falling back to the old payload on a miss.
-            case updatingPreloadBackground(old: Revision, new: Revision)
-            
             /// Received HTTP file not found error, while the directory did not yet update. Returns nil if payload is requested
-            case deleted
+            case deleted(FileVersion)
             
             /// An error occurred while initialising the payload. This could also contains unrecoverable network errors, corrupted file errors, file not found, modified errors and others.
             /// Errors are cleared every minute
-            case error(Error, Timestamp)
+            case error(Error, Timestamp, FileVersion)
         }
 
         /// Cancellation and stale remote metadata are not terminal payload
@@ -165,12 +187,9 @@ public struct OmFileSystemS3: Sendable {
             OmFileSystemMetrics.fileRemoteOpen.add(1, ordering: .relaxed)
             self.directory = directory
             self.objectName = objectName
-            self.contentLength = contentLength
-            self.lastModified = lastModified
             assert(eTag.hasPrefix("\""))
             assert(eTag.hasSuffix("\""))
-            self.eTag = eTag
-            payload = .none
+            payload = .none(FileVersion(contentLength: contentLength, lastModified: lastModified, eTag: eTag))
         }
         
         deinit {
@@ -178,240 +197,190 @@ public struct OmFileSystemS3: Sendable {
         }
         
         /// Initiate cached HTTP reader
-        public func makeCachedClient(context: S3ServerHealth) -> OmHttpReaderBackend{
-            return OmHttpReaderBackend(context: context, directory: directory, objectName: objectName, count: contentLength, eTag: eTag, lastModified: lastModified)
+        private func makeCachedClient(context: S3ServerHealth, version: FileVersion) -> OmHttpReaderBackend{
+            return OmHttpReaderBackend(context: context, directory: directory, objectName: objectName, count: version.contentLength, eTag: version.eTag, lastModified: version.lastModified)
         }
 
         /// Called from directory listing updates. Most of the times, content length and last modified did not change
         func updateFromDirectoryListing(context: S3ServerHealth, objectKey: String, contentLength: Int, lastModified: Timestamp, eTag: String) async {
-            if self.contentLength == contentLength && self.lastModified == lastModified && eTag == self.eTag {
-                return
-            }
-            OmFileSystemMetrics.fileRemoteModifiedTotal.add(1, ordering: .relaxed)
-            self.contentLength = contentLength
-            self.lastModified = lastModified
             assert(eTag.hasPrefix("\""))
             assert(eTag.hasSuffix("\""))
-            self.eTag = eTag
+            let listedVersion = FileVersion(contentLength: contentLength, lastModified: lastModified, eTag: eTag)
             switch payload {
             case .ready(let old), .updatingPreloadBackground(_, let old):
-                payload = .updatingMetaData(old: old, [])
+                if old.version == listedVersion { return }
+                OmFileSystemMetrics.fileRemoteModifiedTotal.add(1, ordering: .relaxed)
+                payload = .loading(version: listedVersion, old: old, waiters: [])
                 do {
-                    let file = makeCachedClient(context: context)
-                    let new = try await Revision(value: old.value.updateMetaData(file: file))
-                    guard case .updatingMetaData(_, let queued) = payload else {
-                        fatalError("State was not .updatingMetaData()")
-                    }
-                    queued.forEach {
-                        $0.resume(with: .success(new))
-                    }
-                    startBackgroundPreload(old: old, new: new, context: context)
+                    let value = try await old.value.updateMetaData(file: makeCachedClient(context: context, version: listedVersion))
+                    let new = Revision(value: value, version: listedVersion)
+                    finishLoading(.success(new), context: context)
                 } catch {
-                    guard case .updatingMetaData(_, let queued) = payload else {
-                        fatalError("State was not .updatingMetaData()")
-                    }
-                    if Self.shouldResetPayload(after: error) {
-                        self.payload = .none
-                    } else {
-                        self.payload = .error(error, .now())
-                    }
-                    queued.forEach({
-                        $0.resume(throwing: error)
-                    })
+                    finishLoading(.failure(error), context: context)
                 }
-            case .error(_, _), .deleted:
-                /// Old payload had an error. Just reset state
-                payload = .none
-            case .none:
-                break
-            case .initialising(_):
-                break
-            case .updatingMetaData(old: _, _):
-                // most likely the new file is already being fetched
-                break
+            case .none(let version), .error(_, _, let version), .deleted(let version):
+                guard version != listedVersion else { return }
+                OmFileSystemMetrics.fileRemoteModifiedTotal.add(1, ordering: .relaxed)
+                payload = .none(listedVersion)
+            case .loading:
+                // The active loader owns the metadata; a later listing will retry this update.
+                return
             }
         }
         
-        /// Publish metadata immediately; warming the data cache must not delay waiting readers.
-        private func startBackgroundPreload(old: Revision, new: Revision, context: S3ServerHealth) {
-            payload = .updatingPreloadBackground(old: old, new: new)
-            Task {
-                do {
-                    try await new.value.preloadBackground(from: old.value)
-                } catch {
-                    // Preload is optional. The new payload can still fetch data on demand.
-                    context.logger.warning("Background preload failed for \(directory)\(objectName): \(error)")
-                }
-                // Another update or deletion may have occurred while preload was suspended.
-                // Even if the state is still preloading, a different identity belongs to a newer update.
-                guard case .updatingPreloadBackground(_, let current) = payload, current.id == new.id else {
-                    return
-                }
-                payload = .ready(new)
+        /// Publish the result and release every waiter before the actor can suspend again.
+        private func finishLoading(_ result: Result<Revision, Error>, context: S3ServerHealth) {
+            guard case .loading(let loadingVersion, let old, let waiters) = payload else {
+                fatalError("State was not .loading()")
             }
+            switch result {
+            case .success(let new):
+                if let old {
+                    // Publish metadata immediately; preloading must not delay waiting readers.
+                    payload = .updatingPreloadBackground(old: old, new: new)
+                    Task {
+                        do {
+                            try await new.value.preloadBackground(from: old.value)
+                        } catch {
+                            // Preload is optional. The new payload can still fetch data on demand.
+                            context.logger.warning("Background preload failed for \(directory)\(objectName): \(error)")
+                        }
+                        // Another update or deletion may have occurred while preload was suspended.
+                        // Equal file versions may belong to different refreshes; only this preload may publish.
+                        guard case .updatingPreloadBackground(_, let current) = payload, current === new else {
+                            return
+                        }
+                        payload = .ready(new)
+                    }
+                } else {
+                    payload = .ready(new)
+                }
+            case .failure(let error):
+                payload = Self.shouldResetPayload(after: error) ? .none(loadingVersion) : .error(error, .now(), loadingVersion)
+            }
+            waiters.forEach { $0.resume(with: result) }
         }
 
         /// Notify every retained revision before dropping a deleted file's payload.
         /// Finish metadata registration first so its owner can safely release queued readers.
-        func receivedObjectDeletedError(context: S3ServerHealth) async {
+        func receivedObjectDeletedError(context: S3ServerHealth, failedVersion: FileVersion? = nil) async {
+            // Inventory removals are unconditional. A late HTTP 404 only invalidates its file version.
+            if let failedVersion {
+                switch payload {
+                case .ready(let current), .loading(_, .some(let current), _), .updatingPreloadBackground(_, let current):
+                    guard current.version == failedVersion else { return }
+                case .loading(_, nil, _):
+                    break
+                case .none, .error, .deleted:
+                    return
+                }
+            }
             let retired: [any OmRemotePayload]
+            let deletedVersion: FileVersion
             switch payload {
             case .ready(let value):
                 retired = [value.value]
+                deletedVersion = value.version
             case .updatingPreloadBackground(let old, let new):
                 retired = [old.value, new.value]
-            case .initialising(let queue):
-                let _: Revision? = try? await withCheckedThrowingContinuation { continuation in
-                    payload = .initialising(queue + [continuation])
-                }
-                await receivedObjectDeletedError(context: context)
-                return
-            case .updatingMetaData(let old, _):
+                deletedVersion = new.version
+            case .loading(let loadingVersion, let old, let queue):
                 // Retire the old revision even if metadata construction subsequently fails.
-                do { try await old.value.remoteDeleted() } catch {
-                    context.logger.warning("Payload retirement failed for \(directory)\(objectName): \(error)")
-                }
-                // Retirement suspended; inspect the current state again before registering.
-                guard case .updatingMetaData(let current, let currentQueue) = payload else {
-                    await receivedObjectDeletedError(context: context)
-                    return
-                }
+                old?.value.markAsRemoteDeleted()
                 let _: Revision? = try? await withCheckedThrowingContinuation { continuation in
-                    payload = .updatingMetaData(old: current, currentQueue + [continuation])
+                    payload = .loading(version: loadingVersion, old: old, waiters: queue + [continuation])
                 }
-                await receivedObjectDeletedError(context: context)
+                await receivedObjectDeletedError(context: context, failedVersion: failedVersion)
                 return
-            case .none, .error:
+            case .none(let version), .error(_, _, let version):
                 retired = []
+                deletedVersion = version
             case .deleted:
                 return
             }
-            // Invalidate the preload identity before invoking hooks that can suspend.
-            payload = .deleted
+            // Prevent pending preloads from publishing the deleted payload.
+            payload = .deleted(deletedVersion)
             for value in retired {
-                do { try await value.remoteDeleted() } catch {
-                    context.logger.warning("Payload retirement failed for \(directory)\(objectName): \(error)")
-                }
+                value.markAsRemoteDeleted()
             }
-        }
-
-        /// During preloading, callers may try the replacement without fetching missing blocks.
-        func getPreloadingPayload<T: OmRemotePayload>(ofType: T.Type) -> (value: T, id: UUID)? {
-            guard case .updatingPreloadBackground(_, let new) = payload else { return nil }
-            return (new.value as? T).map { ($0, new.id) }
         }
 
         /// Resolve payload
-        func resolvePayload<T: OmRemotePayload>(ofType: T.Type, context: S3ServerHealth, modified: Bool = false, failedRevision: UUID? = nil) async throws -> (value: T, id: UUID)? {
+        func resolvePayload<T: OmRemotePayload>(ofType: T.Type, context: S3ServerHealth, request: PayloadRequest = .read) async throws -> ResolvedPayload<T>? {
             // Reset errors if they are older than one minute
-            if case .error(_, let issueDate) = payload, issueDate.olderThan(seconds: 60, now: .now()) {
-                payload = .none
+            if case .error(_, let issueDate, let version) = payload, issueDate.olderThan(seconds: 60, now: .now()) {
+                payload = .none(version)
             }
             switch payload {
-            case .none:
-                self.payload = .initialising([])
+            case .none(let version):
+                self.payload = .loading(version: version, old: nil, waiters: [])
                 do {
-                    let p: T
-                    if modified {
-                        // File modified errors can happen if the S3 listing is already outdated the first time the file is retrieved
-                        let newReader = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
-                        context.logger.warning("Initial s3 file open but received file modified error for \(directory)\(objectName) [Old size: \(self.contentLength), new size: \(newReader.count), old etag: \(self.eTag), new etag: \(newReader.eTag), old lastModified: \(self.lastModified.iso8601_YYYY_MM_dd_HH_mm_ss), new lastModified: \(newReader.lastModified.iso8601_YYYY_MM_dd_HH_mm_ss), delta: \(Double(newReader.lastModified.timeIntervalSince1970 - lastModified.timeIntervalSince1970).asSecondsPrettyPrint)]")
-                        self.contentLength = newReader.count
-                        self.lastModified = newReader.lastModified
-                        self.eTag = newReader.eTag
-                        p = try await T(file: newReader)
+                    let reader: OmHttpReaderBackend
+                    let loadedVersion: FileVersion
+                    if request != .read {
+                        reader = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
+                        // HEAD may have suspended while readers joined the queue. Preserve all of them.
+                        guard case .loading(_, let old, let waiters) = payload else {
+                            fatalError("State was not .loading()")
+                        }
+                        loadedVersion = FileVersion(contentLength: reader.count, lastModified: reader.lastModified, eTag: reader.eTag)
+                        payload = .loading(version: loadedVersion, old: old, waiters: waiters)
                     } else {
-                        p = try await T(file: makeCachedClient(context: context))
+                        loadedVersion = version
+                        reader = makeCachedClient(context: context, version: version)
                     }
-                    guard case .initialising(let queued) = payload else {
-                        fatalError("State was not .initialising()")
-                    }
-                    let revision = Revision(value: p)
-                    self.payload = .ready(revision)
-                    queued.forEach {
-                        $0.resume(with: .success(revision))
-                    }
-                    return (p, revision.id)
+                    let value = try await T(file: reader)
+                    let revision = Revision(value: value, version: loadedVersion)
+                    finishLoading(.success(revision), context: context)
+                    return revision.typed(T.self)
                 } catch {
-                    guard case .initialising(let queued) = payload else {
-                        fatalError("State was not .initialising()")
-                    }
-                    // Do not cache the cancellation as terminal error.
-                    if Self.shouldResetPayload(after: error) {
-                        self.payload = .none
-                    } else {
-                        self.payload = .error(error, .now())
-                    }
-                    queued.forEach({
-                        $0.resume(throwing: error)
-                    })
+                    finishLoading(.failure(error), context: context)
                     throw error
                 }
-            case .initialising(let queue):
-                OmFileSystemMetrics.fileRemotePayloadWaiting.add(1, ordering: .relaxed)
-                defer { OmFileSystemMetrics.fileRemotePayloadWaiting.add(-1, ordering: .relaxed) }
-                let revision = try await withCheckedThrowingContinuation { continuation in
-                    payload = .initialising(queue + [continuation])
-                }
-                return (revision.value as? T).map { ($0, revision.id) }
-            case .updatingMetaData(let old, let queue):
-                // If the file is actively being updated, allow access to the old file, because cached responses still work
-                if modified {
-                    // If the access fails, enqueue to get the new file
-                    OmFileSystemMetrics.fileRemotePayloadUpdateWaiting.add(1, ordering: .relaxed)
-                    defer { OmFileSystemMetrics.fileRemotePayloadUpdateWaiting.add(-1, ordering: .relaxed) }
-                    let payload = try await withCheckedThrowingContinuation { continuation in
-                        self.payload = .updatingMetaData(old: old, queue + [continuation])
-                    }
-                    return payload.typed(T.self)
-                }
+            case .loading(_, .some(let old), _) where request == .read,
+                 .updatingPreloadBackground(let old, _) where request == .read:
+                // Cached reads can keep using the old revision throughout an update.
                 return old.typed(T.self)
-            case .updatingPreloadBackground(let old, let new):
-                guard modified else {
-                    return old.typed(T.self)
+            case .loading(let loadingVersion, let old, let waiters):
+                if old == nil {
+                    OmFileSystemMetrics.fileRemotePayloadWaiting.add(1, ordering: .relaxed)
+                } else {
+                    OmFileSystemMetrics.fileRemotePayloadUpdateWaiting.add(1, ordering: .relaxed)
                 }
-                guard failedRevision == new.id else {
-                    return new.typed(T.self)
-                }
-                // The replacement itself failed. Its preload must not republish it after refresh.
-                payload = .ready(new)
-                return try await resolvePayload(ofType: T.self, context: context, modified: true, failedRevision: new.id)
-            case .ready(let payload):
-                guard modified, failedRevision == payload.id else { return payload.typed(T.self) }
-                // Old file got modified, we have to download it from the remote server again
-                // At this stage there could be dozens of failing calls coming in
-                self.payload = .updatingMetaData(old: payload, [])
-                do {
-                    let newReader = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
-                    self.contentLength = newReader.count
-                    self.lastModified = newReader.lastModified
-                    self.eTag = newReader.eTag
-                    let new = try await Revision(value: payload.value.updateMetaData(file: newReader))
-                    guard case .updatingMetaData(old: _, let queued) = self.payload else {
-                        fatalError("State was not .updatingMetaData()")
+                defer {
+                    if old == nil {
+                        OmFileSystemMetrics.fileRemotePayloadWaiting.add(-1, ordering: .relaxed)
+                    } else {
+                        OmFileSystemMetrics.fileRemotePayloadUpdateWaiting.add(-1, ordering: .relaxed)
                     }
-                    queued.forEach({
-                        $0.resume(returning: new)
-                    })
-                    startBackgroundPreload(old: payload, new: new, context: context)
+                }
+                let revision = try await withCheckedThrowingContinuation { continuation in
+                    payload = .loading(version: loadingVersion, old: old, waiters: waiters + [continuation])
+                }
+                return revision.typed(T.self)
+            case .ready(let current), .updatingPreloadBackground(_, let current):
+                guard request == .retryVersion(current.version) else { return current.typed(T.self) }
+                // Take ownership before suspending; superseded preloads cannot publish here.
+                self.payload = .loading(version: current.version, old: current, waiters: [])
+                do {
+                    let reader = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
+                    // HEAD may have suspended while readers joined the queue. Preserve all of them.
+                    guard case .loading(_, let old, let waiters) = payload else {
+                        fatalError("State was not .loading()")
+                    }
+                    let loadedVersion = FileVersion(contentLength: reader.count, lastModified: reader.lastModified, eTag: reader.eTag)
+                    payload = .loading(version: loadedVersion, old: old, waiters: waiters)
+                    let value = try await current.value.updateMetaData(file: reader)
+                    let new = Revision(value: value, version: loadedVersion)
+                    finishLoading(.success(new), context: context)
                     return new.typed(T.self)
                 } catch {
-                    guard case .updatingMetaData(old: _, let queued) = self.payload else {
-                        fatalError("State was not .updatingMetaData()")
-                    }
-                    if Self.shouldResetPayload(after: error) {
-                        self.payload = .none
-                    } else {
-                        self.payload = .error(error, .now())
-                    }
-                    queued.forEach({
-                        $0.resume(throwing: error)
-                    })
+                    finishLoading(.failure(error), context: context)
                     throw error
                 }
             case .deleted:
                 return nil
-            case .error(let error, _):
+            case .error(let error, _, _):
                 throw error
             }
         }
@@ -659,7 +628,14 @@ public struct OmFileSystemS3: Sendable {
                 guard files[name] == nil else {
                     continue
                 }
-                files[name] = await (attr.lastModified, Int64(attr.contentLength))
+                let version: File.FileVersion
+                switch await attr.payload {
+                case .none(let current), .loading(let current, _, _), .deleted(let current), .error(_, _, let current):
+                    version = current
+                case .ready(let revision), .updatingPreloadBackground(_, let revision):
+                    version = revision.version
+                }
+                files[name] = (version.lastModified, Int64(version.contentLength))
             }
         }
         

@@ -71,9 +71,9 @@ extension OmFileLocalRemoteOmReader: OmFilePayload {
         logger.warning("OmFileRemoteOmReader: Blocks to free on deinit=\(blocksToFree) preloaded=\(preloaded ? activeBlocks.reduce(0) { $0 + $1.count } : 0) ranges=\(activeBlocks.count). Updated file \(file.backend.object) (old size=\(reader.fn.count) new size=\(file.count)). ")
     }
     
-    func remoteDeleted() async throws {
+    func markAsRemoteDeleted() {
         guard let reader = self.reader as? OmFileReaderArray<OmReaderBlockCache<OmHttpReaderBackend, MmapFile>, Float> else {
-            fatalError("remoteDeleted cannot be called on a non-OmFileRemoteOmReader")
+            fatalError("markAsRemoteDeleted cannot be called on a non-OmFileRemoteOmReader")
         }
         let logger = reader.fn.backend.server.logger
         reader.fn.deleteCachedBlocksOnDeinit()
