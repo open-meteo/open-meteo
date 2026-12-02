@@ -859,6 +859,9 @@ struct DownloadCmipCommand: AsyncCommand {
         @Flag(name: "regenerate-et0-weights", help: "Rebuild seasonal ET₀ weights from archived daily data for 1960–2022.")
         var regenerateEt0Weights: Bool
 
+        @Option(name: "points-per-read", help: "Maximum grid points per time-series read when rebuilding ET₀ weights (default 128)")
+        var pointsPerRead: Int?
+
         var years: ClosedRange<Int> {
             if let year, let yearInt = Int(year) {
                 return yearInt...yearInt
@@ -880,7 +883,11 @@ struct DownloadCmipCommand: AsyncCommand {
             throw ForecastApiError.generic(message: "CMIP6 downloads are unavailable after the file format change. Use --regenerate-et0-weights to rebuild weights from archived data.")
         }
         let domain = try Cmip6Domain.load(rawValue: signature.domain)
-        try await regenerateEt0Weights(domain: domain, logger: context.application.logger)
+        let pointsPerRead = signature.pointsPerRead ?? 128
+        guard pointsPerRead > 0 else {
+            throw ForecastApiError.generic(message: "--points-per-read must be positive")
+        }
+        try await regenerateEt0Weights(domain: domain, pointsPerRead: pointsPerRead, logger: context.application.logger)
 
         /*let logger = context.application.logger
         let deleteNetCDF = !signature.keepNetCdf
@@ -1203,8 +1210,9 @@ struct DownloadCmipCommand: AsyncCommand {
         try generateBiasCorrectionFields(logger: logger, domain: domain, variables: variables)*/
     }
 
-    private func regenerateEt0Weights(domain: Cmip6Domain, logger: Logger) async throws {
-        if domain.versionOrography != nil, await domain.getStaticFile(type: .elevation) == nil {
+    private func regenerateEt0Weights(domain: Cmip6Domain, pointsPerRead: Int, logger: Logger) async throws {
+        let elevationFile = await domain.getStaticFile(type: .elevation)
+        if domain.versionOrography != nil, elevationFile == nil {
             throw ForecastApiError.generic(message: "Missing model elevation for \(domain)")
         }
 
@@ -1213,32 +1221,56 @@ struct DownloadCmipCommand: AsyncCommand {
         let bins = 6
         let variable = Cmip6VariableDerivedBiasCorrected.et0_fao_evapotranspiration_sum
         let output = domain.getBiasCorrectionFile(for: variable.rawValue)
-        let options = try GenericReaderOptions()
         let settings = time.toSettings()
-        // CMCC estimates missing shortwave radiation from the daily temperature range.
-        let requiredInputs = domain.dailyEt0Inputs.filter { !(domain == .CMCC_CM2_VHR4 && $0 == .shortwave_radiation_sum) }
+        let splitter = OmFileSplitter(domain)
+        let batchSize = min(pointsPerRead, grid.nx)
         var weights = [Float]()
         weights.reserveCapacity(grid.count * bins)
-        for position in 0..<grid.count {
-            let raw = try await GenericReader<Cmip6Domain, Cmip6Variable>(domain: domain, position: position, options: options)
-            let cached = GenericReaderCached(reader: raw)
-            for input in requiredInputs {
-                let series = try await cached.get(variable: input, time: settings).data
-                if let missing = series.firstIndex(where: { !$0.isFinite }) {
-                    let date = time.range.lowerBound.add(missing * domain.dtSeconds)
-                    throw ForecastApiError.generic(message: "Missing \(input) at grid point \(position) on \(date.iso8601_YYYY_MM_dd)")
+        for y in 0..<grid.ny {
+            // Read adjacent locations from each time-series file. Its 3D layout requires one grid row per read.
+            let row = y * grid.nx..<(y + 1) * grid.nx
+            for start in stride(from: row.lowerBound, to: row.upperBound, by: batchSize) {
+                let locations = start..<min(start + batchSize, row.upperBound)
+                func read(_ input: Cmip6Variable) async throws -> [Float] {
+                    let values = try await splitter.read(variable: input, location: locations, level: 0, time: settings)
+                    // CMCC estimates missing shortwave radiation from the daily temperature range.
+                    if !(domain == .CMCC_CM2_VHR4 && input == .shortwave_radiation_sum),
+                       let missing = values.firstIndex(where: { !$0.isFinite }) {
+                        let position = start + missing / time.count
+                        let date = time.range.lowerBound.add((missing % time.count) * domain.dtSeconds)
+                        throw ForecastApiError.generic(message: "Missing \(input) at grid point \(position) on \(date.iso8601_YYYY_MM_dd)")
+                    }
+                    return values
+                }
+                let tempmax = try await read(.temperature_2m_max)
+                let tempmin = try await read(.temperature_2m_min)
+                let tempmean = try await read(.temperature_2m_mean)
+                let wind = try await read(.wind_speed_10m_mean)
+                let radiation = try await read(.shortwave_radiation_sum)
+                let rhmin = domain.hasDailyHumidityExtremes ? try await read(.relative_humidity_2m_min) : nil
+                let rhmaxOrMean = try await read(domain.hasDailyHumidityExtremes ? .relative_humidity_2m_max : .relative_humidity_2m_mean)
+                for (offset, position) in locations.enumerated() {
+                    let days = offset * time.count..<(offset + 1) * time.count
+                    let (lat, lon) = grid.getCoordinates(gridpoint: position)
+                    let elevation: Float
+                    if let elevationFile {
+                        elevation = try await grid.readElevation(gridpoint: position, elevationFile: elevationFile).numeric
+                    } else {
+                        elevation = 0
+                    }
+                    let et0 = Cmip6Domain.dailyEt0(
+                        time: time, latitude: lat, longitude: lon, elevation: elevation,
+                        tempmax: tempmax[days], tempmin: tempmin[days], tempmean: tempmean[days],
+                        wind: wind[days], radiation: radiation[days], rhmin: rhmin?[days], rhmaxOrMean: rhmaxOrMean[days]
+                    )
+                    guard et0.allSatisfy(\.isFinite) else {
+                        throw ForecastApiError.generic(message: "Invalid daily ET₀ at grid point \(position)")
+                    }
+                    let seasonal = BiasCorrectionSeasonalLinear(et0[...], time: time, binsPerYear: bins)
+                    weights.append(contentsOf: seasonal.meansPerYear)
                 }
             }
-            let reader = Cmip6ReaderPreBiasCorrection(reader: cached, domain: domain)
-            let et0 = try await reader.get(derived: variable, time: settings).data
-            guard et0.allSatisfy(\.isFinite) else {
-                throw ForecastApiError.generic(message: "Invalid daily ET₀ at grid point \(position)")
-            }
-            let seasonal = BiasCorrectionSeasonalLinear(et0[...], time: time, binsPerYear: bins)
-            weights.append(contentsOf: seasonal.meansPerYear)
-            if weights.count % (grid.nx * bins) == 0 {
-                logger.info("Calculated ET₀ weights for \(weights.count / bins) of \(grid.count) grid points")
-            }
+            logger.info("Calculated ET₀ weights for \(row.upperBound) of \(grid.count) grid points")
         }
         try output.createDirectory()
         let writer = OmFileWriterHelper(dimensions: [grid.ny, grid.nx, bins], chunks: [1, min(64, grid.nx), bins])

@@ -644,6 +644,36 @@ extension Cmip6Domain {
         return [.temperature_2m_max, .temperature_2m_min, .temperature_2m_mean,
                 .wind_speed_10m_mean, .shortwave_radiation_sum] + humidity
     }
+
+    static func dailyEt0(
+        time: TimerangeDt, latitude: Float, longitude: Float, elevation: Float,
+        tempmax: ArraySlice<Float>, tempmin: ArraySlice<Float>, tempmean: ArraySlice<Float>,
+        wind: ArraySlice<Float>, radiation: ArraySlice<Float>,
+        rhmin: ArraySlice<Float>?, rhmaxOrMean: ArraySlice<Float>
+    ) -> [Float] {
+        let exradMJSum = Zensun.extraTerrestrialRadiationBackwards(latitude: latitude, longitude: longitude, timerange: time.with(dtSeconds: 3600)).map { $0 * 0.0036 }.sum(by: 24)
+
+        var et0 = [Float]()
+        et0.reserveCapacity(tempmax.count)
+        for (day, i) in tempmax.indices.enumerated() {
+            let rh: Meteorology.MaxAndMinOrMean
+            if let rhmin {
+                rh = .maxmin(max: rhmaxOrMean[i], min: rhmin[i])
+            } else {
+                rh = .mean(mean: rhmaxOrMean[i])
+            }
+            et0.append(Meteorology.et0EvapotranspirationDaily(
+                temperature2mCelsiusDailyMax: tempmax[i],
+                temperature2mCelsiusDailyMin: tempmin[i],
+                temperature2mCelsiusDailyMean: tempmean[i],
+                windspeed10mMeterPerSecondMean: wind[i],
+                shortwaveRadiationMJSum: radiation[i],
+                elevation: elevation.isNaN ? 0 : elevation,
+                extraTerrestrialRadiationMJSum: exradMJSum[day],
+                relativeHumidity: rh))
+        }
+        return et0
+    }
 }
 
 /// Raw input is used and bias correction is performed afterwards
@@ -657,36 +687,19 @@ struct Cmip6ReaderPreBiasCorrection<ReaderNext: GenericReaderProtocol>: GenericR
     func get(derived: Cmip6VariableDerivedBiasCorrected, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
         switch derived {
         case .et0_fao_evapotranspiration_sum:
+            let elevation = reader.targetElevation.isNaN ? reader.modelElevation.numeric : reader.targetElevation
             let tempmax = try await get(raw: .temperature_2m_max, time: time).data
             let tempmin = try await get(raw: .temperature_2m_min, time: time).data
             let tempmean = try await get(raw: .temperature_2m_mean, time: time).data
             let wind = try await get(raw: .wind_speed_10m_mean, time: time).data
             let radiation = try await get(raw: .shortwave_radiation_sum, time: time).data
-            let exradMJSum = Zensun.extraTerrestrialRadiationBackwards(latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time.with(dtSeconds: 3600)).map { $0 * 0.0036 }.sum(by: 24)
-            let hasRhMinMax = domain.hasDailyHumidityExtremes
-            let rhmin = hasRhMinMax ? try await get(raw: .relative_humidity_2m_min, time: time).data : nil
-            let rhmaxOrMean = hasRhMinMax ? try await get(raw: .relative_humidity_2m_max, time: time).data : try await get(raw: .relative_humidity_2m_mean, time: time).data
-            let elevation = reader.targetElevation.isNaN ? reader.modelElevation.numeric : reader.targetElevation
-
-            var et0 = [Float]()
-            et0.reserveCapacity(tempmax.count)
-            for i in tempmax.indices {
-                let rh: Meteorology.MaxAndMinOrMean
-                if let rhmin {
-                    rh = .maxmin(max: rhmaxOrMean[i], min: rhmin[i])
-                } else {
-                    rh = .mean(mean: rhmaxOrMean[i])
-                }
-                et0.append(Meteorology.et0EvapotranspirationDaily(
-                    temperature2mCelsiusDailyMax: tempmax[i],
-                    temperature2mCelsiusDailyMin: tempmin[i],
-                    temperature2mCelsiusDailyMean: tempmean[i],
-                    windspeed10mMeterPerSecondMean: wind[i],
-                    shortwaveRadiationMJSum: radiation[i],
-                    elevation: elevation.isNaN ? 0 : elevation,
-                    extraTerrestrialRadiationMJSum: exradMJSum[i],
-                    relativeHumidity: rh))
-            }
+            let rhmin = domain.hasDailyHumidityExtremes ? try await get(raw: .relative_humidity_2m_min, time: time).data : nil
+            let rhmaxOrMean = try await get(raw: domain.hasDailyHumidityExtremes ? .relative_humidity_2m_max : .relative_humidity_2m_mean, time: time).data
+            let et0 = Cmip6Domain.dailyEt0(
+                time: time.time, latitude: reader.modelLat, longitude: reader.modelLon, elevation: elevation,
+                tempmax: tempmax[...], tempmin: tempmin[...], tempmean: tempmean[...],
+                wind: wind[...], radiation: radiation[...], rhmin: rhmin?[...], rhmaxOrMean: rhmaxOrMean[...]
+            )
             return DataAndUnit(et0, .millimetre)
         case .vapour_pressure_deficit_max:
             let tempmax = try await get(raw: .temperature_2m_max, time: time).data
