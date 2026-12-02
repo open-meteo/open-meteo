@@ -158,7 +158,40 @@ struct S3DataController: RouteCollection {
         }
         let params = try req.query.decode(DownloadParams.self)
         let path = String(req.url.path.dropFirst(1).dropPrefix("openmeteo/").dropPrefix("openmeteo-local/"))
+
+        // Temporary compatibility workaround: redirect legacy ICON metadata to the native models.
+        let redirectPath: String?
+        switch path {
+        case "data/dwd_icon/static/meta.json":
+            redirectPath = "data/dwd_icon_global_native/static/meta.json"
+        case "data/dwd_icon_eu/static/meta.json":
+            redirectPath = "data/dwd_icon_eu_native/static/meta.json"
+        case "data/dwd_icon_d2/static/meta.json":
+            redirectPath = "data/dwd_icon_d2_native/static/meta.json"
+        case "data/dwd_icon_d2_15min/static/meta.json":
+            redirectPath = "data/dwd_icon_d2_native_15min/static/meta.json"
+        case "data/dwd_icon_eps/static/meta.json":
+            redirectPath = "data/dwd_icon_global_eps_native/static/meta.json"
+        case "data/dwd_icon_eu_eps/static/meta.json":
+            redirectPath = "data/dwd_icon_eu_eps_native/static/meta.json"
+        case "data/dwd_icon_d2_eps/static/meta.json":
+            redirectPath = "data/dwd_icon_d2_eps_native/static/meta.json"
+        case "data/dwd_icon_eps_ensemble_mean/static/meta.json":
+            redirectPath = "data/dwd_icon_global_eps_native_ensemble_mean/static/meta.json"
+        case "data/dwd_icon_eu_eps_ensemble_mean/static/meta.json":
+            redirectPath = "data/dwd_icon_eu_eps_native_ensemble_mean/static/meta.json"
+        case "data/dwd_icon_d2_eps_ensemble_mean/static/meta.json":
+            redirectPath = "data/dwd_icon_d2_eps_native_ensemble_mean/static/meta.json"
+        default:
+            redirectPath = nil
+        }
         
+        if let redirectPath {
+            var location = req.url
+            location.path = String(req.url.path.dropLast(path.count)) + redirectPath
+            return Response(status: .temporaryRedirect, headers: ["Location": location.string])
+        }
+
         if !isJson {
             try authorizeReadRequest(req: req, apikey: params.apikey)
         }
