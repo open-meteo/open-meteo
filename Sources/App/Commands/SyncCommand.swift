@@ -12,7 +12,7 @@ Arguments:
 
 Options:
            apikey Sync API key for accessing Open-Meteo servers directly. Not required for AWS open-data.
-           server Server base URL. Default 'https://openmeteo.s3.amazonaws.com/'
+           server Server groups separated by semicolons; comma-separated S3 URLs form a shared pool. Default 'https://openmeteo.s3.amazonaws.com/'
              rate Transfer rate in megabytes per second. Not applicable for AWS open-data.
         past-days Maximum age of synchronised files. Default 7 days.
   repeat-interval If set, check for new files every specified amount of minutes.
@@ -39,7 +39,7 @@ struct SyncCommand: AsyncCommand {
         @Option(name: "apikey", help: "Sync API key for accessing Open-Meteo servers directly. Not required for AWS open-data.")
         var apikey: String?
 
-        @Option(name: "server", help: "Server base URL. Default 'https://openmeteo.s3.amazonaws.com/'")
+        @Option(name: "server", help: "Server groups separated by semicolons; comma-separated S3 URLs form a shared pool. Default 'https://openmeteo.s3.amazonaws.com/'")
         var server: String?
 
         @Option(name: "rate", help: "Transfer rate in megabytes per second. Not applicable for AWS open-data.")
@@ -79,17 +79,30 @@ struct SyncCommand: AsyncCommand {
     /// All weather variables that may be available for `previous days API`
     static let previousDayVariables = ["temperature_2m", "dew_point_2m", "relative_humidity_2m", "precipitation", "snowfall_water_equivalent", "snowfall", "frozen_precipitation_percent", "pressure_msl", "cloud_cover", "wind_u_component_10m", "wind_v_component_10m", "showers", "shortwave_radiation", "direct_radiation", "diffuse_radiation", "wind_gusts_10m", "wind_speed_10m", "wind_direction_10m", "weather_code", "cape", "lifted_index", "wind_speed_80m", "wind_direction_80m", "wind_speed_120m", "wind_direction_120m", "wind_speed_180m", "wind_direction_180m", "wind_u_component_70m", "wind_v_component_70m", "wind_u_component_80m", "wind_v_component_80m", "wind_u_component_100m", "wind_v_component_100m", "wind_u_component_120m", "wind_v_component_120m", "wind_u_component_180m", "wind_v_component_180m"]
 
+    /// Semicolons separate model sources; commas shard requests across replicated S3 endpoints.
+    static func parseServerGroups(_ value: String) throws -> [[S3BucketEndpoint]] {
+        try value.split(separator: ";", omittingEmptySubsequences: false).map { group in
+            let servers = group.split(separator: ",", omittingEmptySubsequences: false).map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard servers.allSatisfy({
+                ($0.hasPrefix("s3://") || $0.hasPrefix("https://") || $0.hasPrefix("http://")) && $0.hasSuffix("/")
+            }) else {
+                throw ForecastApiError.generic(message: "Sync server URLs must start with s3://, https:// or http:// and end with /")
+            }
+            guard servers.count == 1 || servers.allSatisfy({ $0.hasPrefix("s3://") }) else {
+                throw ForecastApiError.generic(message: "Comma-separated sync pools must contain only S3 URLs; separate independent servers with semicolons")
+            }
+            return servers.map { S3BucketEndpoint(rawEndpoint: $0, profile: nil) }
+        }
+    }
+
     func run(using context: CommandContext, signature: Signature) async throws {
         let logger = context.application.logger
 
         disableIdleSleep()
 
-        let serverSet = (signature.server ?? "https://openmeteo.s3.amazonaws.com/").split(separator: ";").map(String.init)
-        for server in serverSet {
-            guard server.last == "/" else {
-                fatalError("Server name must include http and end with a trailing slash.")
-            }
-        }
+        let serverSet = try Self.parseServerGroups(signature.server ?? "https://openmeteo.s3.amazonaws.com/")
         let modelsSet = try signature.models.split(separator: ";").map({
             var models = try DomainRegistry.load(commaSeparated: String($0))
             // ICON readers also use variables stored on the native grid.
@@ -178,7 +191,7 @@ struct SyncCommand: AsyncCommand {
             logger.info("Checking for files with more than \(pastDays) past days data")
         }
         
-        let serverModelVariable: [(server: String, model: DomainRegistry, variables: [String])] = zip(serverSet, zip(modelsSet, variablesSet)).flatMap { server, arg1 -> [(server: String, model: DomainRegistry, variables: [String])] in
+        let serverModelVariable: [(server: Int, model: DomainRegistry, variables: [String])] = zip(serverSet.indices, zip(modelsSet, variablesSet)).flatMap { server, arg1 -> [(server: Int, model: DomainRegistry, variables: [String])] in
             let (models, variablesSig) = arg1
             
             return models.map { model in
@@ -186,48 +199,62 @@ struct SyncCommand: AsyncCommand {
             }
         }.grouped(by: { $0.server }).flatMap( { $0.value })
         
+        let endpoints = serverSet.map { servers in
+            S3ServerHealth(client: .sharedRemoteData, logger: logger, servers: servers,
+                           checksHealth: servers.allSatisfy { $0.uploadServer.hasPrefix("s3://") })
+        }
         let modelsChunkLength = max(1, serverModelVariable.count / concurrentModels)
 
-        /// Download from each server concurrently
-        try await serverModelVariable.chunks(ofCount: modelsChunkLength).foreachConcurrent(nConcurrent: serverModelVariable.count) {
-            while true {
-                var lastPressureDownloadDate = Timestamp.now().with(hour: 0).add(days: -1)
-                /// Used for `really_download_all_but_pressure_once_per_day` to download pressure data only once per day
-                let downloadPressureNow = lastPressureDownloadDate != Timestamp.now().with(hour: 0)
-                for (server, model, variablesSig) in $0 {
-                    do {
-                        try await syncModel(
-                            application: context.application,
-                            concurrent: concurrent,
-                            server: server,
-                            model: model,
-                            variablesSig: variablesSig,
-                            yearRange: yearRange,
-                            pastDays: pastDays,
-                            apikey: signature.apikey,
-                            downloadPressureNow: downloadPressureNow,
-                            region: region,
-                            maxMergeGapBytes: maxMergeGapBytes,
-                            maxConcurrentReads: maxConcurrentReads
-                        )
-                    } catch {
-                        logger.critical("Error during sync \(error)")
-                        exitStatus.markFailure()
+        do {
+            /// Download from each server concurrently
+            try await serverModelVariable.chunks(ofCount: modelsChunkLength).foreachConcurrent(nConcurrent: serverModelVariable.count) {
+                while true {
+                    var lastPressureDownloadDate = Timestamp.now().with(hour: 0).add(days: -1)
+                    /// Used for `really_download_all_but_pressure_once_per_day` to download pressure data only once per day
+                    let downloadPressureNow = lastPressureDownloadDate != Timestamp.now().with(hour: 0)
+                    for (server, model, variablesSig) in $0 {
+                        do {
+                            try await syncModel(
+                                application: context.application,
+                                concurrent: concurrent,
+                                endpoint: endpoints[server],
+                                model: model,
+                                variablesSig: variablesSig,
+                                yearRange: yearRange,
+                                pastDays: pastDays,
+                                apikey: signature.apikey,
+                                downloadPressureNow: downloadPressureNow,
+                                region: region,
+                                maxMergeGapBytes: maxMergeGapBytes,
+                                maxConcurrentReads: maxConcurrentReads
+                            )
+                        } catch {
+                            logger.critical("Error during sync \(error)")
+                            exitStatus.markFailure()
+                        }
                     }
+                    if downloadPressureNow {
+                        lastPressureDownloadDate = Timestamp.now().with(hour: 0)
+                    }
+                    guard let repeatInterval = signature.repeatInterval else {
+                        break
+                    }
+                    logger.info("Repeat in \(repeatInterval) minutes for models \($0.map(\.model.rawValue).joined(separator: ","))")
+                    try await Task.sleep(nanoseconds: UInt64(repeatInterval * 60_000_000_000))
                 }
-                if downloadPressureNow {
-                    lastPressureDownloadDate = Timestamp.now().with(hour: 0)
-                }
-                guard let repeatInterval = signature.repeatInterval else {
-                    break
-                }
-                logger.info("Repeat in \(repeatInterval) minutes for models \($0.map(\.model.rawValue).joined(separator: ","))")
-                try await Task.sleep(nanoseconds: UInt64(repeatInterval * 60_000_000_000))
             }
+        } catch {
+            for endpoint in endpoints {
+                await endpoint.stopMonitoring()
+            }
+            throw error
+        }
+        for endpoint in endpoints {
+            await endpoint.stopMonitoring()
         }
     }
     
-    func syncModel(application: Application, concurrent: Int, server: String, model: DomainRegistry, variablesSig: [String], yearRange: Range<Timestamp>?, pastDays: Int, apikey: String?, downloadPressureNow: Bool, region: (any GeographicRegion)?, maxMergeGapBytes: Int = SyncBoundingBox.defaultMaxMergeGapBytes, maxConcurrentReads: Int = SyncBoundingBox.defaultMaxConcurrentReads) async throws {
+    func syncModel(application: Application, concurrent: Int, endpoint: S3ServerHealth, model: DomainRegistry, variablesSig: [String], yearRange: Range<Timestamp>?, pastDays: Int, apikey: String?, downloadPressureNow: Bool, region: (any GeographicRegion)?, maxMergeGapBytes: Int = SyncBoundingBox.defaultMaxMergeGapBytes, maxConcurrentReads: Int = SyncBoundingBox.defaultMaxConcurrentReads) async throws {
         let logger = application.logger
         
         /// The digital elevation model has no grid and only static files, which are copied whole
@@ -240,7 +267,6 @@ struct SyncCommand: AsyncCommand {
         } else {
             keep = nil
         }
-        let endpoint = S3ServerHealth(client: .sharedRemoteData, logger: logger, servers: [S3BucketEndpoint(rawEndpoint: server, profile: nil)], checksHealth: false)
         
         /// Undocumented switch to download all weather variables. This can generate immense traffic!
         let downloadAllVariables = variablesSig.contains("really_download_all_variables")
@@ -250,14 +276,15 @@ struct SyncCommand: AsyncCommand {
         let downloadAllSurface = variablesSig.contains("really_download_all_surface_levels")
         let variables = downloadAllPreviousDay ? Self.previousDayVariables : variablesSig
         
-        // Note: Ceph S3 has issues with HTTP2 and API actions with empty body payloads. Fallback to HTTP1.1
-        // See: https://github.com/swift-server/async-http-client/issues/602
-        let client = server.contains(".your-objectstorage.com") || server.contains("s3.open-meteo.com") || server.contains("127.0.0.1:7480") ? application.http1Client : application.dedicatedHttpClient
+        // Use HTTP/1.1 for every sync endpoint, including S3-compatible servers.
+        let client = application.http1Client
         
         let timeRange = yearRange ?? Timestamp.now().add(-24 * 3600 * pastDays) ..< Timestamp(2200, 1, 1)
         
         /// Get a list of all variables from all models
-        let remoteDirectories = try await S3List.s3list(server: server, client: client, logger: logger, prefix: "data/\(model.rawValue)/", apikey: apikey, deadLineHours: 0.1).directories
+        let modelPrefix = "data/\(model.rawValue)/"
+        let modelServer = try await endpoint.getServerFor(hash: modelPrefix.fnv1aHash64)
+        let remoteDirectories = try await S3List.s3list(server: modelServer.uploadServer, client: client, logger: logger, prefix: modelPrefix, apikey: apikey, deadLineHours: 0.1).directories
         
         /// Filter variables to download
         let toDownload: [S3List.ListV2File] = try await remoteDirectories.mapConcurrent(nConcurrent: concurrent) { remoteDirectory -> [S3List.ListV2File] in
@@ -276,7 +303,8 @@ struct SyncCommand: AsyncCommand {
                     variables.contains(where: { $0 == variable }) else {
                 return []
             }
-            let remote = try await S3List.s3list(server: server, client: client, logger: logger, prefix: remoteDirectory, apikey: apikey, deadLineHours: 0.1)
+            let server = try await endpoint.getServerFor(hash: remoteDirectory.fnv1aHash64)
+            let remote = try await S3List.s3list(server: server.uploadServer, client: client, logger: logger, prefix: remoteDirectory, apikey: apikey, deadLineHours: 0.1)
             let filtered = remote.files.includeFiles(timeRange: timeRange, domain: model).includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
             return Array(filtered)
         }.flatMap({$0})
@@ -289,7 +317,10 @@ struct SyncCommand: AsyncCommand {
         logger.info("Downloading \(toDownload.count) files (\(totalBytes.bytesHumanReadable))")
         let progress = TransferAmountTracker(logger: logger, totalSize: totalBytes, name: "\(model.rawValue) \(toDownload.count) files")
         try await toDownload.foreachConcurrent(nConcurrent: concurrent) { download in
-            var request = ClientRequest(url: URI("\(server)\(download.name)"))
+            let nameStart = download.name.lastIndex(of: "/").map { download.name.index(after: $0) } ?? download.name.startIndex
+            let directory = String(download.name[..<nameStart])
+            let server = try await endpoint.getServerFor(hash: directory.fnv1aHash64)
+            var request = ClientRequest(url: URI(string: server.uploadURL(remotePath: download.name)))
             if apikey != nil {
                 try request.query.encode(S3DataController.DownloadParams(apikey: apikey))
             }
@@ -312,8 +343,6 @@ struct SyncCommand: AsyncCommand {
                 // Static files are copied whole and skip the remote metadata reads.
                 if let keep, download.name.hasSuffix(".om"), !download.name.contains("/static/") {
                     // The server reads the API key from the URL query.
-                    let nameStart = download.name.lastIndex(of: "/").map { download.name.index(after: $0) } ?? download.name.startIndex
-                    let directory = String(download.name[..<nameStart])
                     let objectName = String(download.name[nameStart...]) + (request.url.query.map { "?\($0)" } ?? "")
                     if try await downloadBoundingBox(keep: keep, url: request.url.string, endpoint: endpoint, directory: directory, objectName: objectName, download: download, localFile: localFile, logger: logger) != nil {
                         await progress.add(download.fileSize)
