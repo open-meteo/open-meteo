@@ -13,7 +13,6 @@ Arguments:
 Options:
            apikey Sync API key for accessing Open-Meteo servers directly. Not required for AWS open-data.
            server Server groups separated by semicolons; comma-separated S3 URLs form a shared pool. Default 'https://openmeteo.s3.amazonaws.com/'
-             rate Transfer rate in megabytes per second. Not applicable for AWS open-data.
         past-days Maximum age of synchronised files. Default 7 days.
   repeat-interval If set, check for new files every specified amount of minutes.
 
@@ -42,9 +41,6 @@ struct SyncCommand: AsyncCommand {
         @Option(name: "server", help: "Server groups separated by semicolons; comma-separated S3 URLs form a shared pool. Default 'https://openmeteo.s3.amazonaws.com/'")
         var server: String?
 
-        @Option(name: "rate", help: "Transfer rate in megabytes per second. Not applicable for AWS open-data.")
-        var rate: Int?
-
         @Option(name: "past-days", help: "Maximum age of synchronised files. Default 7 days.")
         var pastDays: Int?
 
@@ -56,9 +52,6 @@ struct SyncCommand: AsyncCommand {
         
         @Option(name: "concurrent-models", short: "c", help: "Number of concurrent models to download. Default 2")
         var concurrentModels: Int?
-
-        @Flag(name: "execute", help: "Actually perform file delete on cleanup")
-        var execute: Bool
 
         @Option(name: "year", help: "Download one year or a range of years (e.g. 2000-2005)")
         var year: String?
