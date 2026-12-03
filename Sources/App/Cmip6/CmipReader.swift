@@ -646,13 +646,11 @@ extension Cmip6Domain {
     }
 
     static func dailyEt0(
-        time: TimerangeDt, latitude: Float, longitude: Float, elevation: Float,
+        extraTerrestrialRadiation: [Float], elevation: Float,
         tempmax: ArraySlice<Float>, tempmin: ArraySlice<Float>, tempmean: ArraySlice<Float>,
         wind: ArraySlice<Float>, radiation: ArraySlice<Float>,
         rhmin: ArraySlice<Float>?, rhmaxOrMean: ArraySlice<Float>
     ) -> [Float] {
-        let exradMJSum = Zensun.extraTerrestrialRadiationBackwards(latitude: latitude, longitude: longitude, timerange: time.with(dtSeconds: 3600)).map { $0 * 0.0036 }.sum(by: 24)
-
         var et0 = [Float]()
         et0.reserveCapacity(tempmax.count)
         for (day, i) in tempmax.indices.enumerated() {
@@ -669,7 +667,7 @@ extension Cmip6Domain {
                 windspeed10mMeterPerSecondMean: wind[i],
                 shortwaveRadiationMJSum: radiation[i],
                 elevation: elevation.isNaN ? 0 : elevation,
-                extraTerrestrialRadiationMJSum: exradMJSum[day],
+                extraTerrestrialRadiationMJSum: extraTerrestrialRadiation[day],
                 relativeHumidity: rh))
         }
         return et0
@@ -695,8 +693,9 @@ struct Cmip6ReaderPreBiasCorrection<ReaderNext: GenericReaderProtocol>: GenericR
             let radiation = try await get(raw: .shortwave_radiation_sum, time: time).data
             let rhmin = domain.hasDailyHumidityExtremes ? try await get(raw: .relative_humidity_2m_min, time: time).data : nil
             let rhmaxOrMean = try await get(raw: domain.hasDailyHumidityExtremes ? .relative_humidity_2m_max : .relative_humidity_2m_mean, time: time).data
+            let solar = Zensun.dailyExtraTerrestrialRadiation(at: (reader.modelLat, reader.modelLon), hourlyPositions: Zensun.hourlySolarPositions(for: time.time))
             let et0 = Cmip6Domain.dailyEt0(
-                time: time.time, latitude: reader.modelLat, longitude: reader.modelLon, elevation: elevation,
+                extraTerrestrialRadiation: solar, elevation: elevation,
                 tempmax: tempmax[...], tempmin: tempmin[...], tempmean: tempmean[...],
                 wind: wind[...], radiation: radiation[...], rhmin: rhmin?[...], rhmaxOrMean: rhmaxOrMean[...]
             )

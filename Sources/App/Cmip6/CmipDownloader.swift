@@ -1224,6 +1224,7 @@ struct DownloadCmipCommand: AsyncCommand {
         let settings = time.toSettings()
         let splitter = OmFileSplitter(domain)
         let batchSize = min(pointsPerRead, grid.nx)
+        let hourlySun = Zensun.hourlySolarPositions(for: time)
         var weights = [Float]()
         weights.reserveCapacity(grid.count * bins)
         for y in 0..<grid.ny {
@@ -1251,15 +1252,16 @@ struct DownloadCmipCommand: AsyncCommand {
                 let rhmaxOrMean = try await read(domain.hasDailyHumidityExtremes ? .relative_humidity_2m_max : .relative_humidity_2m_mean)
                 for (offset, position) in locations.enumerated() {
                     let days = offset * time.count..<(offset + 1) * time.count
-                    let (lat, lon) = grid.getCoordinates(gridpoint: position)
                     let elevation: Float
                     if let elevationFile {
                         elevation = try await grid.readElevation(gridpoint: position, elevationFile: elevationFile).numeric
                     } else {
                         elevation = 0
                     }
+                    let location = grid.getCoordinates(gridpoint: position)
+                    let solar = Zensun.dailyExtraTerrestrialRadiation(at: location, hourlyPositions: hourlySun)
                     let et0 = Cmip6Domain.dailyEt0(
-                        time: time, latitude: lat, longitude: lon, elevation: elevation,
+                        extraTerrestrialRadiation: solar, elevation: elevation,
                         tempmax: tempmax[days], tempmin: tempmin[days], tempmean: tempmean[days],
                         wind: wind[days], radiation: radiation[days], rhmin: rhmin?[days], rhmaxOrMean: rhmaxOrMean[days]
                     )
