@@ -325,6 +325,9 @@ struct SyncCommand: AsyncCommand {
             FileManager.default.waitIfFileWasRecentlyModified(at: "\(localFile)~", waitTimeMinutes: 1)
             if localFile.hasSuffix("/meta.json") {
                 let body = try await client.executeRetryAndCollect(.init(url: request.url.string), logger: logger, upTo: 2*1024*1024, deadline: .minutes(5))
+                if body.readableBytes == 0 {
+                    return
+                }
                 await progress.add(body.readableBytes)
                 let json: ModelUpdateMetaJson
                 do {
