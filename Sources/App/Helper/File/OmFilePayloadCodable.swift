@@ -39,7 +39,7 @@ extension OmFilePayloadCodable {
     // Decoding already reads the entire payload, so there is no data left to preload.
     func preloadBackground(from previous: any OmRemotePayload) async throws {}
     
-    func remoteDeleted() async throws {
+    func markAsRemoteDeleted() {
         return
     }
 }

@@ -34,7 +34,7 @@ public enum OmReaderCacheError: Error, Equatable {
 public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: AtomicBlockCacheStorable>: OmFileReaderBackend, Sendable {
     public let backend: Backend
     private let coordinator: AtomicCacheCoordinator<Cache>
-    let cacheKey: UInt64
+    package let cacheKey: UInt64
     private let deleteOnDeinit = Atomic(false)
     
     public typealias DataType = Data
@@ -270,6 +270,9 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
         return scaledRanges
     }
     
+    /// Storage size in bytes of each cached block, including a partially filled final block.
+    public var blockSize: Int { coordinator.cache.blockSize }
+
     /// Count this file's cached blocks regardless of age, without refreshing access timestamps.
     /// Scans file blocks with bounded cache lookups and no allocations. Concurrent eviction or writes
     /// can change the count; this is a snapshot for logging, not a reservation of cache entries.
