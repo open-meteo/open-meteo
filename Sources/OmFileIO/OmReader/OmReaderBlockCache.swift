@@ -270,6 +270,9 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
         return scaledRanges
     }
     
+    /// Storage size in bytes of each cached block, including a partially filled final block.
+    public var blockSize: Int { coordinator.cache.blockSize }
+
     /// Count this file's cached blocks regardless of age, without refreshing access timestamps.
     /// Scans file blocks with bounded cache lookups and no allocations. Concurrent eviction or writes
     /// can change the count; this is a snapshot for logging, not a reservation of cache entries.
