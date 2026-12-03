@@ -326,9 +326,16 @@ struct SyncCommand: AsyncCommand {
             if localFile.hasSuffix("/meta.json") {
                 let body = try await client.executeRetryAndCollect(.init(url: request.url.string), logger: logger, upTo: 2*1024*1024, deadline: .minutes(5))
                 await progress.add(body.readableBytes)
-                guard let json = try body.readJSONDecodable(ModelUpdateMetaJson.self) else {
-                    logger.error("Not a valid ModelUpdateMetaJson \(pathNoData)")
-                    return
+                let json: ModelUpdateMetaJson
+                do {
+                    guard let decoded = try body.readJSONDecodable(ModelUpdateMetaJson.self) else {
+                        logger.error("Not a valid ModelUpdateMetaJson \(pathNoData)")
+                        return
+                    }
+                    json = decoded
+                } catch {
+                    logger.warning("Invalid sync metadata \(pathNoData) (\(body.readableBytes) bytes): \(error)")
+                    throw error
                 }
                 /// Update the `last_run_availability_time` within meta.json
                 try json.with(last_run_availability_time: .now()).writeTo(path: localFile)
