@@ -3,6 +3,9 @@ on:
 
 name: Build ubuntu package as artifact
 
+permissions:
+  contents: read
+
 env:
   swift_package_resolve: swift package resolve
   swift_build: MARCH_SKYLAKE=TRUE swift build -c release -Xswiftc -g -Xswiftc -static-stdlib
@@ -12,19 +15,21 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-22.04
-    container: ghcr.io/open-meteo/docker-container-build:0.0.10
+    container: ghcr.io/open-meteo/docker-container-build:0.0.10@sha256:7455e7fcf7013373bce410b3683112977cd1be5260c9927ef5278a5337c05598
     name: Linux
     steps:
     - name: Get Swift Version
       id: get-swift-version
       run: echo "version=$(swift -version | head -n 1 | sed s/,// )" >> $GITHUB_OUTPUT
       shell: bash
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
     - name: Copy Swift Backtrace
       run: cp /usr/libexec/swift/linux/swift-backtrace-static ./swift-backtrace
     - name: Cache resolved dependencies
       id: cache-resolved-dependencies
-      uses: actions/cache@v6
+      uses: actions/cache@v6.1.0
       with:
         path: |
           .build
@@ -42,9 +47,9 @@ jobs:
         cp .build/release/openmeteo-api openmeteo-api
         cp -r .build/release/*.resources Resources/
     - name: Package
-      uses: gravitl/github-action-fpm@master
+      uses: docker://docker.io/gravitl/github-action-fpm@sha256:b014037fd7e75023872d5ab7bc5e86bb93ffb99e5c65918fbcc8caa243464473
       with:
-        fpm_args: './build'
+        args: './build'
         # -d swiftlang-slim -d libeccodes0
         fpm_opts: '-s dir -t deb -n openmeteo-api -v 0.0.0 -d "tzdata >= 2026e" -d libnetcdf19 -d libeccodes0 --deb-systemd-enable --deb-systemd-auto-start --deb-systemd build/openmeteo.slice --deb-systemd build/openmeteo-sync.service --deb-systemd build/openmeteo-api.service  --deb-systemd build/openmeteo-api2.service  --deb-systemd build/openmeteo-api3.service --deb-default build/openmeteo-api.env --before-install build/openmeteo-before-install.sh --before-upgrade build/openmeteo-before-install.sh build/openmeteo-notify.sh=/usr/local/bin/ openmeteo-api=/usr/local/bin/ swift-backtrace=/usr/local/bin/ Public=/var/lib/openmeteo-api Resources=/var/lib/openmeteo-api'
     - name: Rename deb file

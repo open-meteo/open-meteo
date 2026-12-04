@@ -8,6 +8,9 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 env:
   # Use a consistent CPU target so compiled caches can be reused across runners.
   MARCH_SKYLAKE: "TRUE"
@@ -19,17 +22,19 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-22.04
-    container: ghcr.io/open-meteo/docker-container-build:0.0.10
+    container: ghcr.io/open-meteo/docker-container-build:0.0.10@sha256:7455e7fcf7013373bce410b3683112977cd1be5260c9927ef5278a5337c05598
     name: Linux
     steps:
     - name: Get Swift Version
       id: get-swift-version
       run: echo "version=$(swift -version | head -n 1 | sed s/,// )" >> $GITHUB_OUTPUT
       shell: bash
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
     - name: Cache resolved dependencies
       id: cache-resolved-dependencies
-      uses: actions/cache@v6
+      uses: actions/cache@v6.1.0
       with:
         path: |
           .build
