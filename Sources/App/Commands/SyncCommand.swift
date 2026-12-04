@@ -107,9 +107,13 @@ struct SyncCommand: AsyncCommand {
     /// Keep this list hardcoded: only matching directories available on the server are downloaded.
     static let primaryVariables: [String] = [
         "temperature_2m", "temperature_2m_min", "temperature_2m_max", "surface_temperature",
+        "temperature_20m", "temperature_50m", "temperature_80m", "temperature_100m", "temperature_120m",
+        "temperature_150m", "temperature_180m", "temperature_200m", "temperature_250m", "temperature_300m",
         "relative_humidity_2m", "dew_point_2m", "pressure_msl", "surface_pressure",
+        "total_column_integrated_water_vapour",
         "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "cloud_cover_2m",
         "cloud_base", "cloud_top", "visibility", "weather_code",
+        "convective_cloud_base", "convective_cloud_top",
         "precipitation", "precipitation_probability", "rain", "showers", "snowfall",
         "snowfall_water_equivalent", "snowfall_convective_water_equivalent", "snowfall_height",
         "snow_depth", "snow_depth_water_equivalent", "snow_density", "hail",
