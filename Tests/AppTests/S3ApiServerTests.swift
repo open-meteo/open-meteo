@@ -69,7 +69,7 @@ struct S3ApiServerTests {
             let storedFile = await dir?.getFile(name: file)
             #expect(storedFile != nil)
 
-            let stored = try storedFile?.fd.readToEnd()
+            let stored = try await storedFile?.fd?.readToEnd()
             #expect(stored == payload)
         }
     }
@@ -182,7 +182,7 @@ struct S3ApiServerTests {
             let storedFile = await dir?.getFile(name: file)
             #expect(storedFile != nil)
 
-            let stored = try storedFile?.fd.readToEnd()
+            let stored = try await storedFile?.fd?.readToEnd()
             #expect(stored == payload)
             
             let listRequest = try makeSignedRequest(

@@ -30,12 +30,12 @@ final class OmFileSystemManager: Sendable {
     private init() {
         /// Make om root directory with data, data_run and data_spatial
         var directories = [String: OmFileSystemLocal.Directory]()
-        directories["data"] = try! OmFileSystemLocal.Directory(path: OpenMeteo.dataDirectory)
+        directories["data"] = try! OmFileSystemLocal.Directory(path: OpenMeteo.dataDirectory, openFilesOnFirstRead: OpenMeteo.dataReadBackendPread)
         if let dataRunDirectory = OpenMeteo.dataRunDirectory {
-            directories["data_run"] = try! OmFileSystemLocal.Directory(path: dataRunDirectory)
+            directories["data_run"] = try! OmFileSystemLocal.Directory(path: dataRunDirectory, openFilesOnFirstRead: OpenMeteo.dataReadBackendPread)
         }
         if let dataSpatialDirectory = OpenMeteo.dataSpatialDirectory {
-            directories["data_spatial"] = try! OmFileSystemLocal.Directory(path: dataSpatialDirectory)
+            directories["data_spatial"] = try! OmFileSystemLocal.Directory(path: dataSpatialDirectory, openFilesOnFirstRead: OpenMeteo.dataReadBackendPread)
         }
         
         self.localFileSystem = OmFileSystemLocal.Directory(directories: directories)
@@ -88,7 +88,22 @@ final class OmFileSystemManager: Sendable {
     }
     
     func getFile(path: String, localOnly: Bool) async throws -> FileType? {
-        if let file = await localFileSystem.getFile(fullPath: path) {
+        if let (directory, file) = await localFileSystem.getDirectoryAndFile(fullPath: path) {
+            // As in `with`: a file removed since the listing is missing, a replaced one is opened again once
+            let name = LastPathComponent(path: path)
+            do {
+                _ = try await file.open(in: directory, name: name)
+            } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
+                return nil
+            } catch OmFileFormatSwiftError.cannotReadFile(let code, _) where OpenMeteo.dataReadBackendPread && code == ESTALE {
+                guard let reopened = await directory.reopenFile(name: name.fileName, stale: file) else { return nil }
+                do {
+                    _ = try await reopened.open(in: directory, name: name)
+                } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
+                    return nil
+                }
+                return .local(reopened)
+            }
             return .local(file)
         }
         if localOnly == false, (!OpenMeteo.remotePressureLevelsOnly || path.contains("hPa")), let remoteFileSystem, let file = try await remoteFileSystem.getRoot().getFile(fullPath: path) {
@@ -102,11 +117,8 @@ final class OmFileSystemManager: Sendable {
     func with<R, Key: OmFileManagable>(file: Key, fn: (_ value: Key.Payload) async throws -> R) async throws -> R? {
         let path = file.getRelativeFilePathWithData()
         assert(path.hasPrefix("/") == false)
-        if let object = await localFileSystem.getFile(fullPath: path) {
-            return try await object.with(payloadType: Key.Payload.self, fn: fn) {
-                let name = path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex
-                return await localFileSystem.getDirectory(fullPath: String(path[..<name]))?.reopenFile(name: String(path[name...]), stale: object)
-            }
+        if let (directory, object) = await localFileSystem.getDirectoryAndFile(fullPath: path) {
+            return try await object.with(payloadType: Key.Payload.self, in: directory, name: LastPathComponent(path: path), fn: fn)
         }
         guard !OpenMeteo.remotePressureLevelsOnly || path.contains("hPa"), let remoteFileSystem else {
             return nil
@@ -238,10 +250,10 @@ extension OmFileSystemManager {
     }
 
     /// Which file of a series directory, so its name is built only when a stale read opens it again
-    enum SeriesFile {
+    enum SeriesFile: OmLocalFileName {
         case chunk(Int), year(Int), master, rolling
 
-        var name: String {
+        var fileName: String {
             switch self {
             case .chunk(let index): return "chunk_\(index).om"
             case .year(let year): return "year_\(year).om"
@@ -258,9 +270,7 @@ extension OmFileSystemManager {
         func with<R, Key: OmFileManagable>(payloadType: Key.Type, fn: (_ value: Key.Payload) async throws -> R) async throws -> R? {
             switch self {
             case .local(let file, let directory, let seriesFile):
-                return try await file.with(payloadType: Key.Payload.self, fn: fn) {
-                    await directory?.reopenFile(name: seriesFile.name, stale: file)
-                }
+                return try await file.with(payloadType: Key.Payload.self, in: directory, name: seriesFile, fn: fn)
             case .remote(let file):
                 return try await file.with(fn: fn)
             }
@@ -270,15 +280,31 @@ extension OmFileSystemManager {
 }
 
 extension OmFileSystemLocal.File {
-    /// On a network file system, a file that another machine replaced fails reads with ESTALE or EIO until the directory is listed again, so the read is retried once on the file `reopen` opens again by name
-    nonisolated func with<T: OmLocalPayload, R>(payloadType: T.Type, fn: (T) async throws -> R, reopen: () async -> OmFileSystemLocal.File?) async throws -> R {
+    /// On a network file system, a file that another machine replaced fails reads with ESTALE or EIO until the directory is listed again, so the read is retried once on the file opened again by name.
+    /// A file removed after the listing reads as missing.
+    nonisolated func with<T: OmLocalPayload, R>(payloadType: T.Type, in directory: OmFileSystemLocal.Directory?, name: some OmLocalFileName, fn: (T) async throws -> R) async throws -> R? {
         do {
-            return try await fn(getPayload(ofType: T.self))
+            return try await fn(getPayload(ofType: T.self, in: directory, name: name))
         } catch where OpenMeteo.dataReadBackendPread && error.isStaleFileRead {
-            guard let reopened = await reopen() else {
+            guard let reopened = await directory?.reopenFile(name: name.fileName, stale: self) else {
                 throw error
             }
-            return try await fn(reopened.getPayload(ofType: T.self))
+            do {
+                return try await fn(reopened.getPayload(ofType: T.self, in: directory, name: name))
+            } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
+                return nil
+            }
+        } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
+            return nil
         }
+    }
+}
+
+/// The last component of a relative path, built only when a file has to be opened by name
+struct LastPathComponent: OmLocalFileName {
+    let path: String
+
+    var fileName: String {
+        String(path[(path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex)...])
     }
 }
