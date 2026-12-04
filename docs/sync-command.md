@@ -76,9 +76,9 @@ The Ubuntu packages contain a systemd servive `openmeteo-sync` to start this com
 
 The following options apply to both bounding-box and polygon syncing:
 
-- `--max-merge-gap-bytes`: default 128KB, allowed range 0KB–1MB. For example, `--max-merge-gap-bytes 1MB` merges requests across larger gaps; 0KB merges only adjacent chunks. Gap bytes are downloaded but discarded, and merged requests remain capped at 8 MiB unless a single chunk is larger.
-- `--max-concurrent-reads`: default 8 per file, allowed range 1–32. For example, `--max-concurrent-reads 10` permits ten simultaneous range reads per file.
-- `--concurrent` defaults to 2 files per model and must be 1–32. Its product with `--max-concurrent-reads` must not exceed 128. Concurrent models can further increase total requests.
+- `--max-merge-gap-bytes`: Only for bounding box-sync. Default 128KB, allowed range 0KB–1MB. For example, `--max-merge-gap-bytes 1MB` merges requests across larger gaps; 0KB merges only adjacent chunks. Gap bytes are downloaded but discarded, and merged requests remain capped at 8 MiB unless a single chunk is larger.
+- `--max-concurrent-reads`: Only for bounding box-sync. Default 8 per file, allowed range 1–32. For example, `--max-concurrent-reads 10` permits ten simultaneous range reads per file.
+- `--concurrent` defaults to 2 and must be 1–32. It limits the total whole-file HTTP requests across up to three files, using 8 MiB ranges written directly to temporary files. Models and server groups are processed sequentially.
 
 The defaults remain conservative for connections with reasonable latency. The AWS open-data S3 repository is a shared, limited resource; increase these settings only when needed, and account for file and model concurrency.
 

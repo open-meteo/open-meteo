@@ -2,6 +2,10 @@ import Foundation
 import AsyncHTTPClient
 import Vapor
 import OmFileIO
+import OmFileFormat
+#if os(Linux)
+import Glibc
+#endif
 
 /**
 Download the open-meteo weather database from a S3 server.
@@ -47,12 +51,12 @@ struct SyncCommand: AsyncCommand {
         @Option(name: "repeat-interval", help: "If set, check for new files every specified amount of minutes.")
         var repeatInterval: Int?
 
-        @Option(name: "concurrent", short: "c", help: "Number of concurrent files per model download. Default 2, range 1-32. Product with max-concurrent-reads must not exceed 128.")
+        @Option(name: "concurrent", short: "c", help: "Shared number of whole-file HTTP requests. Default 4, range 1-32. Models are synced sequentially.")
         var concurrent: Int?
-        
-        @Option(name: "concurrent-models", short: "c", help: "Number of concurrent models to download. Default 2")
-        var concurrentModels: Int?
 
+        @Option(name: "concurrent-models", help: "Deprecated and ignored. Models are synced sequentially; use --concurrent to control HTTP request concurrency.")
+        var concurrentModels: Int?
+        
         @Option(name: "year", help: "Download one year or a range of years (e.g. 2000-2005)")
         var year: String?
 
@@ -65,7 +69,7 @@ struct SyncCommand: AsyncCommand {
         @Option(name: "max-merge-gap-bytes", help: "Maximum gap to merge into a regional HTTP read, with KB/MB/GB/TB suffix. Default 128KB (128 KiB), maximum 1MB (1 MiB). Use 0KB to merge only adjacent chunks.")
         var maxMergeGapBytes: String?
 
-        @Option(name: "max-concurrent-reads", help: "Maximum concurrent regional HTTP reads per file. Default 8, range 1-32. Product with concurrent must not exceed 128.")
+        @Option(name: "max-concurrent-reads", help: "Maximum concurrent regional HTTP reads per file. Default 8, range 1-32. Regional files are synced sequentially.")
         var maxConcurrentReads: Int?
     }
 
@@ -180,6 +184,10 @@ struct SyncCommand: AsyncCommand {
     func run(using context: CommandContext, signature: Signature) async throws {
         let logger = context.application.logger
 
+        if signature.concurrentModels != nil {
+            logger.warning("--concurrent-models is deprecated and ignored. Models are synced sequentially; use --concurrent to control HTTP request concurrency.")
+        }
+
         disableIdleSleep()
 
         let serverSet = try Self.parseServerGroups(signature.server ?? "https://openmeteo.s3.amazonaws.com/")
@@ -233,10 +241,6 @@ struct SyncCommand: AsyncCommand {
         guard (1...32).contains(maxConcurrentReads) else {
             throw ForecastApiError.generic(message: "--max-concurrent-reads must be between 1 and 32")
         }
-        guard concurrent * maxConcurrentReads <= 128 else {
-            throw ForecastApiError.generic(message: "--concurrent multiplied by --max-concurrent-reads must not exceed 128")
-        }
-        let concurrentModels = signature.concurrentModels ?? 2
         guard signature.boundingBox == nil || signature.polygon == nil else {
             throw ForecastApiError.generic(message: "--bounding-box and --polygon cannot be combined")
         }
@@ -279,51 +283,47 @@ struct SyncCommand: AsyncCommand {
                 let variables = Self.variablesForModel(model, bestMatch: modelGroups[server].split(separator: ",").contains("best_match"), variables: variablesSig)
                 return (server, model, variables)
             }
-        }.grouped(by: { $0.server }).flatMap( { $0.value })
+        }
         
         let endpoints = serverSet.map { servers in
             S3ServerHealth(client: .sharedRemoteData, logger: logger, servers: servers,
                            checksHealth: servers.allSatisfy { $0.uploadServer.hasPrefix("s3://") })
         }
-        let modelsChunkLength = max(1, serverModelVariable.count / concurrentModels)
-
+        var lastPressureDownloadDate = Timestamp.now().with(hour: 0).add(days: -1)
         do {
-            /// Download from each server concurrently
-            try await serverModelVariable.chunks(ofCount: modelsChunkLength).foreachConcurrent(nConcurrent: serverModelVariable.count) {
-                while true {
-                    var lastPressureDownloadDate = Timestamp.now().with(hour: 0).add(days: -1)
-                    /// Used for `really_download_all_but_pressure_once_per_day` to download pressure data only once per day
-                    let downloadPressureNow = lastPressureDownloadDate != Timestamp.now().with(hour: 0)
-                    for (server, model, variablesSig) in $0 {
-                        do {
-                            try await syncModel(
-                                application: context.application,
-                                concurrent: concurrent,
-                                endpoint: endpoints[server],
-                                model: model,
-                                variablesSig: variablesSig,
-                                yearRange: yearRange,
-                                pastDays: pastDays,
-                                apikey: signature.apikey,
-                                downloadPressureNow: downloadPressureNow,
-                                region: region,
-                                maxMergeGapBytes: maxMergeGapBytes,
-                                maxConcurrentReads: maxConcurrentReads
-                            )
-                        } catch {
-                            logger.critical("Error during sync \(error)")
-                            exitStatus.markFailure()
-                        }
+            while true {
+                let today = Timestamp.now().with(hour: 0)
+                let downloadPressureNow = lastPressureDownloadDate != today
+                for (server, model, variablesSig) in serverModelVariable {
+                    try Task.checkCancellation()
+                    do {
+                        try await syncModel(
+                            application: context.application,
+                            concurrent: concurrent,
+                            endpoint: endpoints[server],
+                            model: model,
+                            variablesSig: variablesSig,
+                            yearRange: yearRange,
+                            pastDays: pastDays,
+                            apikey: signature.apikey,
+                            downloadPressureNow: downloadPressureNow,
+                            region: region,
+                            maxMergeGapBytes: maxMergeGapBytes,
+                            maxConcurrentReads: maxConcurrentReads
+                        )
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        logger.critical("Error during sync \(error)")
+                        exitStatus.markFailure()
                     }
-                    if downloadPressureNow {
-                        lastPressureDownloadDate = Timestamp.now().with(hour: 0)
-                    }
-                    guard let repeatInterval = signature.repeatInterval else {
-                        break
-                    }
-                    logger.info("Repeat in \(repeatInterval) minutes for models \($0.map(\.model.rawValue).joined(separator: ","))")
-                    try await Task.sleep(nanoseconds: UInt64(repeatInterval * 60_000_000_000))
                 }
+                if downloadPressureNow {
+                    lastPressureDownloadDate = today
+                }
+                guard let repeatInterval = signature.repeatInterval else { break }
+                logger.info("Repeat in \(repeatInterval) minutes")
+                try await Task.sleep(nanoseconds: UInt64(repeatInterval * 60_000_000_000))
             }
         } catch {
             for endpoint in endpoints {
@@ -371,7 +371,9 @@ struct SyncCommand: AsyncCommand {
         let remoteDirectories = try await S3List.s3list(server: modelServer.uploadServer, client: client, logger: logger, prefix: modelPrefix, apikey: apikey, deadLineHours: 0.1).directories
         
         /// Filter variables to download
-        let toDownload: [S3List.ListV2File] = try await remoteDirectories.mapConcurrent(nConcurrent: concurrent) { remoteDirectory -> [S3List.ListV2File] in
+        var toDownload = [S3List.ListV2File]()
+        for remoteDirectory in remoteDirectories {
+            try Task.checkCancellation()
             guard let variablePos = remoteDirectory.dropLast().lastIndex(of: "/") else {
                 fatalError("could not get variable from string")
             }
@@ -385,13 +387,13 @@ struct SyncCommand: AsyncCommand {
                     (downloadAllSurface && isSurface) ||
                     (downloadAllPreviousDay && isPreviousDay) ||
                     variables.contains(where: { $0 == variable }) else {
-                return []
+                continue
             }
             let server = try await endpoint.getServerFor(hash: remoteDirectory.fnv1aHash64)
             let remote = try await S3List.s3list(server: server.uploadServer, client: client, logger: logger, prefix: remoteDirectory, apikey: apikey, deadLineHours: 0.1)
             let filtered = remote.files.includeFiles(timeRange: timeRange, domain: model).includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
-            return Array(filtered)
-        }.flatMap({$0})
+            toDownload.append(contentsOf: filtered)
+        }
         
         guard toDownload.count > 0 else {
             return
@@ -400,14 +402,15 @@ struct SyncCommand: AsyncCommand {
         let totalBytes = toDownload.reduce(0, { $0 + $1.fileSize })
         logger.info("Downloading \(toDownload.count) files (\(totalBytes.bytesHumanReadable))")
         let progress = TransferAmountTracker(logger: logger, totalSize: totalBytes, name: "\(model.rawValue) \(toDownload.count) files")
-        try await toDownload.foreachConcurrent(nConcurrent: concurrent) { download in
+        var wholeFiles = [SyncFileDownload]()
+        var metadataFiles = [(url: String, path: String)]()
+        let query = apikey.map { "?apikey=\($0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0)" } ?? ""
+        for download in toDownload {
+            try Task.checkCancellation()
             let nameStart = download.name.lastIndex(of: "/").map { download.name.index(after: $0) } ?? download.name.startIndex
             let directory = String(download.name[..<nameStart])
             let server = try await endpoint.getServerFor(hash: directory.fnv1aHash64)
-            var request = ClientRequest(url: URI(string: server.uploadURL(remotePath: download.name)))
-            if apikey != nil {
-                try request.query.encode(S3DataController.DownloadParams(apikey: apikey))
-            }
+            let url = server.uploadURL(remotePath: download.name) + query
             let pathNoData = download.name[download.name.index(download.name.startIndex, offsetBy: 5)..<download.name.endIndex]
             let localFile = "\(OpenMeteo.dataDirectory)/\(pathNoData)"
             let localDir = String(localFile[localFile.startIndex ..< localFile.lastIndex(of: "/")!])
@@ -415,58 +418,34 @@ struct SyncCommand: AsyncCommand {
             // Another process might be updating this file right now. E.g. Second sync operation
             FileManager.default.waitIfFileWasRecentlyModified(at: "\(localFile)~", waitTimeMinutes: 1)
             if localFile.hasSuffix("/meta.json") {
-                let body = try await client.executeRetryAndCollect(.init(url: request.url.string), logger: logger, upTo: 2*1024*1024, deadline: .minutes(5))
-                if body.readableBytes == 0 {
-                    return
-                }
-                await progress.add(body.readableBytes)
-                let json: ModelUpdateMetaJson
-                do {
-                    guard let decoded = try body.readJSONDecodable(ModelUpdateMetaJson.self) else {
-                        logger.error("Not a valid ModelUpdateMetaJson \(pathNoData)")
-                        return
-                    }
-                    json = decoded
-                } catch {
-                    logger.warning("Invalid sync metadata \(pathNoData) (\(body.readableBytes) bytes): \(error)")
-                    throw error
-                }
-                /// Update the `last_run_availability_time` within meta.json
-                try json.with(last_run_availability_time: .now()).writeTo(path: localFile)
+                metadataFiles.append((url, localFile))
             } else {
                 // Static files are copied whole and skip the remote metadata reads.
                 if let keep, download.name.hasSuffix(".om"), !download.name.contains("/static/") {
                     // The server reads the API key from the URL query.
-                    let objectName = String(download.name[nameStart...]) + (request.url.query.map { "?\($0)" } ?? "")
-                    if try await downloadBoundingBox(keep: keep, url: request.url.string, endpoint: endpoint, directory: directory, objectName: objectName, download: download, localFile: localFile, logger: logger) != nil {
+                    let objectName = String(download.name[nameStart...]) + query
+                    if try await downloadBoundingBox(keep: keep, url: url, endpoint: endpoint, directory: directory, objectName: objectName, download: download, localFile: localFile, logger: logger) != nil {
                         await progress.add(download.fileSize)
-                        return
+                        continue
                     }
                 }
-                let fetched = try await downloadWholeFile(client: client, url: request.url.string, download: download, localFile: localFile, logger: logger)
-                await progress.add(fetched)
+                wholeFiles.append(SyncFileDownload(url: url, path: localFile,
+                                                   size: download.fileSize, eTag: download.eTag,
+                                                   lastModified: download.modificationTime.lastModifiedHttpDateFormat))
             }
+        }
+        try await downloadFiles(client: client, files: wholeFiles, nConcurrent: concurrent, logger: logger, progress: progress)
+        // Publish model availability only after the data files have finished downloading.
+        for file in metadataFiles {
+            let body = try await client.executeRetryAndCollect(.init(url: file.url), logger: logger, upTo: 2*1024*1024, deadline: .minutes(5))
+            if body.readableBytes == 0 { continue }
+            guard let json = try body.readJSONDecodable(ModelUpdateMetaJson.self) else {
+                throw ForecastApiError.generic(message: "Not a valid ModelUpdateMetaJson \(file.path)")
+            }
+            try json.with(last_run_availability_time: .now()).writeTo(path: file.path)
+            await progress.add(body.readableBytes)
         }
         await progress.finish()
-    }
-
-    /// Restart the complete download if the remote file changes between range requests.
-    private func downloadWholeFile(client: HTTPClient, url: String, download: S3List.ListV2File, localFile: String, logger: Logger) async throws -> Int {
-        var attempts = 0
-        while true {
-            try Task.checkCancellation()
-            attempts += 1
-            do {
-                let response = try await client.executeRetryChunked(.init(url: url), logger: logger, file: attempts == 1 ? download : nil)
-                let size = try response.contentLength()
-                // Download in 8 MiB parts, with four requests in parallel.
-                try await response.body.saveTo(file: localFile, size: size, modificationDate: response.headers.lastModified?.value, logger: logger)
-                return size ?? 0
-            } catch CurlErrorNonRetry.fileModifiedOrPrevalidationFailed {
-                try FileManager.default.removeItemIfExists(at: localFile)
-                guard attempts < 10 else { throw CurlErrorNonRetry.fileModifiedOrPrevalidationFailed }
-            }
-        }
     }
 
     /// Returns nil for unsupported files so the caller can download them whole.
@@ -491,6 +470,175 @@ struct SyncCommand: AsyncCommand {
                     logger.warning("Timeout reading \(download.name) with a bounding box, retrying the file")
                     loggedTimeout = true
                 }
+            }
+        }
+    }
+}
+
+extension SyncCommand {
+    struct SyncFileDownload: Sendable {
+        let url: String
+        let path: String
+        let size: Int
+        let eTag: String?
+        let lastModified: String?
+    }
+
+    private struct DownloadState {
+        let handle: FileHandle
+        let file: SyncFileDownload
+        var nextOffset = 0
+        var written = 0
+    }
+
+    private enum DownloadResult: Sendable {
+        case prepared(index: Int, file: SyncFileDownload)
+        case chunk(index: Int, size: Int)
+    }
+
+    private enum FileWriteError: NonRetryError {
+        case failed(errno: Int32)
+    }
+
+    /// Like Curl.downloadChunked(files:), share one request budget across up to three files
+    /// and write response fragments directly to disjoint offsets. Sync must replace stale
+    /// destinations, preserve modification times and protect against changing remote files.
+    func downloadFiles(client: HTTPClient, files: [SyncFileDownload], nConcurrent: Int,
+                       logger: Logger, progress: TransferAmountTracker, chunkSize: Int = 8 * 1024 * 1024) async throws {
+        precondition(nConcurrent > 0 && chunkSize > 0)
+        precondition(Set(files.map(\.path)).count == files.count, "Download destinations must be unique")
+        var completed = Set<Int>()
+        for attempt in 0..<10 {
+            var states = [Int: DownloadState]()
+            var preparing = Set<Int>()
+            var nextFile = 0
+            var active = 0
+            // The task group drains all workers before these handles are closed or removed.
+            defer {
+                for state in states.values {
+                    try? state.handle.close()
+                    try? FileManager.default.removeItem(atPath: state.file.path + "~")
+                }
+            }
+            do {
+                try await withThrowingTaskGroup(of: DownloadResult.self) { group in
+                    while true {
+                        try Task.checkCancellation()
+                        while active < nConcurrent {
+                            while nextFile < files.count && completed.contains(nextFile) { nextFile += 1 }
+                            if nextFile < files.count && states.count + preparing.count < 3 {
+                                let index = nextFile
+                                let file = files[index]
+                                nextFile += 1
+                                preparing.insert(index)
+                                active += 1
+                                group.addTask {
+                                    try Task.checkCancellation()
+                                    // S3 listing metadata avoids HEAD requests on the normal path.
+                                    if attempt == 0 { return .prepared(index: index, file: file) }
+                                    var request = HTTPClientRequest(url: file.url)
+                                    request.method = .HEAD
+                                    let response = try await client.executeRetry(request, logger: logger)
+                                    guard let size = try response.contentLength(), size >= 0 else {
+                                        throw CurlError.couldNotGetContentLengthForConcurrentDownload
+                                    }
+                                    return .prepared(index: index, file: SyncFileDownload(
+                                        url: file.url, path: file.path, size: size,
+                                        eTag: response.headers.first(name: "ETag"),
+                                        lastModified: response.headers.first(name: "Last-Modified")))
+                                }
+                                continue
+                            }
+                            guard let index = states.keys.sorted().first(where: { states[$0]!.nextOffset < states[$0]!.file.size }),
+                                  !preparing.contains(where: { $0 < index }) else { break }
+                            var state = states[index]!
+                            let range = state.nextOffset..<min(state.nextOffset + chunkSize, state.file.size)
+                            state.nextOffset = range.upperBound
+                            states[index] = state
+                            let file = state.file
+                            let handle = state.handle
+                            active += 1
+                            group.addTask {
+                                var request = HTTPClientRequest(url: file.url)
+                                request.headers.add(name: "Range", value: "bytes=\(range.lowerBound)-\(range.upperBound - 1)")
+                                request.headers.add(name: "Accept-Encoding", value: "identity")
+                                if let eTag = file.eTag { request.headers.add(name: "If-Match", value: eTag) }
+                                if let modified = file.lastModified { request.headers.add(name: "If-Unmodified-Since", value: modified) }
+                                let deadline = Date.minutes(60)
+                                do {
+                                    return try await client.executeMapRetry(request, logger: logger, deadline: deadline) { response in
+                                        try CurlMemoryDownloadError.validateRange(status: Int(response.status.code), contentRange: response.headers.first(name: "Content-Range"), expected: range)
+                                        if let total = response.headers.first(name: "Content-Range")?.split(separator: "/").last.flatMap({ Int($0) }), total != file.size {
+                                            throw CurlErrorNonRetry.fileModifiedOrPrevalidationFailed
+                                        }
+                                        if let expected = file.eTag, let actual = response.headers.first(name: "ETag"), actual != expected {
+                                            throw CurlErrorNonRetry.fileModifiedOrPrevalidationFailed
+                                        }
+                                        if let length = try response.contentLength(), length != range.count {
+                                            throw CurlErrorNonRetry.chunkSizeMismatch
+                                        }
+                                        // Retrying overwrites this range from its start; no chunk-sized buffer.
+                                        var received = 0
+                                        let chunkDeadline = min(deadline, Date.minutes(5))
+                                        var iterator = response.body.makeAsyncIterator()
+                                        while let fragment = try await iterator.next() {
+                                            try Task.checkCancellation()
+                                            guard Date() <= chunkDeadline else { throw CurlError.timeoutReached }
+                                            try CurlMemoryDownloadError.validateSize(current: received, additional: fragment.readableBytes, limit: range.count)
+                                            try fragment.withUnsafeReadableBytes { bytes in
+                                                var written = 0
+                                                while written < bytes.count {
+                                                    let count = pwrite(handle.fileDescriptor, bytes.baseAddress!.advanced(by: written), bytes.count - written, off_t(range.lowerBound + received + written))
+                                                    if count < 0 && errno == EINTR { continue }
+                                                    guard count > 0 else { throw FileWriteError.failed(errno: count < 0 ? errno : EIO) }
+                                                    written += count
+                                                }
+                                            }
+                                            received += fragment.readableBytes
+                                        }
+                                        guard received == range.count else { throw CurlError.sizeTooSmall }
+                                        return .chunk(index: index, size: received)
+                                    }
+                                } catch CurlErrorNonRetry.other(.rangeNotSatisfiable) {
+                                    throw CurlErrorNonRetry.fileModifiedOrPrevalidationFailed
+                                }
+                            }
+                        }
+                        guard let result = try await group.next() else { break }
+                        active -= 1
+                        let index: Int
+                        switch result {
+                        case .prepared(let i, let file):
+                            index = i
+                            preparing.remove(index)
+                            guard file.size >= 0 else { throw CurlError.couldNotGetContentLengthForConcurrentDownload }
+                            let handle = try FileHandle.createNewFile(file: file.path, overwrite: true, temporary: true)
+                            states[index] = DownloadState(handle: handle, file: file)
+                        case .chunk(let i, let size):
+                            index = i
+                            states[index]!.written += size
+                        }
+                        let state = states[index]!
+                        if state.written == state.file.size {
+                            try Task.checkCancellation()
+                            if let modified = state.file.lastModified.flatMap({ HTTPHeaders([("Last-Modified", $0)]).lastModified?.value }) {
+                                let times = [timespec](repeating: timespec(tv_sec: Int(modified.timeIntervalSince1970), tv_nsec: 0), count: 2)
+                                guard futimens(state.handle.fileDescriptor, times) == 0 else { throw FileWriteError.failed(errno: errno) }
+                            }
+                            try state.handle.linkTemporary(file: state.file.path)
+                            try state.handle.close()
+                            states.removeValue(forKey: index)
+                            completed.insert(index)
+                            await progress.add(state.file.size)
+                        }
+                    }
+                }
+                return
+            } catch CurlErrorNonRetry.fileModifiedOrPrevalidationFailed {
+                guard attempt < 9 else { throw CurlErrorNonRetry.fileModifiedOrPrevalidationFailed }
+                // Completed files stay published. Restart only incomplete files with fresh metadata;
+                // their old destinations remain intact until successful atomic replacement.
+                logger.info("Remote file changed during sync; refreshing incomplete downloads")
             }
         }
     }
