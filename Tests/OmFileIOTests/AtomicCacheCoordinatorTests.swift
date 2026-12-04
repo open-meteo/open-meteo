@@ -7,7 +7,11 @@ import Vapor
 
 // Adapt scheduler fixtures to the production reader entry points. Providers remain expressed in
 // blocks so the tests can assert merge boundaries independently of byte-range preparation.
-private struct ProviderReaderBackend: OmFileReaderBackend {
+private struct ProviderReaderBackend: OmFileReaderBackendWithLogging {
+    let logger = Logger(label: "ProviderReaderBackend")
+    let directory = ""
+    let objectName = "test.om"
+
     let blockSize: Int
     let provider: @Sendable (UInt64, Int) async throws -> any ContiguousBytes & Sendable
     var count: Int { Int.max }
@@ -134,7 +138,11 @@ private actor FetchProbe {
     }
 }
 
-private struct GatedReaderBackend: OmFileReaderBackend {
+private struct GatedReaderBackend: OmFileReaderBackendWithLogging {
+    let logger = Logger(label: "GatedReaderBackend")
+    let directory = ""
+    let objectName = "test.om"
+
     let count: Int
     let probe: FetchProbe
 

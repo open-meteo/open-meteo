@@ -1,7 +1,14 @@
 import Foundation
+import Logging
 @testable import OmFileIO
 import Testing
 import OmFileFormat
+
+extension DataAsClass: OmFileReaderBackendWithLogging {
+    public var logger: Logger { Logger(label: "DataAsClass") }
+    public var directory: String { "" }
+    public var objectName: String { "test.om" }
+}
 
 @Suite struct OmReaderTests {
     @Test func rejectsInvalidRangesBeforeReadingOrScheduling() async throws {

@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import AsyncHTTPClient
 import NIOCore
 
@@ -230,17 +231,23 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
         var startKey: Key
         var blockCount: Int
         let provider: FetchProvider
+        let logger: Logger
+        let directory: String
+        let objectName: String
         var retryDeadline: ContinuousClock.Instant
 
         /// Create a queued range whose stable queue identity initially equals its first cache key.
         /// `superBlockKey` limits merging; `provider` must support expansion within that group. O(1).
-        init(queueKey: Key, superBlockKey: Key, blockCount: Int, provider: @escaping FetchProvider,
+        init(queueKey: Key, superBlockKey: Key, blockCount: Int, logger: Logger, directory: String, objectName: String, provider: @escaping FetchProvider,
              retryDeadline: ContinuousClock.Instant = .now.advanced(by: .seconds(30))) {
             self.queueKey = queueKey
             self.superBlockKey = superBlockKey
             self.startKey = queueKey
             self.blockCount = blockCount
             self.provider = provider
+            self.logger = logger
+            self.directory = directory
+            self.objectName = objectName
             self.retryDeadline = retryDeadline
         }
     }
@@ -388,6 +395,9 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
                         }
                     }
                 } else {
+                    if retryable || (ContinuousClock.now >= job.retryDeadline && !(error is CancellationError)) {
+                        job.logger.error("Deadline reached. File \(job.directory)\(job.objectName). Error '\(error)'")
+                    }
                     for block in 0..<job.blockCount {
                         let key = job.startKey &+ UInt64(block)
                         blockStates.removeValue(forKey: key)?.complete(with: .failure(error))
@@ -406,10 +416,10 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
     /// Uses `schedule`'s bookkeeping costs and allocates no read request or output buffer.
     func prefetch(
         key: Key, count: Int, byteRange: Range<Int>, deadline: ContinuousClock.Instant,
-        superBlockKey: Key, provider: @escaping FetchProvider
+        superBlockKey: Key, logger: Logger, directory: String, objectName: String, provider: @escaping FetchProvider
     ) throws {
         try schedule(key: key, count: count, deadline: deadline, superBlockKey: superBlockKey,
-                     provider: provider, request: nil, outputOffset: 0, prefetchByteRange: byteRange)
+                     logger: logger, directory: directory, objectName: objectName, provider: provider, request: nil, outputOffset: 0, prefetchByteRange: byteRange)
     }
 
     /// Preload file block ranges and await all deliveries without assembling an output buffer.
@@ -422,7 +432,7 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
     @discardableResult
     func preload(
         fileKey: Key, blockRanges: [Range<Int>], fileSize: Int,
-        deadline: ContinuousClock.Instant, provider: @escaping FetchProvider
+        deadline: ContinuousClock.Instant, logger: Logger, directory: String, objectName: String, provider: @escaping FetchProvider
     ) async throws -> Bool {
         try Task.checkCancellation()
         let fileBlocks = 0..<fileSize.divideRoundedUp(divisor: cache.blockSize)
@@ -457,7 +467,7 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
                         if cache.get(key: key, count: UInt64(end - start)) == nil {
                             try schedule(key: key, count: end - start, deadline: deadline,
                                          superBlockKey: calculateCacheKey(fileKey: fileKey, block: superBlockStart),
-                                         provider: { fetchKey, count in
+                                         logger: logger, directory: directory, objectName: objectName, provider: { fetchKey, count in
                                 try await provider(UInt64(start) &+ (fetchKey &- key), count)
                             }, request: request, outputOffset: 0, prefetchByteRange: 0..<0)
                         }
@@ -494,7 +504,7 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
     /// Cost is the sum of scheduling each super block, any required copies, and backend work.
     func get(
         fileKey: Key, blockRange: Range<Int>, byteRange: Range<Int>,
-        deadline: ContinuousClock.Instant, provider: @escaping FetchProvider
+        deadline: ContinuousClock.Instant, logger: Logger, directory: String, objectName: String, provider: @escaping FetchProvider
     ) async throws -> OwnedOrBorrowedBuffer {
         try Task.checkCancellation()
         let spansSuperBlocks = blockRange.lowerBound / superBlockLength != (blockRange.upperBound - 1) / superBlockLength
@@ -511,7 +521,7 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
                     let key = calculateCacheKey(fileKey: fileKey, block: firstBlock)
                     try schedule(key: key, count: end - firstBlock, deadline: deadline,
                                  superBlockKey: calculateCacheKey(fileKey: fileKey, block: superBlockStart),
-                                 provider: { fetchKey, count in
+                                 logger: logger, directory: directory, objectName: objectName, provider: { fetchKey, count in
                         try await provider(UInt64(firstBlock) &+ (fetchKey &- key), count)
                     }, request: request, outputOffset: (firstBlock - blockRange.lowerBound) * cache.blockSize,
                                  prefetchByteRange: 0..<((end - firstBlock) * cache.blockSize))
@@ -544,6 +554,8 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
         count: Int,
         deadline: ContinuousClock.Instant,
         superBlockKey: Key,
+        logger: Logger,
+        directory: String, objectName: String,
         provider: @escaping FetchProvider,
         request: ReadRequest?,
         outputOffset: Int,
@@ -627,7 +639,7 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
                         OmFileSystemMetrics.blockCacheQueueFullTotal.add(1, ordering: .relaxed)
                         throw CacheCoordinatorError.pendingQueueFull
                     }
-                    let job = FetchJob(queueKey: key, superBlockKey: superBlockKey, blockCount: rangeBlockCount, provider: provider)
+                    let job = FetchJob(queueKey: key, superBlockKey: superBlockKey, blockCount: rangeBlockCount, logger: logger, directory: directory, objectName: objectName, provider: provider)
                     if activeFetches < maxConcurrentFetches {
                         newStatus = .running
                         activeFetches += 1

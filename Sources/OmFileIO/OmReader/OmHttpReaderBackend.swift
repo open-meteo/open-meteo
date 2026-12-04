@@ -15,7 +15,7 @@ enum OmHttpReaderBackendError: Error {
 /**
  Reader backend to read from an HTTP server on demand. Checks last modified header and ETag.
  */
-public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
+public final class OmHttpReaderBackend: OmFileReaderBackendWithLogging, Sendable {
         /// Size of remote http file
     public let count: Int
     
@@ -26,6 +26,8 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
     /// Containing directory prefix, including its trailing slash (empty at the bucket root).
     public let directory: String
     public let objectName: String
+
+    public var logger: Logger { server.logger }
 
     /// Full object path for diagnostics. Routing and cache hashing use the separate components.
     public var object: String { directory + objectName }
@@ -108,10 +110,16 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
                 throw CurlError.fileNotFound
             } catch {
                 let readyAt = ContinuousClock.now.advanced(by: .seconds(1))
-                guard readyAt < retryDeadline else { throw error }
+                guard readyAt < retryDeadline else {
+                    server.logger.error("Deadline reached. File \(directory)\(objectName). Error '\(error)'")
+                    throw error
+                }
                 server.logger.debug("Retrying range read in 1s: \(error)")
                 try await Task.sleep(until: readyAt, clock: .continuous)
-                guard ContinuousClock.now < retryDeadline else { throw error }
+                guard ContinuousClock.now < retryDeadline else {
+                    server.logger.error("Deadline reached. File \(directory)\(objectName). Error '\(error)'")
+                    throw error
+                }
             }
         }
     }
