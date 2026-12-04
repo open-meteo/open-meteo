@@ -331,11 +331,8 @@ struct S3DataController: RouteCollection {
         try await replicateSinglePut(req: req, body: body, lastModified: modifiedDate)
         try FileManager.default.moveFileOverwrite(from: tempPath, to: absolutePath)
         
-        /// Full path `/somedir/object.ext`
         let path = req.url.path
-        /// Object directory `somedir/`
-        let objectDirectory = path.lastIndex(of: "/").map { String(path[path.index(after: path.startIndex) ... $0]) } ?? ""
-        await OmFileSystemManager.instance.updateLocalDirectory(path: objectDirectory)
+        await OmFileSystemManager.instance.localFileSystem.publishedFile(at: path.dropFirst())
         
         for queue in await lazyReplicationQueues(req) {
             await queue.upload(buffer: body, objectName: String(path.dropFirst(1)), contentType: req.headers.first(name: "content-type") ?? "application/octet-stream", lastModified: modifiedDate)
@@ -475,11 +472,8 @@ struct S3DataController: RouteCollection {
         }
         try FileManager.default.moveFileOverwrite(from: tempPath, to: absolutePath)
         
-        /// Full path `/somedir/object.ext`
         let path = req.url.path
-        /// Object directory `somedir/`
-        let objectDirectory = path.lastIndex(of: "/").map { String(path[path.index(after: path.startIndex) ... $0]) } ?? ""
-        await OmFileSystemManager.instance.updateLocalDirectory(path: objectDirectory)
+        await OmFileSystemManager.instance.localFileSystem.publishedFile(at: path.dropFirst())
         
         let queues = await lazyReplicationQueues(req)
         guard !queues.isEmpty else { return }
