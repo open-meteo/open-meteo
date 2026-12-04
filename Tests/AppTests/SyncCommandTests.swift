@@ -6,6 +6,19 @@ import OmFileIO
 import Synchronization
 
 @Suite struct SyncCommandTests {
+    @Test(arguments: ["temperature_2m", "really_download_only_primary_variables", "really_download_all_variables", "really_download_all_previous_day"])
+    func bestMatchProbabilityModelsOnlySyncProbability(selection: String) throws {
+        let models = try SyncCommand.parseModels("best_match")
+        for model in SyncCommand.bestMatchProbabilityModels {
+            #expect(models.contains(model))
+            #expect(SyncCommand.variablesForModel(model, bestMatch: true, variables: [selection, "static"]) == ["precipitation_probability", "static"])
+            #expect(SyncCommand.variablesForModel(model, bestMatch: false, variables: [selection, "static"]) == [selection, "static"])
+        }
+        for model in SyncCommand.bestMatchModels {
+            #expect(SyncCommand.variablesForModel(model, bestMatch: true, variables: [selection, "static"]) == [selection, "static"])
+        }
+    }
+
     @Test func s3PoolAndIndependentHttpServer() async throws {
         let eu1 = "s3://access:secret@data-eu01.open-meteo.com/openmeteo/"
         let eu2 = "s3://access:secret@data-eu02.open-meteo.com/openmeteo/"

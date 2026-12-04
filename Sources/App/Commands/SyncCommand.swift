@@ -73,23 +73,35 @@ struct SyncCommand: AsyncCommand {
     static let previousDayVariables = ["temperature_2m", "dew_point_2m", "relative_humidity_2m", "precipitation", "snowfall_water_equivalent", "snowfall", "frozen_precipitation_percent", "pressure_msl", "cloud_cover", "wind_u_component_10m", "wind_v_component_10m", "showers", "shortwave_radiation", "direct_radiation", "diffuse_radiation", "wind_gusts_10m", "wind_speed_10m", "wind_direction_10m", "weather_code", "cape", "lifted_index", "wind_speed_80m", "wind_direction_80m", "wind_speed_120m", "wind_direction_120m", "wind_speed_180m", "wind_direction_180m", "wind_u_component_70m", "wind_v_component_70m", "wind_u_component_80m", "wind_v_component_80m", "wind_u_component_100m", "wind_v_component_100m", "wind_u_component_120m", "wind_v_component_120m", "wind_u_component_180m", "wind_v_component_180m"]
 
     /// Keep this hardcoded list in sync with MultiDomains.best_match in ForecastapiController,
-    /// including its probability readers, native/model-level companions and 15-minute data.
+    /// including its native/model-level companions and 15-minute data.
     static let bestMatchModels: [DomainRegistry] = [
-        .ncep_gfs013, .ncep_gfs025, .ncep_gefs05, .ncep_gefs025,
-        .ncep_hrrr_conus, .ncep_hrrr_conus_15min, .ncep_nbm_conus,
-        .ecmwf_ifs, .ecmwf_ifs025, .ecmwf_ifs025_ensemble,
+        .ncep_gfs013, .ncep_gfs025,
+        .ncep_hrrr_conus, .ncep_hrrr_conus_15min,
+        .ecmwf_ifs, .ecmwf_ifs025,
         .dwd_icon, .dwd_icon_eu, .dwd_icon_d2, .dwd_icon_d2_15min,
         .dwd_icon_global_native, .dwd_icon_global_native_model_level,
         .dwd_icon_eu_native, .dwd_icon_eu_native_model_level,
         .dwd_icon_d2_native, .dwd_icon_d2_native_model_level, .dwd_icon_d2_native_15min,
         .dwd_icon_d2_ruc_native, .dwd_icon_d2_ruc_native_model_level, .dwd_icon_d2_ruc_native_15min,
-        .dwd_icon_eps, .dwd_icon_eu_eps, .dwd_icon_global_eps_native, .dwd_icon_eu_eps_native,
         .knmi_harmonie_arome_netherlands, .metno_nordic_pp, .dmi_harmonie_arome_europe,
         .ukmo_global_deterministic_10km, .ukmo_uk_deterministic_2km,
         .meteofrance_arpege_europe, .meteofrance_arome_france0025, .meteofrance_arome_france_hd,
         .meteofrance_arome_france0025_15min, .meteofrance_arome_france_hd_15min,
         .jma_msm, .jma_msm_upper_level
     ]
+
+    /// Best-match only reads precipitation_probability from these domains, including NBM.
+    static let bestMatchProbabilityModels: [DomainRegistry] = [
+        .ncep_gefs05, .ncep_gefs025, .ncep_nbm_conus, .ecmwf_ifs025_ensemble,
+        .dwd_icon_eps, .dwd_icon_eu_eps, .dwd_icon_global_eps_native, .dwd_icon_eu_eps_native
+    ]
+
+    static func variablesForModel(_ model: DomainRegistry, bestMatch: Bool, variables: [String]) -> [String] {
+        if bestMatch && bestMatchProbabilityModels.contains(model) {
+            return ["precipitation_probability", "static"]
+        }
+        return variables
+    }
 
     /// Stored variable names across models, including the inputs needed to derive weather_code.
     /// Keep this list hardcoded: only matching directories available on the server are downloaded.
@@ -150,7 +162,7 @@ struct SyncCommand: AsyncCommand {
     static func parseModels(_ value: String) throws -> [DomainRegistry] {
         var models = [DomainRegistry]()
         for name in value.split(separator: ",") {
-            let expanded = try name == "best_match" ? bestMatchModels : [DomainRegistry.load(rawValue: String(name))]
+            let expanded = try name == "best_match" ? bestMatchModels + bestMatchProbabilityModels : [DomainRegistry.load(rawValue: String(name))]
             for model in expanded where !models.contains(model) {
                 models.append(model)
             }
@@ -182,7 +194,8 @@ struct SyncCommand: AsyncCommand {
         disableIdleSleep()
 
         let serverSet = try Self.parseServerGroups(signature.server ?? "https://openmeteo.s3.amazonaws.com/")
-        let modelsSet = try signature.models.split(separator: ";").map({
+        let modelGroups = signature.models.split(separator: ";")
+        let modelsSet = try modelGroups.map({
             var models = try Self.parseModels(String($0))
             // ICON readers also use variables stored on the native grid.
             for (model, native) in [
@@ -274,7 +287,8 @@ struct SyncCommand: AsyncCommand {
             let (models, variablesSig) = arg1
             
             return models.map { model in
-                return (server, model, variablesSig)
+                let variables = Self.variablesForModel(model, bestMatch: modelGroups[server].split(separator: ",").contains("best_match"), variables: variablesSig)
+                return (server, model, variables)
             }
         }.grouped(by: { $0.server }).flatMap( { $0.value })
         
