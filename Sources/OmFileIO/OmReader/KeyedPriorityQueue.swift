@@ -53,22 +53,24 @@ struct KeyedPriorityQueue<Key: Hashable, Priority: Comparable, Value> {
         }
     }
 
+    /// Remove the minimum entry, returning its value and current priority.
     /// - Complexity: O(log n) on average; O(1) if empty.
-    mutating func popMin() -> Value? {
+    mutating func popMin() -> (value: Value, priority: Priority)? {
         guard !entries.isEmpty else { return nil }
         // The minimum is always at the root; no key-to-index lookup is needed.
         return remove(at: 0)
     }
 
+    /// Remove an entry by key, returning its value and current priority.
     /// - Complexity: O(log n) on average; O(1) if absent.
     @discardableResult
-    mutating func remove(key: Key) -> Value? {
+    mutating func remove(key: Key) -> (value: Value, priority: Priority)? {
         guard let index = indices[key] else { return nil }
         return remove(at: index)
     }
 
     /// - Complexity: O(log n) on average; O(1) when removing the last entry.
-    private mutating func remove(at index: Int) -> Value {
+    private mutating func remove(at index: Int) -> (value: Value, priority: Priority) {
         let removed = entries[index]
         let replacement = entries.removeLast()
         indices.removeValue(forKey: removed.key)
@@ -82,7 +84,7 @@ struct KeyedPriorityQueue<Key: Hashable, Priority: Comparable, Value> {
                 siftDown(from: index)
             }
         }
-        return removed.value
+        return (removed.value, removed.priority)
     }
 
     /// - Complexity: O(log n) on average, moving at most one entry per level.

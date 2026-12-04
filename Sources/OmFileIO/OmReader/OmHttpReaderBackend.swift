@@ -15,7 +15,7 @@ enum OmHttpReaderBackendError: Error {
 /**
  Reader backend to read from an HTTP server on demand. Checks last modified header and ETag.
  */
-public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
+public final class OmHttpReaderBackend: OmFileReaderBackendWithLogging, Sendable {
         /// Size of remote http file
     public let count: Int
     
@@ -26,6 +26,8 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
     /// Containing directory prefix, including its trailing slash (empty at the bucket root).
     public let directory: String
     public let objectName: String
+
+    public var logger: Logger { server.logger }
 
     /// Full object path for diagnostics. Routing and cache hashing use the separate components.
     public var object: String { directory + objectName }
@@ -98,6 +100,32 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
     }
     
     public func getData(offset: Int, count: Int) async throws -> ByteBuffer {
+        let retryDeadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while true {
+            do {
+                return try await getDataNoRetry(offset: offset, count: count)
+            } catch let error as NonRetryError {
+                throw error
+            } catch CurlError.fileNotFound {
+                throw CurlError.fileNotFound
+            } catch {
+                let readyAt = ContinuousClock.now.advanced(by: .seconds(1))
+                guard readyAt < retryDeadline else {
+                    server.logger.error("Deadline reached. File \(directory)\(objectName). Error '\(error)'")
+                    throw error
+                }
+                server.logger.debug("Retrying range read in 1s: \(error)")
+                try await Task.sleep(until: readyAt, clock: .continuous)
+                guard ContinuousClock.now < retryDeadline else {
+                    server.logger.error("Deadline reached. File \(directory)\(objectName). Error '\(error)'")
+                    throw error
+                }
+            }
+        }
+    }
+
+    /// Make one attempt; the block cache coordinator schedules its own retries.
+    public func getDataNoRetry(offset: Int, count: Int) async throws -> ByteBuffer {
         /// If `lastValidated` is set to `0`, the file received a file modified error,
         /// if `1` received a file not found error
         let lastValidated = lastValidatedAtomic.load(ordering: .relaxed)
@@ -111,20 +139,38 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
         request.headers.add(name: "If-Match", value: eTag)
         request.headers.add(name: "Range", value: "bytes=\(offset)-\(offset + count - 1)")
         request.headers.replaceOrAdd(name: "Accept-Encoding", value: "identity")
+        guard let (schema, user, password, url) = request.url.extractSchemaUserNamePasswordCleanUrl() else {
+            throw HTTPClientError.invalidURL
+        }
+        request.url = url
+        if let user, let password {
+            if schema == "s3" {
+                let signer = AWSSigner(accessKey: String(user), secretKey: String(password), region: "us-west-2", service: "s3")
+                try signer.sign(request: &request)
+            } else {
+                request.setBasicAuth(username: String(user), password: String(password))
+            }
+        }
         let logger = server.logger
-        logger.debug("Getting data range \(offset)-\(offset + count - 1) from \(request.url.prefix { $0 != "?" })")
-        let backoff = ExponentialBackOff(factor: .milliseconds(500), maximum: .seconds(5))
+        let description = "\(url.prefix { $0 != "?" }) [Range: bytes=\(offset)-\(offset + count - 1)]"
+        logger.debug("Getting data from \(description)")
         do {
-            let buffer = try await server.client.executeRetryAndCollect(request, logger: logger, upTo: count, deadline: .seconds(30), timeoutPerRequest: .seconds(10), backOffSettings: backoff)
+            try Task.checkCancellation()
+            let response = try await server.client.execute(request, timeout: .seconds(10), logger: logger)
+            try await response.throwOnError()
+            let buffer = try await response.body.collect(upTo: count)
+            guard buffer.readableBytes == count else { throw CurlErrorNonRetry.chunkSizeMismatch }
             // A response already in flight must not undo an inventory or HTTP invalidation.
             _ = lastValidatedAtomic.compareExchange(expected: lastValidated, desired: Timestamp.now().timeIntervalSince1970, ordering: .relaxed)
             return buffer
-        } catch CurlErrorNonRetry.fileModifiedOrPrevalidationFailed {
-            markModified()
-            throw CurlErrorNonRetry.fileModifiedOrPrevalidationFailed
-        } catch CurlError.fileNotFound {
-            self.lastValidatedAtomic.store(1, ordering: .relaxed)
-            throw CurlError.fileNotFound
+        } catch {
+            if case CurlErrorNonRetry.fileModifiedOrPrevalidationFailed = error {
+                markModified()
+            }
+            if case CurlError.fileNotFound = error {
+                lastValidatedAtomic.store(1, ordering: .relaxed)
+            }
+            throw error
         }
     }
     

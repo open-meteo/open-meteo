@@ -43,6 +43,10 @@ Queued jobs are ordered by scheduling deadline. Demand reads normally take prece
 | `REMOTE_DATA_MAX_PENDING_FETCHES` | Maximum number of queued fetches. | `65536` |
 | `REMOTE_DATA_HTTP_CONNECTIONS` | HTTP/1.1 connection-pool soft limit per remote backend host. | `16` |
 
+Failed range requests release their fetch slot during retry backoff, then rejoin the same priority queue with their original scheduling deadline. Other queued work can proceed while they sleep. Retrying ranges stay fixed and reserved, so overlapping readers share the same fetch. Sleeping retries count toward queue metrics and capacity; existing jobs may retry when the queue is full, but new jobs cannot increase total outstanding work beyond the concurrent plus pending limits.
+
+Range reads make one HTTP attempt with a 10-second timeout, preparing S3 or basic-auth headers each time. The cache coordinator retries transient HTTP/transport failures with a fixed one-second backoff (no jitter), without retaining HTTP request state. It stops starting new attempts after a 30-second budget across requests, backoff and queue waits; an already running attempt may finish later. Direct backend reads through `getData` also retry with a fixed one-second backoff and a 30-second budget. The cache adapter calls `getDataNoRetry` for HTTP backends so only the coordinator schedules their retries.
+
 The shared HTTP/1.1 pool also handles listings and metadata requests, so allow headroom above `REMOTE_DATA_MAX_CONCURRENT_FETCHES`. S3 health checks use the default HTTP client pool.
 
 ## API Prefetching and Modified-File Preloading

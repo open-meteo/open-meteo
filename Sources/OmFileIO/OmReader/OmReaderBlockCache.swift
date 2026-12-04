@@ -1,11 +1,30 @@
 import OmFileFormat
 import Foundation
+import Logging
 import NIOCore
 import Synchronization
 
 public enum OmReaderCacheError: Error, Equatable {
     case cacheMiss
     case invalidReadRange(offset: Int, count: Int, fileSize: Int)
+}
+
+/// A reader backend with single-attempt reads and context for cache fetch error logs.
+public protocol OmFileReaderBackendWithLogging: OmFileReaderBackend {
+    var logger: Logger { get }
+    /// Directory prefix including its trailing slash, or empty at the root.
+    var directory: String { get }
+    var objectName: String { get }
+
+    /// Make one attempt; the cache coordinator schedules retries.
+    func getDataNoRetry(offset: Int, count: Int) async throws -> DataType
+}
+
+extension OmFileReaderBackendWithLogging {
+    /// Backends whose getData does not retry can use this default implementation.
+    public func getDataNoRetry(offset: Int, count: Int) async throws -> DataType {
+        try await getData(offset: offset, count: count)
+    }
 }
 
 /// Adapts file byte-range reads to a shared `AtomicCacheCoordinator` and its atomic block cache.
@@ -31,7 +50,7 @@ public enum OmReaderCacheError: Error, Equatable {
 /// clips ranges from an older file revision to the current size. Active-block tracking can scale
 /// recently accessed ranges for a replacement file. Retired readers delete their cached entries
 /// only when their final reference is released.
-public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: AtomicBlockCacheStorable>: OmFileReaderBackend, Sendable {
+public final class OmReaderBlockCache<Backend: OmFileReaderBackendWithLogging, Cache: AtomicBlockCacheStorable>: OmFileReaderBackend, Sendable {
     public let backend: Backend
     private let coordinator: AtomicCacheCoordinator<Cache>
     package let cacheKey: UInt64
@@ -135,10 +154,11 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
                 continue
             }
             try await coordinator.prefetch(key: key, count: blocks.count, byteRange: localBytes, deadline: deadline,
-                                     superBlockKey: coordinator.calculateCacheKey(fileKey: cacheKey, block: superBlockStart), provider: { [self] fetchKey, count in
+                                     superBlockKey: coordinator.calculateCacheKey(fileKey: cacheKey, block: superBlockStart),
+                                     logger: backend.logger, directory: backend.directory, objectName: backend.objectName, provider: { [self] fetchKey, count in
                 let block = Int(UInt64(blocks.lowerBound) &+ (fetchKey &- key))
                 let start = block * blockSize
-                return try await backend.getData(offset: start, count: min((block + count) * blockSize, fileSize) - start)
+                return try await backend.getDataNoRetry(offset: start, count: min((block + count) * blockSize, fileSize) - start)
             })
         }
     }
@@ -170,9 +190,9 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
         // Backend work retains this reader so retirement cleanup cannot run before its final cache write.
         return try await coordinator.get(fileKey: cacheKey, blockRange: blockRange, byteRange: localBytes,
                                    deadline: .now.advanced(by: allowedWait),
-                                   provider: { [self] block, count in
+                                   logger: backend.logger, directory: backend.directory, objectName: backend.objectName, provider: { [self] block, count in
             let start = Int(block) * blockSize
-            return try await backend.getData(offset: start, count: min((Int(block) + count) * blockSize, fileSize) - start)
+            return try await backend.getDataNoRetry(offset: start, count: min((Int(block) + count) * blockSize, fileSize) - start)
         })
     }
 
@@ -320,9 +340,10 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
         let blockSize = coordinator.cache.blockSize
         let fileSize = backend.count
         return try await coordinator.preload(fileKey: cacheKey, blockRanges: blocks, fileSize: fileSize,
-                                      deadline: .now.advanced(by: allowedWait), provider: { [self] block, count in
+                                      deadline: .now.advanced(by: allowedWait),
+                                      logger: backend.logger, directory: backend.directory, objectName: backend.objectName, provider: { [self] block, count in
             let start = Int(block) * blockSize
-            return try await backend.getData(offset: start, count: min((Int(block) + count) * blockSize, fileSize) - start)
+            return try await backend.getDataNoRetry(offset: start, count: min((Int(block) + count) * blockSize, fileSize) - start)
         })
     }
 }

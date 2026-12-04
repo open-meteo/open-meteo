@@ -3,10 +3,15 @@ import Synchronization
 import OmFileFormat
 @testable import OmFileIO
 import Testing
+import Vapor
 
 // Adapt scheduler fixtures to the production reader entry points. Providers remain expressed in
 // blocks so the tests can assert merge boundaries independently of byte-range preparation.
-private struct ProviderReaderBackend: OmFileReaderBackend {
+private struct ProviderReaderBackend: OmFileReaderBackendWithLogging {
+    let logger = Logger(label: "ProviderReaderBackend")
+    let directory = ""
+    let objectName = "test.om"
+
     let blockSize: Int
     let provider: @Sendable (UInt64, Int) async throws -> any ContiguousBytes & Sendable
     var count: Int { Int.max }
@@ -70,14 +75,20 @@ private final class PrefetchStorage: AtomicBlockCacheStorable, Sendable {
     let storage: MmapFile
     let advisedRanges = Mutex<[Range<Int>]>([])
 
-    init(storage: MmapFile) { self.storage = storage }
+    let failWriteback: Bool
+
+    init(storage: MmapFile, failWriteback: Bool = false) {
+        self.storage = storage
+        self.failWriteback = failWriteback
+    }
     var count: Int { storage.count }
 
     let writebackRanges = Mutex<[Range<Int>]>([])
 
     func requestWriteback(offset: Int, count: Int) throws {
-        try storage.requestWriteback(offset: offset, count: count)
         writebackRanges.withLock { $0.append(offset..<(offset + count)) }
+        if failWriteback { throw CurlErrorRetry.serviceUnavailable }
+        try storage.requestWriteback(offset: offset, count: count)
     }
 
     func withMutableUnsafeBytes<R>(_ body: (UnsafeMutableRawBufferPointer) throws -> R) rethrows -> R {
@@ -127,7 +138,11 @@ private actor FetchProbe {
     }
 }
 
-private struct GatedReaderBackend: OmFileReaderBackend {
+private struct GatedReaderBackend: OmFileReaderBackendWithLogging {
+    let logger = Logger(label: "GatedReaderBackend")
+    let directory = ""
+    let objectName = "test.om"
+
     let count: Int
     let probe: FetchProbe
 
@@ -144,6 +159,139 @@ private struct GatedReaderBackend: OmFileReaderBackend {
 }
 
 struct AtomicCacheCoordinatorTests {
+    @Test(.timeLimit(.minutes(1))) func httpRetriesRequeueWithoutBlockingOtherReads() async throws {
+        let app = try await Application.make(.testing)
+        let retries = Mutex(0)
+        app.get("retry") { _ -> Response in
+            let attempt = retries.withLock { value in value += 1; return value }
+            if attempt == 1 { return Response(status: .serviceUnavailable) }
+            return Response(status: .partialContent, body: .init(data: Data(repeating: 1, count: 65_536)))
+        }
+        app.get("ok") { _ -> Response in
+            Response(status: .partialContent, body: .init(data: Data(repeating: 2, count: 65_536)))
+        }
+        app.get("modified") { _ -> Response in Response(status: .preconditionFailed) }
+        do {
+            try await app.http.server.shared.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try #require(app.http.server.shared.localAddress?.port)
+            let base = "http://127.0.0.1:\(port)"
+            let context = S3ServerHealth(client: .shared, logger: .init(label: "retry-test"),
+                servers: [.init(rawEndpoint: base + "/", profile: nil)], checksHealth: false)
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            let cache = AtomicCacheCoordinator(cache: try AtomicBlockCache<MmapFile>(file: path, blockSize: 65_536, blockCount: 64),
+                                               maxConcurrentFetches: 1, maxPendingFetches: 4)
+            @Sendable func reader(_ name: String) -> OmHttpReaderBackend {
+                OmHttpReaderBackend(context: context, directory: "", objectName: name,
+                    count: 65_536, eTag: "\"test\"", lastModified: .init(1))
+            }
+            let retrying = Task {
+                let data = try await cache.get(fileKey: 1, byteRange: 0..<65_536) { _, _ in
+                    try await reader("retry").getDataNoRetry(offset: 0, count: 65_536)
+                }
+                return data.intoData()
+
+            }
+            let waitDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while await cache.queuedFetchCount == 0 && ContinuousClock.now < waitDeadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(await cache.queuedFetchCount == 1)
+            let healthy = try await cache.get(fileKey: 2, byteRange: 0..<65_536, allowedWait: .seconds(60)) { _, _ in
+                try await reader("ok").getDataNoRetry(offset: 0, count: 65_536)
+            }
+            #expect(healthy.intoData().count == 65_536)
+            #expect(retries.withLock { $0 } == 1)
+            #expect(try await retrying.value.count == 65_536)
+            // Exercise the production cache adapter as well.
+            retries.withLock { $0 = 0 }
+            let cachedReader = OmReaderBlockCache(backend: reader("retry"), cache: cache, cacheKey: 10)
+            #expect(try await cachedReader.getData(offset: 0, count: 65_536).count == 65_536)
+            #expect(retries.withLock { $0 } == 2)
+            // Direct callers (including SyncBoundingBox) also retain retries.
+            retries.withLock { $0 = 0 }
+            #expect(try await reader("retry").getData(offset: 0, count: 65_536).readableBytes == 65_536)
+            #expect(retries.withLock { $0 } == 2)
+            await #expect(throws: CurlErrorNonRetry.self) {
+                try await reader("modified").getData(offset: 0, count: 65_536)
+            }
+            #expect(await cache.queuedFetchCount == 0)
+        } catch {
+            await app.http.server.shared.shutdown()
+            try await app.asyncShutdown()
+            throw error
+        }
+        await app.http.server.shared.shutdown()
+        try await app.asyncShutdown()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func retryRequeuesKeepsDeduplicationAndBoundsWork() async throws {
+        let cache = try coordinator(limit: 1, pendingLimit: 1)
+        let probe = FetchProbe()
+        let attempts = Mutex(0)
+        let first = Task {
+            let data = try await cache.get(fileKey: 0, byteRange: 64..<128) { _, _ in
+                if attempts.withLock({ $0 += 1; return $0 }) == 1 { throw CurlErrorRetry.serviceUnavailable }
+                return Data(repeating: 1, count: 64)
+            }
+            return data.intoData()
+        }
+        try await waitUntil { await cache.queuedFetchCount == 1 }
+        let shared = request(cache, probe, key: 1, allowedWait: .zero, mergeAdjacent: true)
+        try await waitUntil { await cache.testWaiterCount(forBlock: 1) == 2 }
+        let second = request(cache, probe, key: 3, allowedWait: .seconds(60))
+        try await waitUntil { await probe.started == [3] }
+        let rejected = request(cache, probe, key: 5, allowedWait: .zero)
+        await #expect(throws: Coordinator.CacheCoordinatorError.pendingQueueFull) { try await rejected.value }
+        await probe.finish(3)
+        try await second.value
+        #expect(try await first.value == Data(repeating: 1, count: 64))
+        try await shared.value
+        #expect(attempts.withLock { $0 } == 2)
+        #expect(await probe.started == [3])
+        #expect(await cache.queuedFetchCount == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func readyRetryUsesHeapOrderAndReacquiresSlot() async throws {
+        let cache = try coordinator(limit: 1, pendingLimit: 3)
+        let probe = FetchProbe()
+        let attempts = Mutex(0)
+        let first = Task {
+            _ = try await cache.get(fileKey: 0, byteRange: 64..<128, allowedWait: .seconds(60)) { _, _ in
+                if attempts.withLock({ $0 += 1; return $0 }) == 1 { throw CurlErrorRetry.serviceUnavailable }
+                return try await probe.fetch(key: 1, count: 1)
+            }
+        }
+        try await waitUntil { await cache.queuedFetchCount == 1 }
+        let second = request(cache, probe, key: 3, allowedWait: .zero)
+        try await waitUntil { await probe.started == [3] }
+        let third = request(cache, probe, key: 5, allowedWait: .zero)
+        try await waitUntil { await cache.queuedFetchCount == 2 }
+        try await Task.sleep(for: .seconds(1))
+        #expect(await probe.started == [3])
+        await probe.finish(3)
+        try await waitUntil { await probe.started == [3, 5] }
+        await probe.finish(5)
+        try await waitUntil { await probe.started == [3, 5, 1] }
+        await probe.finish(1)
+        try await first.value
+        try await second.value
+        try await third.value
+        #expect(await probe.maximumActive == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func repeatedRetriesWakeAnOtherwiseIdleQueue() async throws {
+        let cache = try coordinator(limit: 1)
+        let attempts = Mutex(0)
+        let result = try await cache.get(fileKey: 0, byteRange: 64..<128) { _, _ in
+            if attempts.withLock({ $0 += 1; return $0 }) < 3 { throw CurlErrorRetry.serviceUnavailable }
+            return Data(repeating: 1, count: 64)
+        }
+        #expect(result.intoData() == Data(repeating: 1, count: 64))
+        #expect(await cache.queuedFetchCount == 0)
+        #expect(attempts.withLock { $0 } == 3)
+    }
+
     @Test func cacheMetricsTrackQueueingBatchingAndPreloads() async throws {
         let cache = try coordinator(limit: 1, pendingLimit: 2)
         let probe = FetchProbe()
@@ -408,6 +556,22 @@ struct AtomicCacheCoordinatorTests {
             }
         }
         #expect(storage.writebackRanges.withLock { $0 } == expected)
+    }
+
+    @Test func writebackErrorsDoNotFailReadsOrScheduleRetries() async throws {
+        let backing = try coordinator()
+        let storage = PrefetchStorage(storage: backing.cache.data, failWriteback: true)
+        let cache = AtomicCacheCoordinator(cache: AtomicBlockCache(data: storage, blockSize: 64))
+        let calls = Mutex(0)
+        let contents = Data(repeating: 7, count: 3 * 64)
+        let result = try await cache.get(fileKey: 123, byteRange: 0..<contents.count) { _, _ in
+            calls.withLock { $0 += 1 }
+            return contents
+        }
+        #expect(result.intoData() == contents)
+        #expect(await cache.queuedFetchCount == 0)
+        #expect(calls.withLock { $0 } == 1)
+        #expect(!storage.writebackRanges.withLock { $0 }.isEmpty)
     }
 
     @Test func prefetchAndAdviceKeepRequestedByteRanges() async throws {
