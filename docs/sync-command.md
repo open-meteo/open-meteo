@@ -61,6 +61,12 @@ openmeteo-api sync cmc_gem_gdps,dwd_icon temperature_2m,shortwave_radiation --ap
 
 With Docker, you can just spawn this command and leave it running in the background.
 
+Use `best_match` as the model argument to sync all weather models referenced by the forecast controller's best-match selection, including probability models, native ICON and model-level data, and 15-minute models. This expands to a hardcoded list and can be combined with explicit model names, e.g. `best_match,cmc_gem_hrdps`.
+
+```bash
+openmeteo-api sync best_match temperature_2m,shortwave_radiation --apikey mykey123 --server https://myserver.com/ --repeat-interval 5
+```
+
 The Ubuntu packages contain a systemd servive `openmeteo-sync` to start this command. It can be enabled in `/etc/default/openmeteo-api.env` by setting `SYNC_ENABLED=true`, `SYNC_APIKEY=mykey123`, `SYNC_DOMAINS=cmc_gem_gdps,dwd_icon`, `SYNC_VARIABLES=temperature_2m,shortwave_radiation` and `SYNC_REPEAT_INTERVAL=5` followed by a restart with `systemctl restart openmeteo-sync`.
 
 

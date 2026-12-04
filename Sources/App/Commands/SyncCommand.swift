@@ -29,7 +29,7 @@ struct SyncCommand: AsyncCommand {
     }
 
     struct Signature: CommandSignature {
-        @Argument(name: "models", help: "Weather model domains separated by comma. E.g. 'cmc_gem_gdps,dwd_icon'")
+        @Argument(name: "models", help: "Weather model domains separated by comma. E.g. 'cmc_gem_gdps,dwd_icon'. 'best_match' expands to all models used by the forecast best-match selection.")
         var models: String
 
         @Argument(name: "variables", help: "Weather variables separated by comma. E.g. 'temperature_2m,relative_humidity_2m'")
@@ -72,6 +72,36 @@ struct SyncCommand: AsyncCommand {
     /// All weather variables that may be available for `previous days API`
     static let previousDayVariables = ["temperature_2m", "dew_point_2m", "relative_humidity_2m", "precipitation", "snowfall_water_equivalent", "snowfall", "frozen_precipitation_percent", "pressure_msl", "cloud_cover", "wind_u_component_10m", "wind_v_component_10m", "showers", "shortwave_radiation", "direct_radiation", "diffuse_radiation", "wind_gusts_10m", "wind_speed_10m", "wind_direction_10m", "weather_code", "cape", "lifted_index", "wind_speed_80m", "wind_direction_80m", "wind_speed_120m", "wind_direction_120m", "wind_speed_180m", "wind_direction_180m", "wind_u_component_70m", "wind_v_component_70m", "wind_u_component_80m", "wind_v_component_80m", "wind_u_component_100m", "wind_v_component_100m", "wind_u_component_120m", "wind_v_component_120m", "wind_u_component_180m", "wind_v_component_180m"]
 
+    /// Keep this hardcoded list in sync with MultiDomains.best_match in ForecastapiController,
+    /// including its probability readers, native/model-level companions and 15-minute data.
+    static let bestMatchModels: [DomainRegistry] = [
+        .ncep_gfs013, .ncep_gfs025, .ncep_gefs05, .ncep_gefs025,
+        .ncep_hrrr_conus, .ncep_hrrr_conus_15min, .ncep_nbm_conus,
+        .ecmwf_ifs, .ecmwf_ifs025, .ecmwf_ifs025_ensemble,
+        .dwd_icon, .dwd_icon_eu, .dwd_icon_d2, .dwd_icon_d2_15min,
+        .dwd_icon_global_native, .dwd_icon_global_native_model_level,
+        .dwd_icon_eu_native, .dwd_icon_eu_native_model_level,
+        .dwd_icon_d2_native, .dwd_icon_d2_native_model_level, .dwd_icon_d2_native_15min,
+        .dwd_icon_d2_ruc_native, .dwd_icon_d2_ruc_native_model_level, .dwd_icon_d2_ruc_native_15min,
+        .dwd_icon_eps, .dwd_icon_eu_eps, .dwd_icon_global_eps_native, .dwd_icon_eu_eps_native,
+        .knmi_harmonie_arome_netherlands, .metno_nordic_pp, .dmi_harmonie_arome_europe,
+        .ukmo_global_deterministic_10km, .ukmo_uk_deterministic_2km,
+        .meteofrance_arpege_europe, .meteofrance_arome_france0025, .meteofrance_arome_france_hd,
+        .meteofrance_arome_france0025_15min, .meteofrance_arome_france_hd_15min,
+        .jma_msm, .jma_msm_upper_level
+    ]
+
+    static func parseModels(_ value: String) throws -> [DomainRegistry] {
+        var models = [DomainRegistry]()
+        for name in value.split(separator: ",") {
+            let expanded = try name == "best_match" ? bestMatchModels : [DomainRegistry.load(rawValue: String(name))]
+            for model in expanded where !models.contains(model) {
+                models.append(model)
+            }
+        }
+        return models
+    }
+
     /// Semicolons separate model sources; commas shard requests across replicated S3 endpoints.
     static func parseServerGroups(_ value: String) throws -> [[S3BucketEndpoint]] {
         try value.split(separator: ";", omittingEmptySubsequences: false).map { group in
@@ -97,7 +127,7 @@ struct SyncCommand: AsyncCommand {
 
         let serverSet = try Self.parseServerGroups(signature.server ?? "https://openmeteo.s3.amazonaws.com/")
         let modelsSet = try signature.models.split(separator: ";").map({
-            var models = try DomainRegistry.load(commaSeparated: String($0))
+            var models = try Self.parseModels(String($0))
             // ICON readers also use variables stored on the native grid.
             for (model, native) in [
                 (DomainRegistry.dwd_icon_d2, DomainRegistry.dwd_icon_d2_native),
