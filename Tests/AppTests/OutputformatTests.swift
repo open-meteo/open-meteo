@@ -84,6 +84,49 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
 }
 
 @Suite struct OutputformatTests {
+    private enum StreamFailure: Error {
+        case dataRead
+        case bufferWrite
+    }
+
+    private actor RecordingWriter: AsyncBodyStreamWriter {
+        var events: [String] = []
+        let failBufferWrite: Bool
+
+        init(failBufferWrite: Bool) {
+            self.failBufferWrite = failBufferWrite
+        }
+
+        func write(_ result: BodyStreamResult) async throws {
+            switch result {
+            case .buffer(let buffer):
+                events.append(String(buffer: buffer))
+                if failBufferWrite {
+                    throw StreamFailure.bufferWrite
+                }
+            case .end:
+                events.append("end")
+            case .error(let error):
+                events.append("error")
+                throw error
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func dataReadFailureAbortsStream(failBufferWrite: Bool) async {
+        let initialCount = OmMetrics.streamingErrors.snapshot()["StreamFailure", default: 0]
+        let writer = RecordingWriter(failBufferWrite: failBufferWrite)
+        await #expect(throws: StreamFailure.dataRead) {
+            try await writer.submit(concurrencySlot: nil, logger: Logger(label: "OutputformatTests")) {
+                throw StreamFailure.dataRead
+            }
+        }
+        let diagnostic = "Unexpected error while streaming data: \(StreamFailure.dataRead)"
+        #expect(await writer.events == [diagnostic, "error"])
+        #expect(OmMetrics.streamingErrors.snapshot()["StreamFailure", default: 0] > initialCount)
+    }
+
     private actor PrefetchEvents {
         var events: [String] = []
 

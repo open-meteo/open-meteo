@@ -26,7 +26,7 @@ final class OmFileSystemManager: Sendable {
     let localFileSystem: OmFileSystemLocal.Directory
     
     let remoteFileSystem: OmFileSystemS3?
-    
+
     private init() {
         /// Make om root directory with data, data_run and data_spatial
         var directories = [String: OmFileSystemLocal.Directory]()
@@ -189,17 +189,23 @@ extension OmFileSystemManager {
         let remote: OmFileSeriesIndex<OmFileSystemS3.File>?
         let context: OmFileSystemS3.DirectoryWithContext?
 
-        private func union(_ lhs: Range<Int>?, _ rhs: Range<Int>?) -> Range<Int> {
-            guard let lhs, !lhs.isEmpty else { return rhs ?? 0..<0 }
-            guard let rhs, !rhs.isEmpty else { return lhs }
-            return min(lhs.lowerBound, rhs.lowerBound)..<max(lhs.upperBound, rhs.upperBound)
+        /// If local files are present, do not read future chunks from the remote server.
+        /// This keeps current forecasts local while allowing remote fallback for older chunks.
+        var chunkRange: Range<Int> {
+            guard let local = local?.chunkRange, !local.isEmpty else { return remote?.chunkRange ?? 0..<0 }
+            guard let remote = remote?.chunkRange, !remote.isEmpty else { return local }
+            return min(local.lowerBound, remote.lowerBound)..<local.upperBound
         }
 
-        var chunkRange: Range<Int> { union(local?.chunkRange, remote?.chunkRange) }
-        var yearRange: Range<Int> { union(local?.yearRange, remote?.yearRange) }
+        var yearRange: Range<Int> {
+            guard let local = local?.yearRange, !local.isEmpty else { return remote?.yearRange ?? 0..<0 }
+            guard let remote = remote?.yearRange, !remote.isEmpty else { return local }
+            return min(local.lowerBound, remote.lowerBound)..<max(local.upperBound, remote.upperBound)
+        }
 
         func getChunk(index: Int) -> LocalOrRemoteFile? {
             if let file = local?.chunks[index] { return .local(file, localDirectory, .chunk(index)) }
+            if let local, !local.chunkRange.isEmpty, index >= local.chunkRange.upperBound { return nil }
             if let file = remote?.chunks[index], let context {
                 return .remote(context.withContext(file: file))
             }

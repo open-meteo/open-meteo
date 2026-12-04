@@ -3,8 +3,9 @@ import Foundation
 import NIOCore
 import Synchronization
 
-public enum OmReaderCacheError: Error {
+public enum OmReaderCacheError: Error, Equatable {
     case cacheMiss
+    case invalidReadRange(offset: Int, count: Int, fileSize: Int)
 }
 
 /// Adapts file byte-range reads to a shared `AtomicCacheCoordinator` and its atomic block cache.
@@ -33,7 +34,7 @@ public enum OmReaderCacheError: Error {
 public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: AtomicBlockCacheStorable>: OmFileReaderBackend, Sendable {
     public let backend: Backend
     private let coordinator: AtomicCacheCoordinator<Cache>
-    let cacheKey: UInt64
+    package let cacheKey: UInt64
     private let deleteOnDeinit = Atomic(false)
     
     public typealias DataType = Data
@@ -96,7 +97,15 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
     /// Returns after scheduling; backend failures are not returned. Cancellation or queue exhaustion
     /// may throw after earlier work has already been scheduled. Misses incur coordinator scheduling costs.
     public func prefetchData(offset: Int, count: Int) async throws {
-        try await prefetch(byteRange: offset..<(offset + count), allowedWait: .seconds(1))
+        try await prefetch(byteRange: validatedRange(offset: offset, count: count), allowedWait: .seconds(1))
+    }
+
+    private func validatedRange(offset: Int, count: Int) throws -> Range<Int> {
+        let fileSize = backend.count
+        guard offset >= 0, offset <= fileSize, count >= 0, count <= fileSize - offset else {
+            throw OmReaderCacheError.invalidReadRange(offset: offset, count: count, fileSize: fileSize)
+        }
+        return offset..<(offset + count)
     }
 
     /// Prepare a valid absolute file byte range for background fetching. Fully cached linear ranges
@@ -145,11 +154,12 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
     /// An owned result is released automatically; borrowed cache storage remains unpinned. Range preparation
     /// is O(1), cache lookup examines the requested blocks, and misses incur coordinator scheduling.
     func fetch(offset: Int, count: Int, allowedWait: Duration = .zero) async throws -> OwnedOrBorrowedBuffer {
-        precondition(offset >= 0 && count >= 0 && allowedWait >= .zero)
+        precondition(allowedWait >= .zero)
         try Task.checkCancellation()
-        guard count > 0 else { return .borrowed(UnsafeRawBufferPointer(start: nil, count: 0)) }
+        let byteRange = try validatedRange(offset: offset, count: count)
+        guard !byteRange.isEmpty else { return .borrowed(UnsafeRawBufferPointer(start: nil, count: 0)) }
         let blockSize = coordinator.cache.blockSize
-        let blockRange = (offset..<(offset + count)).divideRoundedUp(divisor: blockSize)
+        let blockRange = byteRange.divideRoundedUp(divisor: blockSize)
         let start = offset - blockRange.lowerBound * blockSize
         let localBytes = start..<(start + count)
         if blockRange.lowerBound / coordinator.superBlockLength == (blockRange.upperBound - 1) / coordinator.superBlockLength,
@@ -168,11 +178,11 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
 
     /// Read cached blocks without scheduling or waiting for backend work. Throws cacheMiss on a miss.
     func fetchCachedOnly(offset: Int, count: Int) throws -> OwnedOrBorrowedBuffer {
-        precondition(offset >= 0 && count >= 0)
         try Task.checkCancellation()
-        guard count > 0 else { return .borrowed(UnsafeRawBufferPointer(start: nil, count: 0)) }
+        let byteRange = try validatedRange(offset: offset, count: count)
+        guard !byteRange.isEmpty else { return .borrowed(UnsafeRawBufferPointer(start: nil, count: 0)) }
         let blockSize = coordinator.cache.blockSize
-        let blockRange = (offset..<(offset + count)).divideRoundedUp(divisor: blockSize)
+        let blockRange = byteRange.divideRoundedUp(divisor: blockSize)
         let start = offset - blockRange.lowerBound * blockSize
         if blockRange.lowerBound / coordinator.superBlockLength == (blockRange.upperBound - 1) / coordinator.superBlockLength,
            let cached = coordinator.cache.get(key: coordinator.calculateCacheKey(fileKey: cacheKey, block: blockRange.lowerBound), count: UInt64(blockRange.count)) {
@@ -187,7 +197,7 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
                 throw OmReaderCacheError.cacheMiss
             }
             let lower = max(offset, block * blockSize)
-            let upper = min(offset + count, (block + 1) * blockSize)
+            let upper = min(byteRange.upperBound, (block + 1) * blockSize)
             let destination = UnsafeMutableRawBufferPointer(rebasing: buffer[(lower - offset)..<(upper - offset)])
             let source = UnsafeRawBufferPointer(rebasing: cached[(lower - block * blockSize)..<(upper - block * blockSize)])
             destination.copyMemory(from: source)
@@ -260,6 +270,9 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
         return scaledRanges
     }
     
+    /// Storage size in bytes of each cached block, including a partially filled final block.
+    public var blockSize: Int { coordinator.cache.blockSize }
+
     /// Count this file's cached blocks regardless of age, without refreshing access timestamps.
     /// Scans file blocks with bounded cache lookups and no allocations. Concurrent eviction or writes
     /// can change the count; this is a snapshot for logging, not a reservation of cache entries.

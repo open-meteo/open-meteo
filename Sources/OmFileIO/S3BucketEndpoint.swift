@@ -28,6 +28,11 @@ public struct S3BucketEndpoint: Sendable, Hashable, CustomStringConvertible {
         return rawEndpoint.s3UploadUrlPrefix + remotePath
     }
 
+    /// Build the URL directly without allocating an intermediate full object path.
+    public func uploadURL(directory: String, objectName: String) -> String {
+        "\(rawEndpoint.s3UploadUrlPrefix)\(directory)\(objectName)"
+    }
+
     public static func parseList(_ buckets: String) -> [S3BucketEndpoint] {
         return buckets.split(separator: ",").map { bucket in
             let bucketSplit = bucket.split(separator: "@")

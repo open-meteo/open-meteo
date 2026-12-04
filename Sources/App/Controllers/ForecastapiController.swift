@@ -1315,7 +1315,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         case .ecmwf_aifs025:
             return .single(EcmwfDomain.aifs025, EcmwfVariable.self)
         case .ecmwf_aifs025_single:
-            return .single(EcmwfDomain.aifs025_single, EcmwfAifsVariable.self)
+            return .singleWithPrecipitationProbability(EcmwfDomain.aifs025_single, EcmwfAifsVariable.self, precipitationProb: EcmwfDomain.aifs025_ensemble)
         case .ecmwf_ifs025_ensemble:
             return .single(EcmwfDomain.ifs025_ensemble, EcmwfIfsVariable.self)
         case .ecmwf_aifs025_ensemble:
@@ -1584,19 +1584,19 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         case .jms_gsm, .jma_gsm:
             return .single(JmaDomain.gsm, JmaVariable.self)
         case .icon_seamless, .icon_mix, .dwd_icon_seamless:
-            // Prefer native EPS probabilities; deterministic storage keeps its regular-first priority until cutover.
+            // Prefer native storage within each resolution, including the D2 quarter-hourly feed.
             return .multiple([
+                .domain(IconDomains.icon, IconVariable.self),
                 .domain(try await IconNativeDomains.iconNative.load(), IconVariable.self),
                 .domain(try await IconNativeDomains.iconNativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.icon, IconVariable.self),
+                .domain(IconDomains.iconEu, IconVariable.self),
                 .domain(try await IconNativeDomains.iconEuNative.load(), IconVariable.self),
                 .domain(try await IconNativeDomains.iconEuNativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.iconEu, IconVariable.self),
+                .domain(IconDomains.iconD2, IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2Native.load(), IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2NativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.iconD2, IconVariable.self),
-                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self),
-                .domain(IconDomains.iconD2_15min, IconVariable.self)
+                .domain(IconDomains.iconD2_15min, IconVariable.self),
+                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self)
             ] + (try await Self.dwd_icon_d2_ruc_native.getDomainAndVariable()?.primary ?? []), secondary: [
                 .domain(IconDomains.iconEps, ProbabilityVariable.self),
                 .domain(try await IconNativeDomains.iconEpsNative.load(), ProbabilityVariable.self),
@@ -1604,11 +1604,10 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 .domain(try await IconNativeDomains.iconEuEpsNative.load(), ProbabilityVariable.self)
             ])
         case .icon_global, .dwd_icon_global, .dwd_icon:
-            // Keep regular deterministic storage preferred, including its model-level fields, until cutover.
             return .init(primary: [
+                .domain(IconDomains.icon, IconVariable.self),
                 .domain(try await IconNativeDomains.iconNative.load(), IconVariable.self),
-                .domain(try await IconNativeDomains.iconNativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.icon, IconVariable.self)
+                .domain(try await IconNativeDomains.iconNativeModelLevel.load(), IconModelLevelVariable.self)
             ], secondary: [
                 .domain(IconDomains.iconEps, ProbabilityVariable.self),
                 .domain(try await IconNativeDomains.iconEpsNative.load(), ProbabilityVariable.self)
@@ -1616,9 +1615,9 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 prefetchAllReaders: true, smoothTransitions: false)
         case .icon_eu, .dwd_icon_eu:
             return .init(primary: [
+                .domain(IconDomains.iconEu, IconVariable.self),
                 .domain(try await IconNativeDomains.iconEuNative.load(), IconVariable.self),
-                .domain(try await IconNativeDomains.iconEuNativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.iconEu, IconVariable.self)
+                .domain(try await IconNativeDomains.iconEuNativeModelLevel.load(), IconModelLevelVariable.self)
             ], secondary: [
                 .domain(IconDomains.iconEuEps, ProbabilityVariable.self),
                 .domain(try await IconNativeDomains.iconEuEpsNative.load(), ProbabilityVariable.self)
@@ -1626,11 +1625,11 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 prefetchAllReaders: true, smoothTransitions: false)
         case .icon_d2, .dwd_icon_d2:
             return .init(primary: [
+                .domain(IconDomains.iconD2, IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2Native.load(), IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2NativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.iconD2, IconVariable.self),
-                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self),
-                .domain(IconDomains.iconD2_15min, IconVariable.self)
+                .domain(IconDomains.iconD2_15min, IconVariable.self),
+                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self)
             ] + (try await Self.dwd_icon_d2_ruc_native.getDomainAndVariable()?.primary ?? []), secondary: [
                 .domain(IconDomains.iconD2Eps, ProbabilityVariable.self),
                 .domain(try await IconNativeDomains.iconD2EpsNative.load(), ProbabilityVariable.self)
@@ -1638,8 +1637,8 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 prefetchAllReaders: true, smoothTransitions: false)
         case .dwd_icon_d2_15min:
             return .init(primary: [
-                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self),
-                .domain(IconDomains.iconD2_15min, IconVariable.self)
+                .domain(IconDomains.iconD2_15min, IconVariable.self),
+                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self)
             ], gridForBoundingBoxRequests: IconDomains.iconD2_15min,
                 prefetchAllReaders: true, smoothTransitions: false)
         case .icon_seamless_eps, .dwd_icon_seamless_eps:

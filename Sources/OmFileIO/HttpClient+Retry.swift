@@ -126,6 +126,7 @@ public extension HTTPClient {
         timeoutPerRequest: TimeAmount = .seconds(30),
         backOffSettings: ExponentialBackOff = .init(),
         error404WaitTime: TimeAmount? = nil,
+        handleBadRequest: Bool = false,
         _ body: @escaping (HTTPClientResponse) async throws -> T
     ) async throws -> T {
         var lastPrint = Date(timeIntervalSince1970: 0)
@@ -167,7 +168,9 @@ public extension HTTPClient {
                 let response = try await execute(request, timeout: timeoutPerRequest, logger: logger)
                 logger.debug("Response for HTTP request #\(n) returned HTTP status code: \(response.status). URL \(request.url)\(request.headers.rangePrettyPrint)")
                 //print(try await response.readStringImmutable())
-                try await response.throwOnError()
+                if response.status != .badRequest || !handleBadRequest {
+                    try await response.throwOnError()
+                }
                 return try await body(response)
             } catch CurlErrorNonRetry.unauthorized {
                 logger.info("Download failed with 401 Unauthorized error, credentials rejected. Possibly outdated API key. URL \(url)\(request.headers.rangePrettyPrint)")

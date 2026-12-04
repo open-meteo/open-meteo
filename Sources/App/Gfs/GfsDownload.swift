@@ -288,6 +288,10 @@ struct GfsDownload: AsyncCommand {
                 let messages = try await curl.downloadIndexedGrib(url: url, variables: variables, errorOnMissing: !skipMissing)
                 // Inventories need not order the four subhourly samples chronologically.
                 for (variable, message) in messages.sorted(by: { ($0.variable.timestep ?? 0) < ($1.variable.timestep ?? 0) }) {
+                    // Timestep 0 contains analysis which is instantaneous
+                    if variable.timestep == 0 && variable.variable.downloadField == .surface(.shortwave_radiation) {
+                        continue
+                    }
                     var grib2d = try message.to2D(nx: nx, ny: ny, shift180LongitudeAndFlipLatitudeIfRequired: false)
                     guard let timestep = variable.timestep else {
                         continue
