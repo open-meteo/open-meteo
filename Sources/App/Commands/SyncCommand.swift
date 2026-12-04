@@ -91,6 +91,62 @@ struct SyncCommand: AsyncCommand {
         .jma_msm, .jma_msm_upper_level
     ]
 
+    /// Stored variable names across models, including the inputs needed to derive weather_code.
+    /// Keep this list hardcoded: only matching directories available on the server are downloaded.
+    static let primaryVariables: [String] = [
+        "temperature_2m", "temperature_2m_min", "temperature_2m_max", "surface_temperature",
+        "relative_humidity_2m", "dew_point_2m", "pressure_msl", "surface_pressure",
+        "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "cloud_cover_2m",
+        "cloud_base", "cloud_top", "visibility", "weather_code",
+        "precipitation", "precipitation_probability", "rain", "showers", "snowfall",
+        "snowfall_water_equivalent", "snowfall_convective_water_equivalent", "snowfall_height",
+        "snow_depth", "snow_depth_water_equivalent", "snow_density", "hail",
+        "frozen_precipitation_percent", "categorical_freezing_rain", "precipitation_type",
+        "cape", "lifted_index", "convective_inhibition", "boundary_layer_height", "freezing_level_height",
+        "shortwave_radiation", "direct_radiation", "diffuse_radiation", "shortwave_radiation_clear_sky",
+        "sunshine_duration", "uv_index", "uv_index_clear_sky",
+        "latent_heat_flux", "sensible_heat_flux", "evapotranspiration", "potential_evapotranspiration",
+
+        "soil_temperature_0cm", "soil_temperature_1cm", "soil_temperature_4cm", "soil_temperature_6cm",
+        "soil_temperature_10cm", "soil_temperature_18cm", "soil_temperature_30cm", "soil_temperature_54cm",
+        "soil_temperature_60cm", "soil_temperature_100cm", "soil_temperature_160cm", "soil_temperature_162cm",
+        "soil_temperature_300cm", "soil_temperature_486cm", "soil_temperature_1458cm",
+        "soil_temperature_0_to_7cm", "soil_temperature_7_to_28cm", "soil_temperature_28_to_100cm",
+        "soil_temperature_100_to_255cm", "soil_temperature_0_to_10cm", "soil_temperature_10_to_40cm",
+        "soil_temperature_40_to_100cm", "soil_temperature_100_to_200cm", "soil_temperature_0_to_100cm",
+        "soil_temperature_10_to_35cm", "soil_temperature_35_to_100cm", "soil_temperature_100_to_300cm",
+        "soil_moisture_0cm", "soil_moisture_1cm", "soil_moisture_4cm", "soil_moisture_10cm",
+        "soil_moisture_30cm", "soil_moisture_60cm", "soil_moisture_100cm", "soil_moisture_160cm", "soil_moisture_300cm",
+        "soil_moisture_0_to_1cm", "soil_moisture_1_to_3cm", "soil_moisture_3_to_9cm",
+        "soil_moisture_9_to_27cm", "soil_moisture_27_to_81cm", "soil_moisture_81_to_243cm",
+        "soil_moisture_243_to_729cm", "soil_moisture_729_to_2187cm",
+        "soil_moisture_0_to_7cm", "soil_moisture_7_to_28cm", "soil_moisture_28_to_100cm",
+        "soil_moisture_100_to_255cm", "soil_moisture_0_to_10cm", "soil_moisture_10_to_40cm",
+        "soil_moisture_40_to_100cm", "soil_moisture_100_to_200cm", "soil_moisture_0_to_100cm",
+        "soil_moisture_10_to_35cm", "soil_moisture_35_to_100cm", "soil_moisture_100_to_300cm",
+        "soil_moisture_index_0_to_7cm", "soil_moisture_index_7_to_28cm", "soil_moisture_index_28_to_100cm",
+        "soil_moisture_index_100_to_255cm", "soil_moisture_index_0_to_100cm",
+
+        "wind_gusts_10m",
+        "wind_speed_10m", "wind_direction_10m", "wind_u_component_10m", "wind_v_component_10m",
+        "wind_speed_20m", "wind_direction_20m", "wind_u_component_20m", "wind_v_component_20m",
+        "wind_speed_30m", "wind_direction_30m", "wind_u_component_30m", "wind_v_component_30m",
+        "wind_speed_40m", "wind_direction_40m",
+        "wind_speed_50m", "wind_direction_50m", "wind_u_component_50m", "wind_v_component_50m",
+        "wind_speed_70m", "wind_direction_70m", "wind_u_component_70m", "wind_v_component_70m",
+        "wind_speed_75m", "wind_direction_75m",
+        "wind_speed_80m", "wind_direction_80m", "wind_u_component_80m", "wind_v_component_80m",
+        "wind_speed_100m", "wind_direction_100m", "wind_u_component_100m", "wind_v_component_100m",
+        "wind_speed_120m", "wind_direction_120m", "wind_u_component_120m", "wind_v_component_120m",
+        "wind_speed_140m", "wind_direction_140m", "wind_u_component_140m", "wind_v_component_140m",
+        "wind_speed_150m", "wind_direction_150m", "wind_u_component_150m", "wind_v_component_150m",
+        "wind_speed_160m", "wind_direction_160m", "wind_u_component_160m", "wind_v_component_160m",
+        "wind_u_component_170m", "wind_v_component_170m",
+        "wind_speed_180m", "wind_direction_180m", "wind_u_component_180m", "wind_v_component_180m",
+        "wind_speed_200m", "wind_direction_200m", "wind_u_component_200m", "wind_v_component_200m",
+        "wind_speed_250m", "wind_direction_250m", "wind_speed_300m", "wind_direction_300m"
+    ]
+
     static func parseModels(_ value: String) throws -> [DomainRegistry] {
         var models = [DomainRegistry]()
         for name in value.split(separator: ",") {
@@ -297,7 +353,9 @@ struct SyncCommand: AsyncCommand {
         let downloadAllPreviousDay = variablesSig.contains("really_download_all_previous_day")
         let downloadAllPressureLevel = variablesSig.contains("really_download_all_pressure_levels")
         let downloadAllSurface = variablesSig.contains("really_download_all_surface_levels")
-        let variables = downloadAllPreviousDay ? Self.previousDayVariables : variablesSig
+        let variables = downloadAllPreviousDay ? Self.previousDayVariables : variablesSig.flatMap {
+            $0 == "really_download_only_primary_variables" ? Self.primaryVariables : [$0]
+        }
         
         // Use HTTP/1.1 for every sync endpoint, including S3-compatible servers.
         let client = application.http1Client
