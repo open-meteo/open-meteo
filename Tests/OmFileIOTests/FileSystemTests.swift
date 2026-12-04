@@ -79,7 +79,7 @@ import OmTime
 
         let replacementFile = try #require(await directory.getFile(name: "file"))
         #expect(await replacementFile.inode != oldInode)
-        #expect(try await replacementFile.fd.readToEnd() == Data("replacement".utf8))
+        #expect(try await replacementFile.fd?.readToEnd() == Data("replacement".utf8))
     }
 
     @Test func reopenReplacedFileWithoutDirectoryRefresh() async throws {
@@ -97,7 +97,7 @@ import OmTime
         try FileManager.default.moveFileOverwrite(from: replacementUrl.path, to: fileUrl.path)
 
         let reopened = try #require(await directory.reopenFile(name: "file", stale: oldFile))
-        #expect(try reopened.fd.readToEnd() == Data("replacement".utf8))
+        #expect(try await reopened.fd?.readToEnd() == Data("replacement".utf8))
         #expect(await directory.getFile(name: "file") === reopened)
     }
 
@@ -113,6 +113,49 @@ import OmTime
         #expect(NSError(domain: NSCocoaErrorDomain, code: 256, userInfo: [NSUnderlyingErrorKey: stale]).isStaleFileRead)
         #expect(OmFileFormatSwiftError.cannotReadFile(errno: EIO, error: "").isStaleFileRead)
         #expect(OmFileFormatSwiftError.cannotReadFile(errno: ENOENT, error: "").isStaleFileRead == false)
+    }
+
+    @Test func openOnFirstReadAndReleaseWhenIdle() async throws {
+        struct Contents: OmLocalPayload {
+            let data: Data?
+            init(fd: FileHandle, size: Int64) async throws { data = try fd.readToEnd() }
+        }
+        let directoryUrl = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directoryUrl) }
+        try Data("data".utf8).write(to: directoryUrl.appendingPathComponent("chunk_1.om"))
+        let directory = try OmFileSystemLocal.Directory(path: directoryUrl.path, openFilesOnFirstRead: true)
+        await directory.updateIfRequired()
+        let file = try #require(await directory.getSeriesIndex().chunks[1])
+        #expect(file.size == 4)
+        #expect(await file.fd == nil)
+        #expect(try await file.getPayload(ofType: Contents.self, in: directory, name: "chunk_1.om").data == Data("data".utf8))
+        #expect(await file.fd != nil)
+        await directory.updateRecursivelyIfRequired(now: Timestamp.now().add(OmFileSystemLocal.releaseIdleFileInterval - 30))
+        #expect(await file.fd != nil)
+        await directory.updateRecursivelyIfRequired(now: Timestamp.now().add(OmFileSystemLocal.releaseIdleFileInterval + 61))
+        #expect(await file.fd == nil)
+        #expect(await directory.getFile(name: "chunk_1.om") === file)
+    }
+
+    @Test func failedFirstOpenIsRetriedOnTheNextRead() async throws {
+        struct Contents: OmLocalPayload {
+            let data: Data?
+            init(fd: FileHandle, size: Int64) async throws { data = try fd.readToEnd() }
+        }
+        let directoryUrl = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directoryUrl) }
+        let fileUrl = directoryUrl.appendingPathComponent("chunk_1.om")
+        let movedUrl = directoryUrl.appendingPathComponent("moved~")
+        try Data("data".utf8).write(to: fileUrl)
+        let directory = try OmFileSystemLocal.Directory(path: directoryUrl.path, openFilesOnFirstRead: true)
+        await directory.updateIfRequired()
+        let file = try #require(await directory.getFile(name: "chunk_1.om"))
+        try FileManager.default.moveItem(at: fileUrl, to: movedUrl)
+        await #expect(throws: (any Error).self) { try await file.getPayload(ofType: Contents.self, in: directory, name: "chunk_1.om") }
+        try FileManager.default.moveItem(at: movedUrl, to: fileUrl)
+        #expect(try await file.getPayload(ofType: Contents.self, in: directory, name: "chunk_1.om").data == Data("data".utf8))
     }
 
     @Test func fileSystemCacheBackgroundRefreshTraversesSyntheticRoot() async throws {

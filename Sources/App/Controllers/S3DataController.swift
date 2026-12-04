@@ -1065,9 +1065,12 @@ extension Request {
         switch file {
         case .local(let fileEntry):
             // Read file from disk using the open file handle and SwiftNIO async reader
+            guard let fd = await fileEntry.fd else {
+                throw Abort(.notFound)
+            }
             response.body = .init(asyncStream: { stream in
                 // TODO: `SystemFileHandle(takingOwnershipOf:` is used from testing SPI. Maybe not ideal
-                let handle = SystemFileHandle(takingOwnershipOf: FileDescriptor(rawValue: fileEntry.fd.fileDescriptor), path: "", materialization: nil, threadPool: .singleton)
+                let handle = SystemFileHandle(takingOwnershipOf: FileDescriptor(rawValue: fd.fileDescriptor), path: "", materialization: nil, threadPool: .singleton)
                 let chunks = handle.readChunks(in: offset..<(offset+Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))
                 do {
                     for try await chunk in chunks {

@@ -24,6 +24,7 @@ import Darwin
  Typically files are revalidated every 5 seconds. After 60 seconds inactivity, they are not checked anymore.
  If a directory has not been revalidated for more then 10 seconds, on access it is revalidated.
  After 600 seconds file and directory handles are released
+ With `openFilesOnFirstRead`, a listed file holds no descriptor until it is first read, and releases it 5 to 11 minutes after its last read: unread for 300 seconds, checked once a minute while its directory is in use
  
  Files may have an associated payload that is initialised lazily but then kept in memory.
  E.g. om or JSON files are decoded only once.
@@ -45,12 +46,18 @@ public enum OmFileSystemLocal {
     static let revalidateBackgroundIgnoreInterval = 60
     /// Remove directory and file handles after 10 minutes entirely
     static let revalidateBackgroundEjectInterval = 600
+    /// With `openFilesOnFirstRead`, release the descriptor and payload of a file nobody read for 5 minutes, checked once a minute
+    static let releaseIdleFileInterval = 300
+    static let releaseCheckInterval = 60
     
     public actor Directory: Sendable, OmFileSystemDirectory {
         let fd: FileHandle?
         let inode: UInt64
+        /// On a network file system every open file is claimed again one by one when the client sets up a new session, and reads wait until all are done
+        let openFilesOnFirstRead: Bool
         var lastRefresh: Timestamp
         var lastAccessed: Timestamp
+        var lastReleaseCheck = Timestamp(0)
         private var files: [String: File] {
             didSet { seriesIndex = nil }
         }
@@ -64,10 +71,11 @@ public enum OmFileSystemLocal {
         }
         private var directories: [String: Directory]
         
-        public init(fd: FileHandle, inode: UInt64) {
+        public init(fd: FileHandle, inode: UInt64, openFilesOnFirstRead: Bool = false) {
             OmFileSystemMetrics.fileLocalDirectoriesOpen.add(1, ordering: .relaxed)
             self.fd = fd
             self.inode = inode
+            self.openFilesOnFirstRead = openFilesOnFirstRead
             self.files = [:]
             self.directories = [:]
             lastRefresh = Timestamp(0)
@@ -77,16 +85,18 @@ public enum OmFileSystemLocal {
         public init(directories: [String: Directory]) {
             self.fd = nil
             self.inode = 0
+            self.openFilesOnFirstRead = false
             self.lastRefresh = Timestamp(0)
             self.directories = directories
             self.files = [:]
             lastAccessed = Timestamp(0)
         }
         
-        public init(path: String) throws {
+        public init(path: String, openFilesOnFirstRead: Bool = false) throws {
             OmFileSystemMetrics.fileLocalDirectoriesOpen.add(1, ordering: .relaxed)
             self.fd = try FileHandle.openFor(path: path, mode: .pathReadOnly)
             self.inode = 0
+            self.openFilesOnFirstRead = openFilesOnFirstRead
             self.files = [:]
             self.directories = [:]
             lastRefresh = Timestamp(0)
@@ -115,6 +125,12 @@ public enum OmFileSystemLocal {
                 lastRefresh = Timestamp(0)
                 lastAccessed = Timestamp(0)
                 return
+            }
+            if openFilesOnFirstRead && lastReleaseCheck.olderThan(seconds: OmFileSystemLocal.releaseCheckInterval, now: now) {
+                lastReleaseCheck = now
+                for file in files.values {
+                    await file.releaseIfIdle(now: now)
+                }
             }
             if self.fd != nil && lastAccessed.olderThan(seconds: OmFileSystemLocal.revalidateBackgroundIgnoreInterval, now: now) {
                 return // Skip if not accessed for more than 60 seconds
@@ -184,7 +200,8 @@ public enum OmFileSystemLocal {
                         let fileFd = try fd.openRelative(path: name, mode: .pathReadOnly)
                         directories[name] = Directory(
                             fd: fileFd,
-                            inode: entryInode
+                            inode: entryInode,
+                            openFilesOnFirstRead: openFilesOnFirstRead
                         )
                     } catch {
                         print("[ WARNING ] OmFileSystemLocal: Failed to open directory \(name): \(error)")
@@ -195,6 +212,19 @@ public enum OmFileSystemLocal {
                         continue // file name exists and is the same inode
                     }
                     OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
+                    if openFilesOnFirstRead {
+                        // For a changed name an open asks the server: readdir can return the old inode for a while after another machine renamed a file over it, which must not undo a reopen
+                        let opened = files[name] == nil ? nil : try? fd.openRelative(path: name, mode: .fileReadOnly)
+                        guard let stat = opened?.fileStats() ?? fd.fileStats(at: &entry.pointee.d_name.0) else {
+                            print("[ WARNING ] OmFileSystemLocal: Failed to stat file \(name): \(String(cString: strerror(errno)))")
+                            continue
+                        }
+                        if UInt64(stat.st_ino) == files[name]?.inode {
+                            continue
+                        }
+                        files[name] = File(fd: nil, inode: UInt64(stat.st_ino), size: Int64(stat.st_size), modificationTimestamp: stat.modificationTimestamp)
+                        continue
+                    }
                     do {
                         let fd = try fd.openRelative(path: &entry.pointee.d_name.0, mode: .fileReadOnly)
                         let stat = fd.fileStats()
@@ -285,6 +315,11 @@ public enum OmFileSystemLocal {
 
         /// Find an object for a path
         public nonisolated func getFile(fullPath path: String) async -> File? {
+            return await getDirectoryAndFile(fullPath: path)?.file
+        }
+
+        /// Find an object and the directory that lists it for a path
+        public nonisolated func getDirectoryAndFile(fullPath path: String) async -> (directory: Directory, file: File)? {
             assert(path.hasPrefix("/") == false)
             assert(path.hasSuffix("/") == false)
             let objectStart = path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex
@@ -301,13 +336,17 @@ public enum OmFileSystemLocal {
                 directory = next
                 componentStart = path.index(after: nextSlash)
             }
-            return await directory.getFile(name: String(object))
+            guard let file = await directory.getFile(name: String(object)) else {
+                return nil
+            }
+            return (directory, file)
         }
     }
     
     /// File needs to be in sync with size and modification timestamp.
     public actor File: OmFileSystemFile {
-        nonisolated public let fd: FileHandle
+        /// The open descriptor. With `openFilesOnFirstRead` a listed file holds none until it is first read
+        public private(set) var fd: FileHandle?
         let inode: UInt64 // required to check while looping directories
         nonisolated public let size: Int64
         nonisolated public let modificationTimestamp: Timestamp
@@ -316,35 +355,83 @@ public enum OmFileSystemLocal {
         private var payload: PayloadState
         
         private enum PayloadState {
-            case none
+            /// `lastRead` is in seconds since 1970, kept in the payload's spare bytes, for releasing idle files
+            case none(lastRead: UInt32)
             case initialising([CheckedContinuation<OmLocalPayload, any Error>])
-            case ready(OmLocalPayload)
-            case error(Error)
+            case ready(OmLocalPayload, lastRead: UInt32)
+            case error(Error, lastRead: UInt32)
         }
+        private var nowSeconds: UInt32 { UInt32(clamping: Timestamp.now().timeIntervalSince1970) }
         
-        init(fd: FileHandle, inode: UInt64, size: Int64, modificationTimestamp: Timestamp) {
-            OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
+        init(fd: FileHandle?, inode: UInt64, size: Int64, modificationTimestamp: Timestamp) {
+            if fd != nil {
+                OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
+            }
             self.fd = fd
             self.inode = inode
             self.size = size
             self.modificationTimestamp = modificationTimestamp
-            payload = .none
+            payload = .none(lastRead: 0)
         }
         
         deinit {
-            OmFileSystemMetrics.fileLocalOpen.add(-1, ordering: .relaxed)
+            if fd != nil {
+                OmFileSystemMetrics.fileLocalOpen.add(-1, ordering: .relaxed)
+            }
         }
-        
-        public func getPayload<T: OmLocalPayload>(ofType: T.Type) async throws -> T {
+
+        /// The descriptor, opening `name` in `directory` if the listing did not. A file replaced since the listing fails as stale, so the caller can open it again with `Directory.reopenFile`
+        public func open(in directory: Directory?, name: some OmLocalFileName) throws -> FileHandle {
+            switch payload {
+            case .none: payload = .none(lastRead: nowSeconds)
+            case .ready(let read, _): payload = .ready(read, lastRead: nowSeconds)
+            case .error(let error, _): payload = .error(error, lastRead: nowSeconds)
+            case .initialising: break
+            }
+            if let fd {
+                return fd
+            }
+            let fileName = name.fileName
+            guard let opened = try directory?.fd?.openRelative(path: fileName, mode: .fileReadOnly) else {
+                throw FileSystemCacheError.cannotOpenFile(name: fileName, errno: ENOENT, error: "No directory")
+            }
+            guard UInt64(opened.fileStats().st_ino) == inode else {
+                throw OmFileFormatSwiftError.cannotReadFile(errno: ESTALE, error: "\(fileName) was replaced after it was listed")
+            }
+            OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
+            fd = opened
+            return opened
+        }
+
+        /// Drop the descriptor and payload of a file not read for `releaseIdleFileInterval`. Requests still reading keep the payload, and with it the descriptor
+        func releaseIfIdle(now: Timestamp) {
+            let lastRead: UInt32
+            switch payload {
+            case .initialising: return
+            case .none where fd == nil: return
+            case .none(let read), .ready(_, let read), .error(_, let read): lastRead = read
+            }
+            guard Int(lastRead) <= now.timeIntervalSince1970 - OmFileSystemLocal.releaseIdleFileInterval else { return }
+            payload = .none(lastRead: 0)
+            if fd != nil {
+                OmFileSystemMetrics.fileLocalOpen.add(-1, ordering: .relaxed)
+                fd = nil
+            }
+        }
+
+        /// `directory` and `name` are only used to open the file on its first read when the listing did not open it
+        public func getPayload<T: OmLocalPayload>(ofType: T.Type, in directory: Directory?, name: some OmLocalFileName) async throws -> T {
             switch payload {
             case .none:
+                // A failed open is not kept as the payload's error, so the next read opens again
+                let opened = try open(in: directory, name: name)
                 self.payload = .initialising([])
                 do {
-                    let payload = try await T(fd: fd, size: size)
+                    let payload = try await T(fd: opened, size: size)
                     guard case .initialising(let queued) = self.payload else {
                         fatalError("State was not .initialising()")
                     }
-                    self.payload = .ready(payload)
+                    self.payload = .ready(payload, lastRead: nowSeconds)
                     queued.forEach {
                         $0.resume(with: .success(payload))
                     }
@@ -355,9 +442,9 @@ public enum OmFileSystemLocal {
                     }
                     // Do not cache the cancellation as terminal error.
                     if error is CancellationError {
-                        self.payload = .none
+                        self.payload = .none(lastRead: nowSeconds)
                     } else {
-                        self.payload = .error(error)
+                        self.payload = .error(error, lastRead: nowSeconds)
                     }
                     queued.forEach({
                         $0.resume(throwing: error)
@@ -372,12 +459,15 @@ public enum OmFileSystemLocal {
                     fatalError("Payload was not of correct type \(T.self)")
                 }
                 return payload
-            case .ready(let payload):
+            case .ready(let payload, _):
                 guard let payload = payload as? T else {
                     fatalError("Payload was not of correct type \(T.self)")
                 }
+                if directory?.openFilesOnFirstRead == true {
+                    self.payload = .ready(payload, lastRead: nowSeconds)
+                }
                 return payload
-            case .error(let error):
+            case .error(let error, _):
                 throw error
             }
         }
@@ -439,7 +529,16 @@ fileprivate extension FileHandle {
     }
 }
 
-enum FileSystemCacheError: Error {
+/// A file name that is only built when a file has to be opened by name
+public protocol OmLocalFileName: Sendable {
+    var fileName: String { get }
+}
+
+extension String: OmLocalFileName {
+    public var fileName: String { self }
+}
+
+public enum FileSystemCacheError: Error {
     case cannotOpenFile(name: String, errno: Int32, error: String)
 }
 
