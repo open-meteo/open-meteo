@@ -138,6 +138,9 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
                                      superBlockKey: coordinator.calculateCacheKey(fileKey: cacheKey, block: superBlockStart), provider: { [self] fetchKey, count in
                 let block = Int(UInt64(blocks.lowerBound) &+ (fetchKey &- key))
                 let start = block * blockSize
+                if let http = backend as? OmHttpReaderBackend {
+                    return try await http.getDataNoRetry(offset: start, count: min((block + count) * blockSize, fileSize) - start)
+                }
                 return try await backend.getData(offset: start, count: min((block + count) * blockSize, fileSize) - start)
             })
         }
@@ -172,6 +175,9 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
                                    deadline: .now.advanced(by: allowedWait),
                                    provider: { [self] block, count in
             let start = Int(block) * blockSize
+            if let http = backend as? OmHttpReaderBackend {
+                return try await http.getDataNoRetry(offset: start, count: min((Int(block) + count) * blockSize, fileSize) - start)
+            }
             return try await backend.getData(offset: start, count: min((Int(block) + count) * blockSize, fileSize) - start)
         })
     }
@@ -322,6 +328,9 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
         return try await coordinator.preload(fileKey: cacheKey, blockRanges: blocks, fileSize: fileSize,
                                       deadline: .now.advanced(by: allowedWait), provider: { [self] block, count in
             let start = Int(block) * blockSize
+            if let http = backend as? OmHttpReaderBackend {
+                return try await http.getDataNoRetry(offset: start, count: min((Int(block) + count) * blockSize, fileSize) - start)
+            }
             return try await backend.getData(offset: start, count: min((Int(block) + count) * blockSize, fileSize) - start)
         })
     }
