@@ -152,6 +152,10 @@ struct SyncCommand: AsyncCommand {
                 models.append(model)
             }
         }
+        // Prioritize IFS within each server group, preserving the order of the other models.
+        if let index = models.firstIndex(of: .ecmwf_ifs) {
+            models.insert(models.remove(at: index), at: 0)
+        }
         return models
     }
 
