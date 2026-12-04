@@ -97,7 +97,11 @@ final class OmFileSystemManager: Sendable {
                 return nil
             } catch OmFileFormatSwiftError.cannotReadFile(let code, _) where OpenMeteo.dataReadBackendPread && code == ESTALE {
                 guard let reopened = await directory.reopenFile(name: name.fileName, stale: file) else { return nil }
-                _ = try await reopened.open(in: directory, name: name)
+                do {
+                    _ = try await reopened.open(in: directory, name: name)
+                } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
+                    return nil
+                }
                 return .local(reopened)
             }
             return .local(file)
@@ -285,7 +289,11 @@ extension OmFileSystemLocal.File {
             guard let reopened = await directory?.reopenFile(name: name.fileName, stale: self) else {
                 throw error
             }
-            return try await fn(reopened.getPayload(ofType: T.self, in: directory, name: name))
+            do {
+                return try await fn(reopened.getPayload(ofType: T.self, in: directory, name: name))
+            } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
+                return nil
+            }
         } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
             return nil
         }
