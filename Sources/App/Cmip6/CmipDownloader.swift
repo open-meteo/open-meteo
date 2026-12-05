@@ -1235,7 +1235,7 @@ struct DownloadCmipCommand: AsyncCommand {
                 func read(_ input: Cmip6Variable) async throws -> [Float] {
                     let values = try await splitter.read(variable: input, location: locations, level: 0, time: settings)
                     // CMCC estimates missing shortwave radiation from the daily temperature range.
-                    if !(domain == .CMCC_CM2_VHR4 && input == .shortwave_radiation_sum),
+                    if input == .shortwave_radiation_sum && domain != .CMCC_CM2_VHR4,
                        let missing = values.firstIndex(where: { !$0.isFinite }) {
                         let position = start + missing / time.count
                         let date = time.range.lowerBound.add((missing % time.count) * domain.dtSeconds)
@@ -1265,10 +1265,11 @@ struct DownloadCmipCommand: AsyncCommand {
                         tempmax: tempmax[days], tempmin: tempmin[days], tempmean: tempmean[days],
                         wind: wind[days], radiation: radiation[days], rhmin: rhmin?[days], rhmaxOrMean: rhmaxOrMean[days]
                     )
-                    guard et0.allSatisfy(\.isFinite) else {
-                        throw ForecastApiError.generic(message: "Invalid daily ET₀ at grid point \(position)")
-                    }
+                    // The seasonal fit skips days with missing ET₀ inputs.
                     let seasonal = BiasCorrectionSeasonalLinear(et0[...], time: time, binsPerYear: bins)
+                    guard seasonal.meansPerYear.allSatisfy(\.isFinite) else {
+                        throw ForecastApiError.generic(message: "Invalid seasonal ET₀ weights at grid point \(position)")
+                    }
                     weights.append(contentsOf: seasonal.meansPerYear)
                 }
             }
