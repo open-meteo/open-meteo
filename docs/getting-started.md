@@ -116,6 +116,18 @@ Storage latency is important. For AWS deployments, running EC2 or Fargate in the
 
 To download datasets directly from national weather services, see [Downloading Weather Models](./downloading-datasets.md). For multi-node deployments that synchronize a prepared database, see [Running Open-Meteo on Multiple Nodes](./sync-command.md).
 
+### ICON EPS static grids
+
+If you sync only the deterministic ICON domains, requests for `dwd_icon`, `dwd_icon_eu`, or `dwd_icon_seamless` can still require the native EPS grid metadata for precipitation probabilities. A missing grid produces an error such as `Missing native ICON grid artifact at ./data/dwd_icon_eu_eps_native/static/grid.bin`.
+
+To download only the required static files, run:
+
+```bash
+openmeteo-api sync dwd_icon_global_eps_native,dwd_icon_eu_eps_native static
+```
+
+If the grid is added after a failed API request, restart the API process before retrying. A missing grid lookup can remain cached until the process restarts. D2 does not require a separate EPS mesh because it shares the D2 grid.
+
 ## License
 
 Self-hosting is available for non-commercial and commercial use. Weather data is provided under `CC-BY-4.0`, which requires attribution. The Open-Meteo API source code and Docker image are provided under the `AGPL-3.0` license, with the following terms:
