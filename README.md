@@ -55,6 +55,7 @@ Apps:
 - [Calima Canarias](https://calimacanarias.com) Real-time Saharan dust (calima) forecast and air quality monitoring for the Canary Islands and the rest of Spain.
 - [Cirrus](https://github.com/woheller69/omweather) Android Weather App
 - [ClearSkys](https://clearskys.app) Free stargazing forecast and astronomy planning tool that combines Open-Meteo weather data with cloud cover, visibility, darkness, astronomical events and celestial object tracking to help users find the best nights for observing the night sky. Features location-specific forecasts, satellite and planetary visibility, and a simple rating to show whether conditions are worth heading outside for.
+- [Cli Mate](https://climatemate.app) Free, ad-free weather and climate app for young people, with a globe you can look through to see today's weather and how your town's climate has changed since 1950, plus free climate change lessons for schools. No account needed.
 - [Clima](https://f-droid.org/packages/co.prestosole.clima/) Beautiful, minimal, and fast weather app
 - [Costaviva](https://costaviva.org) Fishing conditions hour by hour for anglers in Spain, Portugal and New Zealand: tides, waves, swell, wind and a fishing index for each spot, from Open-Meteo weather and marine forecasts.
 - [CycleWeather](https://cycleweather.app) CycleWeather is a free iOS weather app for cyclists, showing a color-coded 7-day hourly forecast — temperature (feels-like), precipitation, wind, air quality, and UV — with rain alerts and radar, all in one glanceable view.
