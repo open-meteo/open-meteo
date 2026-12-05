@@ -103,72 +103,76 @@ public enum Zensun {
     /// This function is performance critical for updates. This explains redundant code.
     /// Considers sun elevation also during night. Do not use for DNI, because DNI only needs the sun elevation during sunlight
     public static func calculateRadiationBackwardsAveraged(grid: any Gridable, locationRange: some RandomAccessCollection<Int>, timerange: TimerangeDt) -> Array2DFastTime {
-        var out = Array2DFastTime(nLocations: locationRange.count, nTime: timerange.count)
-
+        let locations = locationRange.map { SolarLocation(grid.getCoordinates(gridpoint: $0)) }
+        var out = Array2DFastTime(nLocations: locations.count, nTime: timerange.count)
         for (t, timestamp) in timerange.enumerated() {
-            let decang = timestamp.getSunDeclination()
-            let eqtime = timestamp.getSunEquationOfTime()
-
-            /// earth-sun distance in AU
-            let rsun = timestamp.getSunRadius()
-
-            let latsun = decang
-            /// universal time
-            let ut = timestamp.hourWithFraction
-            let t1 = (90 - latsun).degreesToRadians
-
-            let lonsun = -15.0 * (ut - 12.0 + eqtime)
-
-            /// longitude of sun
-            let p1 = lonsun.degreesToRadians
-
-            let ut0 = ut - (Float(timerange.dtSeconds) / 3600)
-            let lonsun0 = -15.0 * (ut0 - 12.0 + eqtime)
-
-            let p10 = lonsun0.degreesToRadians
-            
-            assert(p10 > p1)
-
-            for (i, gridpoint) in locationRange.enumerated() {
-                let (lat, lon) = grid.getCoordinates(gridpoint: gridpoint)
-                let t0 = (90 - lat).degreesToRadians                     // colatitude of point
-
-                /// longitude of point
-                var p0 = lon.degreesToRadians
-                if p0 < p1 - .pi {
-                    p0 += 2 * .pi
-                }
-                if p0 > p1 + .pi {
-                    p0 -= 2 * .pi
-                }
-
-                // limit p1 and p10 to sunrise/set -> do not use half disk alpha angle, breaks integral equation
-                let arg = -(cos(t0) * cos(t1)) / (sin(t0) * sin(t1))
-                let carg = arg > 1 || arg < -1 ? .pi : acos(arg)
-                assert(carg >= 0)
-                
-                let sunrise = p0 + carg
-                let sunset = p0 - carg
-                if p10 < sunset || p1 > sunrise {
-                    out[i, t] = 0
-                    continue
-                }
-                let p1_l = min(sunrise, p10)
-                let p10_l = max(sunset, p1)
-
-                // solve integral to get sun elevation dt
-                // integral(cos(t0) cos(t1) + sin(t0) sin(t1) cos(p - p0)) dp = sin(t0) sin(t1) sin(p - p0) + p cos(t0) cos(t1) + constant
-                let left = sin(t0) * sin(t1) * sin(p1_l - p0) + p1_l * cos(t0) * cos(t1)
-                let right = sin(t0) * sin(t1) * sin(p10_l - p0) + p10_l * cos(t0) * cos(t1)
-                /// sun elevation (`zz = sin(alpha)`)
-                let zzBackwards = (left - right) / (p10 - p1)
-                
-//                print("t: \(timestamp.iso8601_YYYY_MM_dd_HH_mm), sunrise: \(sunrise.radiansToDegrees), sunset: \(sunset.radiansToDegrees), p1: \(p1.radiansToDegrees), p10: \(p10.radiansToDegrees), p1_l: \(p1_l.radiansToDegrees), p10_l: \(p10_l.radiansToDegrees), left: \(left), right: \(right), zz: \(zz), rsun: \(rsun), value \(zz / (rsun * rsun))")
-
-                out[i, t] = zzBackwards / (rsun * rsun)
+            let sun = BackwardsSolarPosition(timestamp, dtSeconds: timerange.dtSeconds)
+            for (i, location) in locations.enumerated() {
+                out[i, t] = sun.factor(at: location)
             }
         }
         return out
+    }
+
+    fileprivate struct SolarLocation {
+        let sinColatitude: Float
+        let cosColatitude: Float
+        let longitude: Float
+
+        init(_ coordinates: (latitude: Float, longitude: Float)) {
+            let colatitude = (90 - coordinates.latitude).degreesToRadians
+            sinColatitude = sin(colatitude)
+            cosColatitude = cos(colatitude)
+            longitude = coordinates.longitude.degreesToRadians
+        }
+    }
+
+    /// Terms shared by all grid cells for one backwards-averaged interval.
+    struct BackwardsSolarPosition {
+        let sinColatitude: Float
+        let cosColatitude: Float
+        let longitudeEnd: Float
+        let longitudeStart: Float
+        let distanceSquared: Float
+
+        init(_ time: Timestamp, dtSeconds: Int) {
+            let colatitude = (90 - time.getSunDeclination()).degreesToRadians
+            sinColatitude = sin(colatitude)
+            cosColatitude = cos(colatitude)
+            let ut = time.hourWithFraction
+            let eqtime = time.getSunEquationOfTime()
+            let ut0 = ut - Float(dtSeconds) / 3600
+            longitudeEnd = (-15 * (ut - 12 + eqtime)).degreesToRadians
+            longitudeStart = (-15 * (ut0 - 12 + eqtime)).degreesToRadians
+            let distance = time.getSunRadius()
+            distanceSquared = distance * distance
+        }
+
+        fileprivate func factor(at location: SolarLocation) -> Float {
+            var longitude = location.longitude
+            if longitude < longitudeEnd - .pi {
+                longitude += 2 * .pi
+            }
+            if longitude > longitudeEnd + .pi {
+                longitude -= 2 * .pi
+            }
+
+            let a = location.cosColatitude * cosColatitude
+            let b = location.sinColatitude * sinColatitude
+            let arg = -a / b
+            let hourAngle = arg > 1 || arg < -1 ? .pi : acos(arg)
+            let sunrise = longitude + hourAngle
+            let sunset = longitude - hourAngle
+            if longitudeStart < sunset || longitudeEnd > sunrise {
+                return 0
+            }
+            // Integrate solar elevation over the sunlit part of the interval.
+            let start = min(sunrise, longitudeStart)
+            let end = max(sunset, longitudeEnd)
+            let left = b * sin(start - longitude) + start * location.cosColatitude * cosColatitude
+            let right = b * sin(end - longitude) + end * location.cosColatitude * cosColatitude
+            return (left - right) / (longitudeStart - longitudeEnd) / distanceSquared
+        }
     }
 
     /// Calculate a 2d (space and time) solar factor field for interpolation to hourly data. Data is time oriented!
@@ -297,6 +301,21 @@ public enum Zensun {
         // compute hourly mean radiation flux
         return Zensun.calculateRadiationBackwardsAveraged(grid: RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: longitude, dx: 1, dy: 1), locationRange: 0..<1, timerange: timerange).data.map {
             $0 * solarConstant
+        }
+    }
+
+    static func hourlySolarPositions(for time: TimerangeDt) -> [BackwardsSolarPosition] {
+        time.with(dtSeconds: 3600).map { BackwardsSolarPosition($0, dtSeconds: 3600) }
+    }
+
+    /// Daily extraterrestrial radiation in MJ/m² at one grid cell.
+    static func dailyExtraTerrestrialRadiation(at coordinates: (latitude: Float, longitude: Float), hourlyPositions: [BackwardsSolarPosition]) -> [Float] {
+        let location = SolarLocation(coordinates)
+        precondition(hourlyPositions.count.isMultiple(of: 24))
+        return stride(from: 0, to: hourlyPositions.count, by: 24).map { start in
+            hourlyPositions[start..<start + 24].reduce(0) { sum, sun in
+                sum + sun.factor(at: location) * solarConstant * 0.0036
+            }
         }
     }
 
