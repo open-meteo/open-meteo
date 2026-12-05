@@ -4,6 +4,7 @@ import Foundation
 import AsyncHTTPClient
 import NIOCore
 import Vapor
+import OmFileIO
 
 /**
  multiple files
@@ -20,7 +21,19 @@ import Vapor
 
 /// Write multiple spatial oriented variables into one file per time-step
 actor OmSpatialTimestepWriter {
-    var variables: [VariableWithOffset] = .init()
+    private(set) var variables: [VariableWithOffset] = .init()
+    private var writtenVariables = Set<VariableMemberKey>()
+
+    /// Preserve the name-based identity used by duplicate detection.
+    private struct VariableMemberKey: Hashable {
+        let name: String
+        let member: Int
+
+        init(variable: any GenericVariable, member: Int) {
+            self.name = String(describing: variable)
+            self.member = member
+        }
+    }
     var filename: String?
     var writer: OmFileWriter<FileHandle>?
     let domain: GenericDomain
@@ -97,21 +110,21 @@ actor OmSpatialTimestepWriter {
     }
     
     func contains(member: Int, variable: any GenericVariable) -> Bool {
-        return variables.contains(where: { "\($0.variable)" == "\(variable)" && $0.member == member})
+        return writtenVariables.contains(VariableMemberKey(variable: variable, member: member))
     }
     
     /// Write a single variable to the file
     func write(member: Int, variable: any GenericVariable, data: [Float], compressionType: OmCompressionType = .pfor_delta2d_int16) async throws {
-        if contains(member: member, variable: variable) {
+        let key = VariableMemberKey(variable: variable, member: member)
+        if writtenVariables.contains(key) {
             return
         }
         
         let writer = try getWriter()
         
         let y = min(domain.grid.ny, 32)
-        let x = min(domain.grid.nx, 1024 / y)
+        let chunks = [y, min(domain.grid.nx, 1024 / y)]
         let dimensions = [domain.grid.ny, domain.grid.nx]
-        let chunks = [y, x]
         guard dimensions.reduce(1, *) == data.count else {
             fatalError(#function + ": Array size \(data.count) does not match dimensions \(dimensions)")
         }
@@ -125,23 +138,24 @@ actor OmSpatialTimestepWriter {
         )
         try arrayWriter.writeData(array: data)
         self.variables.append(VariableWithOffset(variable: variable, member: member, writer: arrayWriter))
+        writtenVariables.insert(key)
         
         await ensembleMean?.calculator.ingest(variable: variable, spreadVariable: variable.asSpreadVariableGeneric, data: data)
     }
     
     /// Finalize and upload
-    func finalise(application: Application, completed: Bool, validTimes: [Timestamp], uploadS3Bucket: String?, uploadMeta: Bool = true) async throws -> [GenericVariableHandle] {
+    func finalise(application: Application, completed: Bool, validTimes: [Timestamp], uploadQueues: [S3UploadQueue], uploadMeta: Bool = true) async throws -> [GenericVariableHandle] {
         let handles = try await finalise()
         guard handles.count > 0 else {
             return []
         }
-        try await writeMetaAndAWSUpload(application: application, completed: completed, validTimes: validTimes, uploadS3Bucket: uploadS3Bucket, uploadMeta: uploadMeta)
+        try await writeMetaAndAWSUpload(application: application, completed: completed, validTimes: validTimes, uploadQueues: uploadQueues, uploadMeta: uploadMeta)
         return handles
     }
     
     /// Note: Meta JSON files are now uploaded using in-memory data. It is now safe to call this function out of sync with model downloading. Ideally one queue per bucket.
-    func writeMetaAndAWSUpload(application: Application, completed: Bool, validTimes: [Timestamp], uploadS3Bucket: String?, uploadMeta: Bool = true, forceAllTimestampUpload: Bool = false) async throws {
-        try await ensembleMean?.writer.writeMetaAndAWSUpload(application: application, completed: completed, validTimes: validTimes, uploadS3Bucket: uploadS3Bucket, uploadMeta: uploadMeta, forceAllTimestampUpload: forceAllTimestampUpload)
+    func writeMetaAndAWSUpload(application: Application, completed: Bool, validTimes: [Timestamp], uploadQueues: [S3UploadQueue], uploadMeta: Bool = true) async throws {
+        try await ensembleMean?.writer.writeMetaAndAWSUpload(application: application, completed: completed, validTimes: validTimes, uploadQueues: uploadQueues, uploadMeta: uploadMeta)
         
         // Upload to AWS S3
         // The single OM file will be uploaded + meta JSON files
@@ -178,19 +192,18 @@ actor OmSpatialTimestepWriter {
             try metaData.writeAtomic(path: metaLatest)
         }
         
-        guard let uploadS3Bucket else {
+        guard !uploadQueues.isEmpty else {
             return
         }
-        let uploadS3Endpoints = S3BucketEndpointList(uploadS3Bucket)
         let domainRegistry = domain.domainRegistry
-        if forceAllTimestampUpload {
-            let basePath = "data_spatial/\(domainRegistry.rawValue)/"
-            for endpoint in uploadS3Endpoints where endpoint.profile != "ceph" {
-                await application.s3SyncManager.sync(endpoint: endpoint, localDirectory: directorySpatial, basePath: basePath)
-                logger.info("Queued AWS spatial sync to \(endpoint) [Time \(Timestamp.now().iso8601_YYYY_MM_dd_HH_mm)]")
-            }
-            return
-        }
+//        if forceAllTimestampUpload {
+//            let basePath = "data_spatial/\(domainRegistry.rawValue)/"
+//            for endpoint in uploadS3Endpoints where endpoint.profile != "ceph" {
+//                await application.s3SyncManager.sync(endpoint: endpoint, localDirectory: directorySpatial, basePath: basePath)
+//                logger.info("Queued AWS spatial sync to \(endpoint) [Time \(Timestamp.now().iso8601_YYYY_MM_dd_HH_mm)]")
+//            }
+//            return
+//        }
 
         let remoteFile = "data_spatial/\(domainRegistry.rawValue)/\(run.format_directoriesYYYYMMddhhmm)/\(time.iso8601_YYYY_MM_dd_HHmm)\(realmSuffix).om"
         var metaUploads: [(objectName: String, data: ByteBufferView)] = []
@@ -205,8 +218,7 @@ actor OmSpatialTimestepWriter {
         }
         let metadataUploads = metaUploads
         let logger = logger
-        for endpoint in uploadS3Endpoints where endpoint.profile != "ceph" {
-            let uploadQueue = await application.s3SyncManager.getQueue(endpoint: endpoint)
+        for uploadQueue in uploadQueues where !uploadQueue.excludeSpatialFiles && uploadQueue.endpoint.profile != "ceph" {
             await uploadQueue.enqueueUpload("spatial \(remoteFile)") { client, endpoint in
                 let uploadStart = DispatchTime.now()
                 let executor = LimitedConcurrencyExecutor(maxConcurrency: 4)
@@ -214,6 +226,7 @@ actor OmSpatialTimestepWriter {
                     client: client,
                     file: filename,
                     url: endpoint.uploadURL(remotePath: remoteFile),
+                    lastModified: .now(),
                     executor: executor
                 )
                 try await prepared.commit(client: client)
@@ -222,7 +235,8 @@ actor OmSpatialTimestepWriter {
                         client: client,
                         data: metaUpload.data,
                         url: endpoint.uploadURL(remotePath: metaUpload.objectName),
-                        contentType: "application/json"
+                        contentType: "application/json",
+                        lastModified: .now()
                     )
                 }
                 logger.info("AWS spatial upload to \(endpoint) took \(uploadStart.timeElapsedPretty()) [Time \(Timestamp.now().iso8601_YYYY_MM_dd_HH_mm)]")
@@ -327,27 +341,32 @@ actor OmSpatialMultistepWriter {
     
     /// Finalise the time step and return all handles
     /// If not validTimes are given, use all timestamps from the underlaying writer
-    func finalise(application: Application, completed: Bool, validTimes: [Timestamp]?, uploadS3Bucket: String?) async throws -> [GenericVariableHandle] {
+    func finalise(application: Application, completed: Bool, validTimes: [Timestamp]?, uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
+        // Queue the latest timestep's metadata upload after all other timestep files.
+        let writer = writer.sorted { $0.time < $1.time }
         let validTimes = validTimes ?? writer.map { $0.time }
         // Only upload META JSON for the last timestamp
         let lastTimestamp = writer.last?.time
         let handles = try await writer.asyncFlatMap({
             let isLast = $0.time == lastTimestamp
-            return try await $0.finalise(application: application, completed: completed, validTimes: validTimes, uploadS3Bucket: uploadS3Bucket, uploadMeta: isLast)
+            return try await $0.finalise(application: application, completed: completed, validTimes: validTimes, uploadQueues: uploadQueues, uploadMeta: isLast)
         })
         return handles
     }
     
     /// Finalize the time step
     func finalise() async throws -> [GenericVariableHandle] {
-        let handles = try await writer.asyncFlatMap({
+        let handles = try await writer.sorted { $0.time < $1.time }.asyncFlatMap({
             return try await $0.finalise()
         })
+        // Returned handles own the mappings. Temporary writers need not retain
+        // their files and compression buffers after conversion has been scheduled.
+        if !storeOnDisk { writer.removeAll() }
         return handles
     }
     
     // Upload om files to AWS from mutliple timesteps
-    func writeMetaAndAWSUpload(application: Application, completed: Bool, validTimes: [Timestamp], uploadS3Bucket: String?, uploadMeta: Bool = true) async throws {
-        try await writer.last?.writeMetaAndAWSUpload(application: application, completed: completed, validTimes: validTimes, uploadS3Bucket: uploadS3Bucket, uploadMeta: uploadMeta, forceAllTimestampUpload: true)
-    }
+    /*func writeMetaAndAWSUpload(application: Application, completed: Bool, validTimes: [Timestamp], uploadQueues: [S3UploadQueue], uploadMeta: Bool = true) async throws {
+        try await writer.last?.writeMetaAndAWSUpload(application: application, completed: completed, validTimes: validTimes, uploadQueues: uploadQueues, uploadMeta: uploadMeta, forceAllTimestampUpload: true)
+    }*/
 }

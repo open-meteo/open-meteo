@@ -41,6 +41,12 @@ import Testing
         #expect(Meteorology.relativeHumidity(temperature: 5, dewpoint: 15) == 100)
     }
 
+    @Test func dewpointAtZeroRelativeHumidity() {
+        let dewpointAtZero = Meteorology.dewpoint(temperature: 20, relativeHumidity: 0)
+        #expect(dewpointAtZero.isFinite)
+        #expect(dewpointAtZero == Meteorology.dewpoint(temperature: 20, relativeHumidity: 1))
+    }
+
     @Test func windScale() {
         #expect(Meteorology.scaleWindFactor(from: 120, to: 130) == 1.008896)
         #expect(Meteorology.scaleWindFactor(from: 130, to: 120) == 0.9911824)
@@ -70,6 +76,14 @@ import Testing
         #expect(arraysEqual(Meteorology.windirectionFast(u: [-4, 4, 0, 0], v: [0, 0, -4, 4]), [90, 270, 360, 180], accuracy: 0.0001))
         #expect(arraysEqual(Meteorology.windirectionFast(u: [.nan, 0, 1, -1, 1, -1], v: [1, 0, -1, -1, 1, 1]), [.nan, 270, 315.00012, 44.999893, 224.99991, 135.00009], accuracy: 0.0001))
         #expect(Meteorology.windirectionFast(u: [-1, -0, 0, 1, 2, 3, 4, 5, 6], v: [-3, -2, -1, -0, 0, 1, 2, 3, 4]) == [18.435053, 360.0, 360.0, 270.0, 270.0, 251.56496, 243.43501, 239.0363, 236.3099])
+
+        #expect(Meteorology.oppositeDirection(0) == 180)
+        #expect(Meteorology.oppositeDirection(90) == 270)
+        #expect(Meteorology.oppositeDirection(180) == 0)
+        #expect(Meteorology.oppositeDirection(270) == 90)
+        #expect(Meteorology.oppositeDirection(360) == 180)
+        #expect(Meteorology.oppositeDirection(.nan).isNaN)
+        #expect(arraysEqual(Meteorology.oceanCurrentDirection(u: [-4, 4, 0, 0, .nan], v: [0, 0, -4, 4, 1]), [270, 90, 180, 0, .nan], accuracy: 0.0001))
     }
 
     @Test func evapotranspiration() {
@@ -81,18 +95,18 @@ import Testing
         #expect(et0 == 0.23535295)
 
         let et0night = Meteorology.et0Evapotranspiration(temperature2mCelsius: 25, windspeed10mMeterPerSecond: 2, dewpointCelsius: 13.8, shortwaveRadiationWatts: 0, elevation: 250, extraTerrestrialRadiation: 0, dtSeconds: 3600)
-        #expect(et0night == 0.05091571)
+        #expect(et0night == 0.05084415)
 
         #expect(Meteorology.et0Evapotranspiration(temperature2mCelsius: .nan, windspeed10mMeterPerSecond: 2, dewpointCelsius: 13.8, shortwaveRadiationWatts: 0, elevation: 250, extraTerrestrialRadiation: 0, dtSeconds: 3600).isNaN)
 
-        var et0day = Meteorology.et0EvapotranspirationDaily(temperature2mCelsiusDailyMax: 32, temperature2mCelsiusDailyMin: 18, temperature2mCelsiusDailyMean: 24, windspeed10mMeterPerSecondMean: 8, shortwaveRadiationMJSum: 20, elevation: 100, extraTerrestrialRadiationSum: 28, relativeHumidity: .maxmin(max: 78, min: 54))
-        #expect(et0day == 2.7935097)
+        var et0day = Meteorology.et0EvapotranspirationDaily(temperature2mCelsiusDailyMax: 32, temperature2mCelsiusDailyMin: 18, temperature2mCelsiusDailyMean: 24, windspeed10mMeterPerSecondMean: 8, shortwaveRadiationMJSum: 20, elevation: 100, extraTerrestrialRadiationMJSum: 28, relativeHumidity: .maxmin(max: 78, min: 54))
+        #expect(et0day == 7.095501)
 
-        et0day = Meteorology.et0EvapotranspirationDaily(temperature2mCelsiusDailyMax: 32, temperature2mCelsiusDailyMin: 18, temperature2mCelsiusDailyMean: 24, windspeed10mMeterPerSecondMean: 8, shortwaveRadiationMJSum: 20, elevation: 100, extraTerrestrialRadiationSum: 28, relativeHumidity: .mean(mean: 66))
-        #expect(et0day == 2.7744882)
+        et0day = Meteorology.et0EvapotranspirationDaily(temperature2mCelsiusDailyMax: 32, temperature2mCelsiusDailyMin: 18, temperature2mCelsiusDailyMean: 24, windspeed10mMeterPerSecondMean: 8, shortwaveRadiationMJSum: 20, elevation: 100, extraTerrestrialRadiationMJSum: 28, relativeHumidity: .mean(mean: 66))
+        #expect(et0day == 6.5863943)
 
-        et0day = Meteorology.et0EvapotranspirationDaily(temperature2mCelsiusDailyMax: 32, temperature2mCelsiusDailyMin: 18, temperature2mCelsiusDailyMean: 24, windspeed10mMeterPerSecondMean: 8, shortwaveRadiationMJSum: .nan, elevation: 100, extraTerrestrialRadiationSum: 28, relativeHumidity: .mean(mean: 66))
-        #expect(et0day == 2.351875)
+        et0day = Meteorology.et0EvapotranspirationDaily(temperature2mCelsiusDailyMax: 32, temperature2mCelsiusDailyMin: 18, temperature2mCelsiusDailyMean: 24, windspeed10mMeterPerSecondMean: 8, shortwaveRadiationMJSum: .nan, elevation: 100, extraTerrestrialRadiationMJSum: 28, relativeHumidity: .mean(mean: 66))
+        #expect(et0day == 6.116824)
     }
 
     @Test func vaporPressureDeficit() {
@@ -109,12 +123,13 @@ import Testing
     }
 
     @Test func specificHumidity() {
-        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [6.06], temperature: [23.00], pressure: [1013.25]) == [34.988453])
-        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [0.06], temperature: [23.00], pressure: [1013.25]) == [0.34768343])
+        // Reference values from the documented IFS formulas, evaluated in double precision.
+        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [6.06], temperature: [23.00], pressure: [1013.25])[0].isApproximatelyEqual(to: 35.042033, absoluteTolerance: 0.001))
+        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [0.06], temperature: [23.00], pressure: [1013.25])[0].isApproximatelyEqual(to: 0.34821586, absoluteTolerance: 0.00001))
         // ice
-        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [0.3], temperature: [-33], pressure: [300]) == [52.203484])
+        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [0.3], temperature: [-33], pressure: [300])[0].isApproximatelyEqual(to: 52.314667, absoluteTolerance: 0.001))
         // mixed phase
-        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [1.5], temperature: [-10], pressure: [750]) == [67.33522])
+        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [1.5], temperature: [-10], pressure: [750])[0].isApproximatelyEqual(to: 67.427967, absoluteTolerance: 0.001))
         // not really possible
         #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [24.06], temperature: [23.00], pressure: [1013.25]) == [100])
     }

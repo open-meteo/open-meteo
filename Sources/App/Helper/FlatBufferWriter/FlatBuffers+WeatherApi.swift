@@ -6,6 +6,190 @@ extension VariableAndPreviousDay: FlatBuffersVariable {
     func getFlatBuffersMeta() -> FlatBufferVariableMeta {
         let previousDay = Int16(previousDay)
         switch variable {
+        case .cloud_cover_p10:
+            return .init(variable: .cloudCover, aggregation: .p10, previousDay: previousDay)
+        case .cloud_cover_p25:
+            return .init(variable: .cloudCover, aggregation: .p25, previousDay: previousDay)
+        case .cloud_cover_p50:
+            return .init(variable: .cloudCover, aggregation: .median, previousDay: previousDay)
+        case .cloud_cover_p75:
+            return .init(variable: .cloudCover, aggregation: .p75, previousDay: previousDay)
+        case .cloud_cover_p90:
+            return .init(variable: .cloudCover, aggregation: .p90, previousDay: previousDay)
+        case .cloud_cover_high_p10:
+            return .init(variable: .cloudCoverHigh, aggregation: .p10, previousDay: previousDay)
+        case .cloud_cover_high_p25:
+            return .init(variable: .cloudCoverHigh, aggregation: .p25, previousDay: previousDay)
+        case .cloud_cover_high_p50:
+            return .init(variable: .cloudCoverHigh, aggregation: .median, previousDay: previousDay)
+        case .cloud_cover_high_p75:
+            return .init(variable: .cloudCoverHigh, aggregation: .p75, previousDay: previousDay)
+        case .cloud_cover_high_p90:
+            return .init(variable: .cloudCoverHigh, aggregation: .p90, previousDay: previousDay)
+        case .cloud_cover_low_p10:
+            return .init(variable: .cloudCoverLow, aggregation: .p10, previousDay: previousDay)
+        case .cloud_cover_low_p25:
+            return .init(variable: .cloudCoverLow, aggregation: .p25, previousDay: previousDay)
+        case .cloud_cover_low_p50:
+            return .init(variable: .cloudCoverLow, aggregation: .median, previousDay: previousDay)
+        case .cloud_cover_low_p75:
+            return .init(variable: .cloudCoverLow, aggregation: .p75, previousDay: previousDay)
+        case .cloud_cover_low_p90:
+            return .init(variable: .cloudCoverLow, aggregation: .p90, previousDay: previousDay)
+        case .cloud_cover_mid_p10:
+            return .init(variable: .cloudCoverMid, aggregation: .p10, previousDay: previousDay)
+        case .cloud_cover_mid_p25:
+            return .init(variable: .cloudCoverMid, aggregation: .p25, previousDay: previousDay)
+        case .cloud_cover_mid_p50:
+            return .init(variable: .cloudCoverMid, aggregation: .median, previousDay: previousDay)
+        case .cloud_cover_mid_p75:
+            return .init(variable: .cloudCoverMid, aggregation: .p75, previousDay: previousDay)
+        case .cloud_cover_mid_p90:
+            return .init(variable: .cloudCoverMid, aggregation: .p90, previousDay: previousDay)
+        case .direct_radiation_p10:
+            return .init(variable: .directRadiation, aggregation: .p10, previousDay: previousDay)
+        case .direct_radiation_p25:
+            return .init(variable: .directRadiation, aggregation: .p25, previousDay: previousDay)
+        case .direct_radiation_p50:
+            return .init(variable: .directRadiation, aggregation: .median, previousDay: previousDay)
+        case .direct_radiation_p75:
+            return .init(variable: .directRadiation, aggregation: .p75, previousDay: previousDay)
+        case .direct_radiation_p90:
+            return .init(variable: .directRadiation, aggregation: .p90, previousDay: previousDay)
+        case .precipitation_p10:
+            return .init(variable: .precipitation, aggregation: .p10, previousDay: previousDay)
+        case .precipitation_p25:
+            return .init(variable: .precipitation, aggregation: .p25, previousDay: previousDay)
+        case .precipitation_p50:
+            return .init(variable: .precipitation, aggregation: .median, previousDay: previousDay)
+        case .precipitation_p75:
+            return .init(variable: .precipitation, aggregation: .p75, previousDay: previousDay)
+        case .precipitation_p90:
+            return .init(variable: .precipitation, aggregation: .p90, previousDay: previousDay)
+        case .pressure_msl_p10:
+            return .init(variable: .pressureMsl, aggregation: .p10, previousDay: previousDay)
+        case .pressure_msl_p25:
+            return .init(variable: .pressureMsl, aggregation: .p25, previousDay: previousDay)
+        case .pressure_msl_p50:
+            return .init(variable: .pressureMsl, aggregation: .median, previousDay: previousDay)
+        case .pressure_msl_p75:
+            return .init(variable: .pressureMsl, aggregation: .p75, previousDay: previousDay)
+        case .pressure_msl_p90:
+            return .init(variable: .pressureMsl, aggregation: .p90, previousDay: previousDay)
+        case .sea_surface_temperature_p10:
+            return .init(variable: .seaSurfaceTemperature, aggregation: .p10, previousDay: previousDay)
+        case .sea_surface_temperature_p25:
+            return .init(variable: .seaSurfaceTemperature, aggregation: .p25, previousDay: previousDay)
+        case .sea_surface_temperature_p50:
+            return .init(variable: .seaSurfaceTemperature, aggregation: .median, previousDay: previousDay)
+        case .sea_surface_temperature_p75:
+            return .init(variable: .seaSurfaceTemperature, aggregation: .p75, previousDay: previousDay)
+        case .sea_surface_temperature_p90:
+            return .init(variable: .seaSurfaceTemperature, aggregation: .p90, previousDay: previousDay)
+        case .shortwave_radiation_p10:
+            return .init(variable: .shortwaveRadiation, aggregation: .p10, previousDay: previousDay)
+        case .shortwave_radiation_p25:
+            return .init(variable: .shortwaveRadiation, aggregation: .p25, previousDay: previousDay)
+        case .shortwave_radiation_p50:
+            return .init(variable: .shortwaveRadiation, aggregation: .median, previousDay: previousDay)
+        case .shortwave_radiation_p75:
+            return .init(variable: .shortwaveRadiation, aggregation: .p75, previousDay: previousDay)
+        case .shortwave_radiation_p90:
+            return .init(variable: .shortwaveRadiation, aggregation: .p90, previousDay: previousDay)
+        case .wind_speed_100m_p10:
+            return .init(variable: .windSpeed, aggregation: .p10, altitude: 100, previousDay: previousDay)
+        case .wind_speed_100m_p25:
+            return .init(variable: .windSpeed, aggregation: .p25, altitude: 100, previousDay: previousDay)
+        case .wind_speed_100m_p50:
+            return .init(variable: .windSpeed, aggregation: .median, altitude: 100, previousDay: previousDay)
+        case .wind_speed_100m_p75:
+            return .init(variable: .windSpeed, aggregation: .p75, altitude: 100, previousDay: previousDay)
+        case .wind_speed_100m_p90:
+            return .init(variable: .windSpeed, aggregation: .p90, altitude: 100, previousDay: previousDay)
+        case .wind_speed_10m_p10:
+            return .init(variable: .windSpeed, aggregation: .p10, altitude: 10, previousDay: previousDay)
+        case .wind_speed_10m_p25:
+            return .init(variable: .windSpeed, aggregation: .p25, altitude: 10, previousDay: previousDay)
+        case .wind_speed_10m_p50:
+            return .init(variable: .windSpeed, aggregation: .median, altitude: 10, previousDay: previousDay)
+        case .wind_speed_10m_p75:
+            return .init(variable: .windSpeed, aggregation: .p75, altitude: 10, previousDay: previousDay)
+        case .wind_speed_10m_p90:
+            return .init(variable: .windSpeed, aggregation: .p90, altitude: 10, previousDay: previousDay)
+        case .dew_point_2m_p10:
+            return .init(variable: .dewPoint, aggregation: .p10, altitude: 2, previousDay: previousDay)
+        case .dew_point_2m_p25:
+            return .init(variable: .dewPoint, aggregation: .p25, altitude: 2, previousDay: previousDay)
+        case .dew_point_2m_p50:
+            return .init(variable: .dewPoint, aggregation: .median, altitude: 2, previousDay: previousDay)
+        case .dew_point_2m_p75:
+            return .init(variable: .dewPoint, aggregation: .p75, altitude: 2, previousDay: previousDay)
+        case .dew_point_2m_p90:
+            return .init(variable: .dewPoint, aggregation: .p90, altitude: 2, previousDay: previousDay)
+        case .temperature_2m_p10:
+            return .init(variable: .temperature, aggregation: .p10, altitude: 2, previousDay: previousDay)
+        case .temperature_2m_p25:
+            return .init(variable: .temperature, aggregation: .p25, altitude: 2, previousDay: previousDay)
+        case .temperature_2m_p50:
+            return .init(variable: .temperature, aggregation: .median, altitude: 2, previousDay: previousDay)
+        case .temperature_2m_p75:
+            return .init(variable: .temperature, aggregation: .p75, altitude: 2, previousDay: previousDay)
+        case .temperature_2m_p90:
+            return .init(variable: .temperature, aggregation: .p90, altitude: 2, previousDay: previousDay)
+        case .wind_u_component_10m:
+            return .init(variable: .windUComponent, altitude: 10, previousDay: previousDay)
+        case .wind_u_component_100m:
+            return .init(variable: .windUComponent, altitude: 100, previousDay: previousDay)
+        case .wind_v_component_10m:
+            return .init(variable: .windVComponent, altitude: 10, previousDay: previousDay)
+        case .wind_v_component_100m:
+            return .init(variable: .windVComponent, altitude: 100, previousDay: previousDay)
+
+        case .soil_moisture_0cm:
+            return .init(variable: .soilMoisture, depth: 0, previousDay: previousDay)
+        case .soil_moisture_100cm:
+            return .init(variable: .soilMoisture, depth: 100, previousDay: previousDay)
+        case .soil_moisture_10cm:
+            return .init(variable: .soilMoisture, depth: 10, previousDay: previousDay)
+        case .soil_moisture_160cm:
+            return .init(variable: .soilMoisture, depth: 160, previousDay: previousDay)
+        case .soil_moisture_1cm:
+            return .init(variable: .soilMoisture, depth: 1, previousDay: previousDay)
+        case .soil_moisture_300cm:
+            return .init(variable: .soilMoisture, depth: 300, previousDay: previousDay)
+        case .soil_moisture_30cm:
+            return .init(variable: .soilMoisture, depth: 30, previousDay: previousDay)
+        case .soil_moisture_4cm:
+            return .init(variable: .soilMoisture, depth: 4, previousDay: previousDay)
+        case .soil_moisture_60cm:
+            return .init(variable: .soilMoisture, depth: 60, previousDay: previousDay)
+        case .soil_temperature_100cm:
+            return .init(variable: .soilTemperature, depth: 100, previousDay: previousDay)
+        case .soil_temperature_10cm:
+            return .init(variable: .soilTemperature, depth: 10, previousDay: previousDay)
+        case .soil_temperature_160cm:
+            return .init(variable: .soilTemperature, depth: 160, previousDay: previousDay)
+        case .soil_temperature_1cm:
+            return .init(variable: .soilTemperature, depth: 1, previousDay: previousDay)
+        case .soil_temperature_300cm:
+            return .init(variable: .soilTemperature, depth: 300, previousDay: previousDay)
+        case .soil_temperature_30cm:
+            return .init(variable: .soilTemperature, depth: 30, previousDay: previousDay)
+        case .soil_temperature_4cm:
+            return .init(variable: .soilTemperature, depth: 4, previousDay: previousDay)
+        case .soil_temperature_60cm:
+            return .init(variable: .soilTemperature, depth: 60, previousDay: previousDay)
+        case .temperature_160m:
+            return .init(variable: .temperature, altitude: 160, previousDay: previousDay)
+        case .temperature_30m:
+            return .init(variable: .temperature, altitude: 30, previousDay: previousDay)
+        case .temperature_320m:
+            return .init(variable: .temperature, altitude: 320, previousDay: previousDay)
+        case .wind_direction_320m:
+            return .init(variable: .windDirection, altitude: 320, previousDay: previousDay)
+        case .wind_speed_320m:
+            return .init(variable: .windSpeed, altitude: 320, previousDay: previousDay)
+
         case .temperature:
             return .init(variable: .temperature, altitude: 2, previousDay: previousDay)
         case .windspeed:
@@ -121,15 +305,15 @@ extension VariableAndPreviousDay: FlatBuffersVariable {
         case .soil_moisture_9_to_27cm:
             return .init(variable: .soilMoisture, depth: 9, depthTo: 27, previousDay: previousDay)
         case .soil_moisture_index_0_to_100cm:
-            return .init(variable: .soilMoisture, depth: 0, depthTo: 100, previousDay: previousDay)
+            return .init(variable: .soilMoistureIndex, depth: 0, depthTo: 100, previousDay: previousDay)
         case .soil_moisture_index_0_to_7cm:
-            return .init(variable: .soilMoisture, depth: 0, depthTo: 7, previousDay: previousDay)
+            return .init(variable: .soilMoistureIndex, depth: 0, depthTo: 7, previousDay: previousDay)
         case .soil_moisture_index_100_to_255cm:
-            return .init(variable: .soilMoisture, depth: 100, depthTo: 255, previousDay: previousDay)
+            return .init(variable: .soilMoistureIndex, depth: 100, depthTo: 255, previousDay: previousDay)
         case .soil_moisture_index_28_to_100cm:
-            return .init(variable: .soilMoisture, depth: 28, depthTo: 100, previousDay: previousDay)
+            return .init(variable: .soilMoistureIndex, depth: 28, depthTo: 100, previousDay: previousDay)
         case .soil_moisture_index_7_to_28cm:
-            return .init(variable: .soilMoisture, depth: 7, depthTo: 28, previousDay: previousDay)
+            return .init(variable: .soilMoistureIndex, depth: 7, depthTo: 28, previousDay: previousDay)
         case .soil_temperature_0_to_100cm:
             return .init(variable: .soilTemperature, depth: 0, depthTo: 100, previousDay: previousDay)
         case .soil_temperature_0_to_10cm:
@@ -298,6 +482,14 @@ extension VariableAndPreviousDay: FlatBuffersVariable {
             return .init(variable: .globalTiltedIrradiance, previousDay: previousDay)
         case .global_tilted_irradiance_instant:
             return .init(variable: .globalTiltedIrradianceInstant, previousDay: previousDay)
+        case .cloud_ceiling:
+            return .init(variable: .cloudCeiling, previousDay: previousDay)
+        case .freezing_rain:
+            return .init(variable: .freezingRain, previousDay: previousDay)
+        case .radar_reflectivity:
+            return .init(variable: .radarReflectivity, previousDay: previousDay)
+        case .categorical_freezing_rain:
+            return .init(variable: .categoricalFreezingRain, previousDay: previousDay)
         case .cloud_base:
             return .init(variable: .cloudBase, previousDay: previousDay)
         case .cloud_top:
@@ -422,6 +614,9 @@ extension VariableAndPreviousDay: FlatBuffersVariable {
             return .init(variable: .potentialEvapotranspiration, previousDay: previousDay)
         case .snow_density:
             return .init(variable: .snowDensity, previousDay: previousDay)
+        case .wave_height_10_to_12s, .wave_height_12_to_14s, .wave_height_14_to_17s, .wave_height_17_to_21s, .wave_height_21_to_25s, .wave_height_25_to_30s, .wave_drag_coefficient:
+            // TODO: add period-band heights and wave drag to the SDK.
+            return .init(variable: .undefined)
         case .wave_height:
             return .init(variable: .waveHeight)
         case .wave_period:
@@ -449,7 +644,7 @@ extension VariableAndPreviousDay: FlatBuffersVariable {
         case .ocean_current_direction:
             return .init(variable: .oceanCurrentDirection)
         case .wave_peak_period:
-            return .init(variable: .wavePeriod)
+            return .init(variable: .wavePeakPeriod)
         case .sea_level_height_msl:
             return .init(variable: .seaLevelHeightMsl)
         case .invert_barometer_height:
@@ -954,6 +1149,16 @@ extension MultiDomains {
         switch self {
         case .best_match:
             return .bestMatch
+        case .ncep_rrfs_seamless:
+            return .ncepRrfsSeamless
+        case .ncep_rrfs_conus:
+            return .ncepRrfsConus
+        case .ncep_rrfs_conus_15min:
+            return .ncepRrfsConus15min
+        case .ncep_rrfs_conus_ensemble:
+            return .ncepRrfsConusEnsemble
+        case .ncep_rrfs_north_america:
+            return .ncepRrfsNorthAmerica
         case .gfs_seamless, .ncep_seamless, .ncep_gfs_seamless:
             return .gfsSeamless
         case .gfs_mix, .gfs_global, .ncep_gfs_global:
@@ -992,21 +1197,40 @@ extension MultiDomains {
             return .iconSeamless
         case .icon_global, .dwd_icon_global, .dwd_icon:
             return .iconGlobal
+        case .dwd_aicon_global_native:
+            return .dwdAiconGlobalNative
+        case .dwd_icon_global_native, .dwd_icon_global_native_model_level:
+            return .dwdIconGlobalNative
         case .icon_eu, .dwd_icon_eu:
             return .iconEu
+        case .dwd_icon_eu_native, .dwd_icon_eu_native_model_level:
+            return .dwdIconEuNative
+        case .dwd_icon_global_eps_native:
+            return .dwdIconGlobalEpsNative
+        case .dwd_icon_eu_eps_native:
+            return .dwdIconEuEpsNative
+        case .dwd_icon_d2_eps_native:
+            return .dwdIconD2EpsNative
         case .icon_d2, .dwd_icon_d2, .dwd_icon_d2_15min:
             return .iconD2
+        case .dwd_icon_d2_ruc_native, .dwd_icon_d2_ruc_native_15min, .dwd_icon_d2_ruc_native_model_level:
+            return .dwdIconD2RucNative
+        case .dwd_icon_d2_native, .dwd_icon_d2_native_15min, .dwd_icon_d2_native_model_level:
+            return .dwdIconD2Native
         case .ecmwf_ifs04:
             return .ecmwfIfs04
         case .metno_nordic:
             return .metnoNordic
         case .geosphere_arome_austria:
             return .geosphereAromeAustria
+        case .geosphere_claef_austria:
+            return .geosphereClaefAustria
         case .chmi_aladin_cz_1km:
             return .chmiAladinCz1km
-        case .chmi_aladin_central_europe_2km, .chmi_aladin_seamless:
-            // TODO: add chmiAladinLambert23km to flatbuffers schema
-            return .chmiAladinCz1km
+        case .chmi_aladin_central_europe_2km:
+            return .chmiAladinCentralEurope2km
+        case .chmi_aladin_seamless:
+            return .chmiAladinSeamless
         case .era5_seamless, .copernicus_era5_seamless:
             return .era5Seamless
         case .era5, .copernicus_era5:
@@ -1047,6 +1271,12 @@ extension MultiDomains {
             return .arpaeCosmo2iRuc
         case .arpae_cosmo_5m:
             return .arpaeCosmo5m
+        case .ecmwf_ifs01, .ecmwf_ifs01_ensemble:
+            // TODO: add to sdk — use an IFS 0.1° model identifier.
+            return .ecmwfIfs025
+        case .ecmwf_ifs01_ensemble_mean:
+            // TODO: add to sdk — use an IFS 0.1° ensemble mean identifier.
+            return .ecmwfIfs025EnsembleMean
         case .ecmwf_ifs025:
             return .ecmwfIfs025
         case .ecmwf_aifs025:
@@ -1173,9 +1403,10 @@ extension MultiDomains {
             return .ewam
         case .era5_ocean:
             return .era5Ocean
-        case .ecmwf_wam025:
+        // TODO: add WAM 0.1° model identifiers to the SDK.
+        case .ecmwf_wam01, .ecmwf_wam025:
             return .ecmwfWam025
-        case .ecmwf_wam025_ensemble:
+        case .ecmwf_wam01_ensemble, .ecmwf_wam025_ensemble:
             return .ecmwfWam025Ensemble
         case .meteofrance_wave:
             return .meteofranceWave
@@ -1231,6 +1462,9 @@ extension MultiDomains {
             return .ncepHgefs025EnsembleMean
         case .ncep_aigefs025_ensemble_mean:
             return .ncepAigefs025
+        case .noaa_goes19:
+            // The SDK has not assigned a GOES-19 model identifier yet.
+            return .undefined
         case .dwd_sis_europe_africa_v4:
             return .dwdSisEuropeAfricaV4
         case .dwd_icon_eps_ensemble_mean_seamless:
@@ -1255,6 +1489,8 @@ extension MultiDomains {
             return .cmcGemGepsEnsembleMean
         case .bom_access_global_ensemble_mean:
             return .bomAccessGlobalEnsembleMean
+        case .google_weathernext3_ensemble_mean:
+            return .googleWeathernext3EnsembleMean
         case .google_weathernext2_ensemble_mean:
             return .googleWeathernext2EnsembleMean
         case .ukmo_global_ensemble_mean_20km:
@@ -1265,7 +1501,7 @@ extension MultiDomains {
             return .meteoswissIconCh1EnsembleMean
         case .meteoswiss_icon_ch2_ensemble_mean:
             return .meteoswissIconCh2EnsembleMean
-        case .ecmwf_wam025_ensemble_mean:
+        case .ecmwf_wam01_ensemble_mean, .ecmwf_wam025_ensemble_mean:
             return .ecmwfWam025EnsembleMean
         case .ncep_gefswave025_ensemble_mean:
             return .ncepGefswave025EnsembleMean

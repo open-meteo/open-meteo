@@ -15,28 +15,18 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
     typealias WeeklyVariable = ForecastVariableDaily
     typealias MonthlyVariable = ForecastVariableDaily
 
-    var flatBufferModel: OpenMeteoSdk.openmeteo_sdk_Model {
-        .bestMatch
-    }
+    var flatBufferModel: OpenMeteoSdk.openmeteo_sdk_Model = .bestMatch
+    var modelName: String = "beest_match"
 
-    var modelName: String {
-        "beest_match"
-    }
+    var onPrefetch: (() async -> Void)?
+    var onHourly: (() async -> Void)?
 
-    var latitude: Float {
-        41
-    }
-
-    var longitude: Float {
-        2
-    }
-
-    var elevation: Float? {
-        nil
-    }
+    var latitude: Float = 41
+    var longitude: Float = 2
+    var elevation: Float? = nil
 
     func prefetch(currentVariables: [App.ForecastVariable]?, minutely15Variables: [App.ForecastVariable]?, hourlyVariables: [App.ForecastVariable]?, dailyVariables: [App.ForecastVariableDaily]?, weeklyVariables: [App.ForecastVariableDaily]?, monthlyVariables: [App.ForecastVariableDaily]?) async throws {
-        
+        await onPrefetch?()
     }
 
     func current(variables: [App.ForecastVariable]?) async throws -> App.ApiSectionSingle<App.ForecastVariable>? {
@@ -47,7 +37,8 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
     }
 
     func hourly(variables: [App.ForecastVariable]?) async throws -> App.ApiSection<App.ForecastVariable>? {
-        ApiSection(name: "hourly", time: TimerangeDt(start: Timestamp(2022, 7, 12, 0), nTime: 48, dtSeconds: 3600), columns: [
+        await onHourly?()
+        return ApiSection(name: "hourly", time: TimerangeDt(start: Timestamp(2022, 7, 12, 0), nTime: 48, dtSeconds: 3600), columns: [
             ApiColumn(variable: .surface(.init(.temperature_2m, 0)), unit: .celsius, variables: [.float(.init(repeating: 20, count: 48))]),
             ApiColumn(variable: .surface(.init(.windspeed_10m, 0)), unit: .kilometresPerHour, variables: [.float(.init(repeating: 10, count: 48))])
         ])
@@ -74,10 +65,9 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
         return nil
     }
 
-    static func makeData(timeformat: Timeformat, locationCount: Int) -> ForecastapiResult<Self>  {
-        let res = DummyDataProvider()
+    static func makeData(timeformat: Timeformat, locationCount: Int, firstLocation: Self = .init()) -> ForecastapiResult<Self>  {
         let locations = (0..<locationCount).map {
-            ForecastapiResult<DummyDataProvider>.PerLocation(timezone: .init(utcOffsetSeconds: 3600, identifier: "GMT", abbreviation: "GMT"), time: TimerangeLocal(range: TimerangeDt(start: Timestamp(2022, 7, 12, 0), nTime: 2, dtSeconds: 86400).range, utcOffsetSeconds: 0), locationId: $0, results: [res])
+            ForecastapiResult<DummyDataProvider>.PerLocation(timezone: .init(utcOffsetSeconds: 3600, identifier: "GMT", abbreviation: "GMT"), time: TimerangeLocal(range: TimerangeDt(start: Timestamp(2022, 7, 12, 0), nTime: 2, dtSeconds: 86400).range, utcOffsetSeconds: 0), locationId: $0, results: [$0 == 0 ? firstLocation : .init()])
         }
         let data = ForecastapiResult<DummyDataProvider>(
             timeformat: timeformat,
@@ -94,6 +84,99 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
 }
 
 @Suite struct OutputformatTests {
+    private enum StreamFailure: Error {
+        case dataRead
+        case bufferWrite
+    }
+
+    private actor RecordingWriter: AsyncBodyStreamWriter {
+        var events: [String] = []
+        let failBufferWrite: Bool
+
+        init(failBufferWrite: Bool) {
+            self.failBufferWrite = failBufferWrite
+        }
+
+        func write(_ result: BodyStreamResult) async throws {
+            switch result {
+            case .buffer(let buffer):
+                events.append(String(buffer: buffer))
+                if failBufferWrite {
+                    throw StreamFailure.bufferWrite
+                }
+            case .end:
+                events.append("end")
+            case .error(let error):
+                events.append("error")
+                throw error
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func dataReadFailureAbortsStream(failBufferWrite: Bool) async {
+        let initialCount = OmMetrics.streamingErrors.snapshot()["StreamFailure", default: 0]
+        let writer = RecordingWriter(failBufferWrite: failBufferWrite)
+        await #expect(throws: StreamFailure.dataRead) {
+            try await writer.submit(concurrencySlot: nil, logger: Logger(label: "OutputformatTests")) {
+                throw StreamFailure.dataRead
+            }
+        }
+        let diagnostic = "Unexpected error while streaming data: \(StreamFailure.dataRead)"
+        #expect(await writer.events == [diagnostic, "error"])
+        #expect(OmMetrics.streamingErrors.snapshot()["StreamFailure", default: 0] > initialCount)
+    }
+
+    private actor PrefetchEvents {
+        var events: [String] = []
+
+        func record(_ event: String) {
+            events.append(event)
+        }
+    }
+
+    @Test(arguments: [0, 1, 3, 7], [0, 1, 3, 10])
+    func rollingPrefetch(locationCount: Int, prefetchLookAhead: Int) async throws {
+        for format: ForecastResultFormatWithOptions in [.json(), .csv(), .xlsx(), .flatbuffers()] {
+            let events = PrefetchEvents()
+            let template = DummyDataProvider.makeData(timeformat: .iso8601, locationCount: 1).results[0]
+            let locations = (0..<locationCount).map { index in
+                ForecastapiResult<DummyDataProvider>.PerLocation(
+                    timezone: template.timezone, time: template.time, locationId: index,
+                    results: [DummyDataProvider(
+                        onPrefetch: { await events.record("prefetch \(index)") },
+                        onHourly: { await events.record("hourly \(index)") }
+                    )]
+                )
+            }
+            // No current section: CSV and XLSX must wait for hourly output
+            // before advancing the window, and must not repeat it for daily.
+            let data = ForecastapiResult<DummyDataProvider>(
+                timeformat: .iso8601, results: locations,
+                currentVariables: nil, minutely15Variables: nil,
+                hourlyVariables: [.surface(.init(.temperature_2m, 0))],
+                dailyVariables: [.temperature_2m_mean], weeklyVariables: nil, monthlyVariables: nil
+            )
+            let response = try await data.response(format: format, prefetchLookAhead: prefetchLookAhead, logger: Logger(label: "OutputformatTests"))
+            if case .xlsx = format {
+                // XLSX generates its body eagerly.
+            } else {
+                let initial = await events.events
+                #expect(initial == (prefetchLookAhead > 0 ? (0..<min(prefetchLookAhead, locationCount)).map { "prefetch \($0)" } : []))
+            }
+            _ = await drainData(response)
+            var expected = prefetchLookAhead > 0 ? (0..<min(prefetchLookAhead, locationCount)).map { "prefetch \($0)" } : []
+            for index in 0..<locationCount {
+                if prefetchLookAhead > 0 && index + prefetchLookAhead < locationCount {
+                    expected.append("prefetch \(index + prefetchLookAhead)")
+                }
+                expected.append("hourly \(index)")
+            }
+            let actual = await events.events
+            #expect(actual == expected)
+        }
+    }
+
     /*func testBz2Grib() async throws {
         let url = "http://opendata.dwd.de/weather/nwp/icon-d2/grib/06/relhum/icon-d2_germany_regular-lat-lon_pressure-level_2022101306_004_500_relhum.grib2.bz2"
         let curl = Curl(logger: app!.logger)
@@ -199,6 +282,16 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
                 fatalError("could not convert to data")
             }
             return data
+        }
+    }
+
+    @Test(arguments: [Float.nan, -Float.nan, Float.infinity, -Float.infinity], [1, 2])
+    func jsonNonfiniteCoordinates(value: Float, locationCount: Int) async throws {
+        let data = DummyDataProvider.makeData(timeformat: .iso8601, locationCount: locationCount, firstLocation: .init(latitude: value, longitude: value))
+        let json = await drainString(try data.response(format: .json(fixedGenerationTime: 12), logger: Logger(label: "OutputformatTests")))
+        #expect(json.contains("\"latitude\":null,\"longitude\":null,\"generationtime_ms\":12.0,"))
+        if locationCount == 2 {
+            #expect(json.contains("},{\"latitude\":41.0,\"longitude\":2.0,\"generationtime_ms\":12.0,"))
         }
     }
 

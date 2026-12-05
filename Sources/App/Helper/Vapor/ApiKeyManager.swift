@@ -9,18 +9,57 @@ import NIO
 public final actor ApiKeyManager {
     public static let instance = ApiKeyManager()
 
+    /// Optional multiple of the monthly quota at which requests are rejected.
+    fileprivate static let quotaMultiplier = Environment.get("API_APIKEYS_QUOTA_MULTIPLIER").flatMap(Double.init)
+
     struct KeyAndLimit: Equatable {
         let key: String.SubSequence
         let limit: Int
         let id: String.SubSequence?
+        /// Weighted API-call units used in the current monthly quota period.
+        let usageCurrentQuotaPeriod: Double
+        /// Next monthly quota reset (Unix seconds), independent of monthly or annual billing.
+        let quotaResetTimestamp: Int?
+
+        /// Use the billing usage snapshot; local metering may already be included in it.
+        func applyHeaders(to headers: inout HTTPHeaders) {
+            guard limit > 0 else { return }
+            headers.replaceOrAdd(name: "X-RateLimit-Limit", value: String(limit))
+            if usageCurrentQuotaPeriod.isFinite && usageCurrentQuotaPeriod >= 0 {
+                headers.replaceOrAdd(name: "X-RateLimit-Remaining", value: String(max(0, Double(limit) - usageCurrentQuotaPeriod)))
+            }
+            if let quotaResetTimestamp, quotaResetTimestamp > 0 {
+                headers.replaceOrAdd(name: "X-RateLimit-Reset", value: String(quotaResetTimestamp))
+            }
+        }
+
+        func checkQuota(quotaMultiplier: Double?) throws {
+            guard let multiplier = quotaMultiplier, multiplier.isFinite, multiplier > 0,
+                  limit > 0, usageCurrentQuotaPeriod.isFinite, usageCurrentQuotaPeriod >= 0 else {
+                return
+            }
+            if usageCurrentQuotaPeriod >= Double(limit) * multiplier {
+                throw ApiKeyManagerError.apiKeyOverQuota
+            }
+        }
 
         static func readApiKeys(path: String) -> [KeyAndLimit] {
-            return (try? String(contentsOfFile: path, encoding: .utf8))?.split(separator: ",").sorted().map {
-                let parts = $0.split(separator: ";")
+            return (try? String(contentsOfFile: path, encoding: .utf8)).map(parseApiKeys) ?? []
+        }
+
+        /// Entries: key;limit;customer_id;usage_current_quota_period;quota_reset_timestamp (Unix seconds).
+        static func parseApiKeys(_ csv: String) -> [KeyAndLimit] {
+            return csv.split(separator: ",").compactMap { entry -> KeyAndLimit? in
+                let parts = entry.split(separator: ";", omittingEmptySubsequences: false).map {
+                    Substring($0.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                guard let key = parts.first, !key.isEmpty else { return nil }
                 let limit = parts.count <= 1 ? 0 : Int(parts[1]) ?? 0
-                let id = parts.count <= 2 ? nil : parts[2]
-                return KeyAndLimit(key: parts[0], limit: limit, id: id)
-            } ?? []
+                let id = parts.count <= 2 || parts[2].isEmpty ? nil : parts[2]
+                let usage = parts.count <= 3 ? 0 : Double(parts[3]) ?? 0
+                let reset = parts.count <= 4 ? nil : Int(parts[4])
+                return KeyAndLimit(key: key, limit: limit, id: id, usageCurrentQuotaPeriod: usage, quotaResetTimestamp: reset)
+            }.sorted { $0.key < $1.key }
         }
     }
 
@@ -44,12 +83,6 @@ public final actor ApiKeyManager {
         }
         self.apiKeys = keys
     }
-
-    /// Return current API key usage
-    func getUsage() -> String {
-        let usage = self.usage.sorted { $0.1.weight > $1.1.weight }
-        return usage[0..<min(10, usage.count)].map { "\($0.0)=\($0.1.calls) (w\($0.1.weight))" }.joined(separator: ", ")
-    }
     
     /// Return current usage and reset counter to 0
     func flushUsage() -> [String: (calls: Int32, weight: Float)] {
@@ -63,8 +96,8 @@ public final actor ApiKeyManager {
         return apiKeys.isEmpty
     }
 
-    func getLimit(_ string: String.SubSequence) -> Int? {
-        return apiKeys.first(where: {$0.key == string})?.limit
+    func getKey(_ string: String.SubSequence) -> KeyAndLimit? {
+        apiKeys.first(where: { $0.key == string })
     }
 
     func increment(apikey: String.SubSequence, weight: Float) {
@@ -85,12 +118,6 @@ public final actor ApiKeyManager {
         }
 
         let logger = application.logger
-        if (0..<10).contains(Timestamp.now().second) {
-            let usage = await ApiKeyManager.instance.getUsage()
-            if !usage.isEmpty {
-                logger.error("API key usage: \(usage)")
-            }
-        }
         let keys = KeyAndLimit.readApiKeys(path: apiKeysPath)
         guard keys.count > 0 else {
             logger.error("Could not read content from API_APIKEYS_PATH \(apiKeysPath)")
@@ -110,6 +137,10 @@ public final actor ApiKeyManager {
         guard events.count > 0 else {
             return
         }
+        let sorted = events.sorted { $0.1.weight > $1.1.weight }
+        let top10 = sorted[0..<min(10, sorted.count)].map { "\($0.0)=\($0.1.calls) (w\($0.1.weight))" }.joined(separator: ", ")
+        logger.error("API key usage: \(top10)")
+        
         logger.error("API Key Metrics: Getting session to upload \(events.count) events")
         let meter = StripeMeterEvents(apiKey: apiKey, client: application.http.client.shared, logger: logger)
         do {
@@ -155,6 +186,48 @@ extension Request {
     var scheme: String {
         return (headers.first(name: "X-Forwarded-Proto") == "https" ? "https" : nil) ?? url.scheme ?? "http"
     }
+    
+    /// Only respond to a query if the rate limits are not exceeded
+    /// Limit is IP based, except for CF Workers, where limits are applied per user
+    func withFreeApiRateLimiter(limiter: RateLimiter = .instance, fn: (_ slot: Int) async throws -> (Float, Response)) async throws -> Response {
+        guard let address = peerAddress ?? remoteAddress else {
+            throw ForecastApiError.generic(message: "Could not get remote address")
+        }
+        /// For CloudFlare worker applications, use the `CF-Worker` header for rate limiting instead of IP address
+        let isCFWorker = RateLimiter.cloudFlareWorkerIPs.contains(address)
+        let slot: Int
+        if isCFWorker, let cfHash = self.headers["CF-Worker"].first?.hashValue {
+            slot = cfHash
+        } else {
+            slot = address.rateLimitSlot
+        }
+        if isCFWorker {
+            OmMetrics.requestsCloudflareWorkersTotal.add(1, ordering: .relaxed)
+        }
+        let clientKey: Int? = if isCFWorker {
+            slot | Int.min
+        } else {
+            await limiter.clientKey(for: address)
+        }
+        try await limiter.check(clientKey)
+        try await ConcurrencyGroupLimiter.instance.wait(slot: slot, maxConcurrent: RateLimiter.concurrencyLimit, maxConcurrentHard: RateLimiter.concurrencyLimitHard)
+        do {
+            let (weight, response) = try await fn(slot)
+            response.headers.replaceOrAdd(name: "X-RateLimit-Cost", value: String(weight))
+            await limiter.increment(weight, for: clientKey)?.applyHeaders(to: &response.headers)
+            await ConcurrencyGroupLimiter.instance.release(slot: slot)
+            return response
+        } catch {
+            // In an error case, also increment to API rate limiter by 1
+            // Some users do infinite retries on errors!
+            let response = ErrorMiddleware.response(for: error, on: self, environment: application.environment)
+            response.headers.replaceOrAdd(name: "X-RateLimit-Cost", value: "1.0")
+            await limiter.increment(1, for: clientKey)?.applyHeaders(to: &response.headers)
+            OmMetrics.requestsErrorThrownTotal.add(1, ordering: .relaxed)
+            await ConcurrencyGroupLimiter.instance.release(slot: slot)
+            return response
+        }
+    }
 
     /// fn params: hostname, unlockSlot, numberOfLocationsMaximum, params
     @discardableResult
@@ -165,7 +238,9 @@ extension Request {
             let params = try parseApiParams()
             let responder = try await fn(ApiRequestInfo(host: nil, numberOfLocationsMaximum: nil), params)
             let weight = responder.calculateQueryWeight()
-            return try await responder.response(format: params.formatWithOptions, concurrencySlot: nil, prefetch: weight < 10, logger: logger)
+            let response = try await responder.response(format: params.formatWithOptions, concurrencySlot: nil, prefetchLookAhead: OpenMeteo.prefetchLookAhead, logger: logger)
+            response.headers.replaceOrAdd(name: "X-RateLimit-Cost", value: String(weight))
+            return response
         }
         let isDevNode = host.contains("eu0") || host.contains("us0")
         let isFreeApi = host.starts(with: subdomain) || alias.contains(where: { host.starts(with: $0) }) == true || isDevNode
@@ -176,26 +251,7 @@ extension Request {
         }
 
         if isFreeApi {
-            guard let address = peerAddress ?? remoteAddress else {
-                throw ForecastApiError.generic(message: "Could not get remote address")
-            }
-            /// For CloudFlare worker applications, use the `CF-Worker` header for rate limiting instead of IP address
-            let isCFWorker = RateLimiter.cloudFlareWorkerIPs.contains(address)
-            let slot: Int
-            if isCFWorker, let cfHash = self.headers["CF-Worker"].first?.hashValue {
-                slot = cfHash
-            } else {
-                slot = address.rateLimitSlot
-            }
-            if isCFWorker {
-                OmMetrics.requestsCloudflareWorkersTotal.add(1, ordering: .relaxed)
-                try await RateLimiter.instance.check(int64: slot)
-            } else {
-                try await RateLimiter.instance.check(address: address)
-            }
-            try await ConcurrencyGroupLimiter.instance.wait(slot: slot, maxConcurrent: RateLimiter.concurrencyLimit, maxConcurrentHard: RateLimiter.concurrencyLimitHard)
-            let response: Response
-            do {
+            return try await withFreeApiRateLimiter() { (slot) in
                 let params = try parseApiParams()
                 guard params.apikey == nil && headers.contains(name: "X-Api-Key") == false else {
                     guard self.method != .POST else {
@@ -205,72 +261,65 @@ extension Request {
                     guard url.count < 3500 else {
                         throw ForecastApiError.generic(message: "Your API URL is too long for automatic redirection from the open-access API to the commercial endpoints. Instead, use the 'customer-' prefixed URLs directly. Refer to the API documentation and select 'Usage -> Commercial' to obtain the correct customer URLs.")
                     }
-                    await ConcurrencyGroupLimiter.instance.release(slot: slot)
-                    return self.redirect(to: url)
+                    return (0, self.redirect(to: url))
                 }
                 let responder = try await fn(ApiRequestInfo(host: host, numberOfLocationsMaximum: OpenMeteo.numberOfLocationsMaximum), params)
                 let weight = responder.calculateQueryWeight()
-                guard weight <= RateLimiter.limitHourly else {
+                guard weight <= RateLimiter.defaultHourlyLimit else {
                     throw ForecastApiError.generic(message: "Your API call requests too much data. Please reduce the number of variables, locations and/or weather models.")
                 }
-                response = try await responder.response(format: params.formatWithOptions, concurrencySlot: slot, prefetch: weight < 10, logger: logger)
-                if isCFWorker {
-                    await RateLimiter.instance.increment(int64: slot, count: weight)
-                } else {
-                    await RateLimiter.instance.increment(address: address, count: weight)
-                }
-            } catch {
-                // In an error case, also increment to API rate limiter by 1
-                // Some users do infinite retries on errors!
-                if isCFWorker {
-                    await RateLimiter.instance.increment(int64: slot, count: 1)
-                } else {
-                    await RateLimiter.instance.increment(address: address, count: 1)
-                }
-                OmMetrics.requestsErrorThrownTotal.add(1, ordering: .relaxed)
-                await ConcurrencyGroupLimiter.instance.release(slot: slot)
-                throw error
+                let response = try await responder.response(format: params.formatWithOptions, concurrencySlot: slot, prefetchLookAhead: OpenMeteo.prefetchLookAhead, logger: logger)
+                return (weight, response)
             }
-            await ConcurrencyGroupLimiter.instance.release(slot: slot)
-            return response
         }
 
         let params = try parseApiParams()
         guard let apikey = headers["X-Api-Key"].first ?? params.apikey else {
             throw ApiKeyManagerError.apiKeyRequired
         }
-        guard let limit = await ApiKeyManager.instance.getLimit(String.SubSequence(apikey)) else {
+        guard let key = await ApiKeyManager.instance.getKey(String.SubSequence(apikey)) else {
             throw ApiKeyManagerError.apiKeyInvalid
         }
-        let apiProfessionalApis = ["archive-api.", "climate-api.", "ensemble-api.", "historical-forecast-api.", "previous-runs-api.", "single-runs-api.", "satellite-api.", "seasonal-api."]
-        let resNode = host.starts(with: "customer-res1-api.")
-        if limit > 0 && limit < 5_000_000 && apiProfessionalApis.contains(where: {host.contains($0)}) {
-            throw ApiKeyManagerError.apiProfessionalRequired
-        }
-        if limit > 0 && limit < 50_000_000 && resNode {
-            throw ApiKeyManagerError.apiProfessionalRequired
-        }
-        let numberOfLocationsMaximum = limit >= 20_000_000 ? 200_000 : 10_000
-        let maxConcurrent = max(2, limit / 5_000_000)
-        let slot = apikey.hash
-        try await ConcurrencyGroupLimiter.instance.wait(slot: slot, maxConcurrent: maxConcurrent, maxConcurrentHard: resNode ? 1024 : 256)
-        let response: Response
         do {
-            let responder = try await fn(ApiRequestInfo(host: host, numberOfLocationsMaximum: numberOfLocationsMaximum), params)
-            let weight = responder.calculateQueryWeight()
-            response = try await responder.response(format: params.formatWithOptions, concurrencySlot: slot, prefetch: weight < 10, logger: logger)
-            await ApiKeyManager.instance.increment(apikey: String.SubSequence(apikey), weight: weight)
-        }
-        catch {
+            try key.checkQuota(quotaMultiplier: ApiKeyManager.quotaMultiplier)
+            let limit = key.limit
+            let apiProfessionalApis = ["archive-api.", "climate-api.", "ensemble-api.", "historical-forecast-api.", "previous-runs-api.", "single-runs-api.", "satellite-api.", "seasonal-api."]
+            let resNode = host.starts(with: "customer-res1-api.")
+            if limit > 0 && limit < 5_000_000 && apiProfessionalApis.contains(where: {host.contains($0)}) {
+                throw ApiKeyManagerError.apiProfessionalRequired
+            }
+            if limit > 0 && limit < 50_000_000 && resNode {
+                throw ApiKeyManagerError.apiProfessionalRequired
+            }
+            let numberOfLocationsMaximum = limit >= 20_000_000 ? 200_000 : 10_000
+            let maxConcurrent = max(2, limit / 5_000_000)
+            let slot = apikey.hash
+            try await ConcurrencyGroupLimiter.instance.wait(slot: slot, maxConcurrent: maxConcurrent, maxConcurrentHard: resNode ? 1024 : 256)
+            let response: Response
+            do {
+                let responder = try await fn(ApiRequestInfo(host: host, numberOfLocationsMaximum: numberOfLocationsMaximum), params)
+                let weight = responder.calculateQueryWeight()
+                response = try await responder.response(format: params.formatWithOptions, concurrencySlot: slot, prefetchLookAhead: OpenMeteo.prefetchLookAhead, logger: logger)
+                response.headers.replaceOrAdd(name: "X-RateLimit-Cost", value: String(weight))
+                await ApiKeyManager.instance.increment(apikey: String.SubSequence(apikey), weight: weight)
+            }
+            catch {
+                await ConcurrencyGroupLimiter.instance.release(slot: slot)
+                throw error
+            }
             await ConcurrencyGroupLimiter.instance.release(slot: slot)
-            throw error
+            key.applyHeaders(to: &response.headers)
+            return response
+        } catch {
+            let response = ErrorMiddleware.response(for: error, on: self, environment: application.environment)
+            key.applyHeaders(to: &response.headers)
+            return response
         }
-        await ConcurrencyGroupLimiter.instance.release(slot: slot)
-        return response
     }
 }
 
 enum ApiKeyManagerError: Error {
+    case apiKeyOverQuota
     case apiKeyRequired
     case apiKeyInvalid
     case apiProfessionalRequired
@@ -281,6 +330,8 @@ enum ApiKeyManagerError: Error {
 extension ApiKeyManagerError: AbortError {
     var status: HTTPResponseStatus {
         switch self {
+        case .apiKeyOverQuota:
+            return .forbidden
         case .apiKeyRequired:
             return .unauthorized
         case .apiKeyInvalid:
@@ -294,6 +345,8 @@ extension ApiKeyManagerError: AbortError {
 
     var reason: String {
         switch self {
+        case .apiKeyOverQuota:
+            return "Your API key is over quota."
         case .apiKeyRequired:
             return "API key required. Please add &apikey= to the URL."
         case .apiKeyInvalid:

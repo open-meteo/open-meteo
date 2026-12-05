@@ -5,23 +5,7 @@ import CHelper
 import NIOCore
 import NIOFileSystem
 import Synchronization
-
-enum CurlError: Error {
-    // case noGribMessagesMatch
-    case didNotFindAllVariablesInGribIndex
-    case gribIndexMatchedTwice
-    case sizeTooSmall
-    case didNotGetAllGribMessages(got: Int, expected: Int)
-    case downloadFailed(code: HTTPStatus)
-    case fileNotFound
-    case timeoutReached
-    case timeoutPerChunkReached(httpRange: Range<Int>)
-    case futimes(error: String)
-    case contentLengthHeaderTooLarge(got: Int)
-    case couldNotGetContentLengthForConcurrentDownload
-    case invalidURL(String)
-}
-
+import OmFileIO
 
 /// Download http files to disk, or memory. decode GRIB messages and perform retries for failed downloads
 final class Curl: Sendable {
@@ -35,6 +19,9 @@ final class Curl: Sendable {
 
     /// Retry 4xx errors
     let retryError4xx: Bool
+
+    /// Stop retrying HTTP 404 responses after this many seconds per request.
+    let missingFileTimeout: TimeInterval?
 
     /// Number of bytes of how much data was transferred
     let totalBytesTransfered = Atomic(0)
@@ -57,16 +44,19 @@ final class Curl: Sendable {
     
     /// Default throw if unauthorized error occures
     let retryUnauthorized: Bool
+    typealias PrepareRequest = @Sendable (inout HTTPClientRequest) async throws -> Void
+    let prepareRequest: PrepareRequest?
 
     /// If the environment varibale `HTTP_CACHE` is set, use it as a directory to cache all HTTP requests
     static var cacheDirectory: String? {
         Environment.get("HTTP_CACHE")
     }
 
-    public init(logger: Logger, client: HTTPClient, deadLineHours: Double = 3, readTimeout: Int = 5 * 60, retryError4xx: Bool = true, waitAfterLastModified: TimeInterval? = nil, waitAfterLastModifiedBeforeDownload: TimeInterval? = nil, headers: [(String, String)] = .init(), chunkSizeMB: Int = 8, retryUnauthorized: Bool = false) {
+    public init(logger: Logger, client: HTTPClient, deadLineHours: Double = 3, readTimeout: Int = 5 * 60, retryError4xx: Bool = true, missingFileTimeout: TimeInterval? = nil, waitAfterLastModified: TimeInterval? = nil, waitAfterLastModifiedBeforeDownload: TimeInterval? = nil, headers: [(String, String)] = .init(), chunkSizeMB: Int = 8, retryUnauthorized: Bool = false, prepareRequest: PrepareRequest? = nil) {
         self.logger = logger
         self.deadline = Date().addingTimeInterval(TimeInterval(deadLineHours * 3600))
         self.retryError4xx = retryError4xx
+        self.missingFileTimeout = missingFileTimeout
         self.readTimeout = readTimeout
         self.waitAfterLastModified = waitAfterLastModified
         self.waitAfterLastModifiedBeforeDownload = waitAfterLastModifiedBeforeDownload
@@ -74,6 +64,7 @@ final class Curl: Sendable {
         self.headers = headers
         self.chunkSize = chunkSizeMB * (2 << 19)
         self.retryUnauthorized = retryUnauthorized
+        self.prepareRequest = prepareRequest
     }
 
     public func printStatistics() async {
@@ -120,6 +111,7 @@ final class Curl: Sendable {
             }
         }
         let timeout = TimeoutTracker(logger: logger, deadline: deadline)
+        let missingFileDeadline = missingFileTimeout.map { Date().addingTimeInterval($0) }
 
         var i = 0
         while true {
@@ -138,9 +130,11 @@ final class Curl: Sendable {
                 }
                 if let range = range {
                     request.headers.add(name: "range", value: "bytes=\(range)")
+                    request.headers.replaceOrAdd(name: "Accept-Encoding", value: "identity")
                 }
                 request.headers.add(contentsOf: self.headers)
                 request.headers.add(contentsOf: headers)
+                try await prepareRequest?(&request)
                 let response = try await client.execute(request, timeout: .seconds(Int64(readTimeout)))
                 if response.status != .ok && response.status != .partialContent {
                     // await print(try response.body.collect(upTo: 10000000).readStringImmutable())
@@ -154,6 +148,10 @@ final class Curl: Sendable {
                 }
                 return response
             } catch {
+                if case CurlError.downloadFailed(code: .notFound) = error,
+                   let missingFileDeadline, Date() >= missingFileDeadline {
+                    throw CurlError.fileNotFound
+                }
                 if !self.retryError4xx, case CurlError.downloadFailed(code: let status) = error, (400..<500).contains(status.code), status.code != 401 {
                     if status.code == 404 {
                         throw CurlError.fileNotFound
@@ -226,13 +224,18 @@ final class Curl: Sendable {
                     // Start the download and wait for the header
                     let response = try await self.initiateDownload(url: url, range: range, minSize: minSize, deadline: deadLineChunk, nConcurrent: 1, quiet: true, waitAfterLastModifiedBeforeDownload: nil)
                 
+                    try CurlMemoryDownloadError.validateRange(status: Int(response.status.code), contentRange: response.headers.first(name: "Content-Range"), expected: chunk)
                     var buffer = ByteBuffer()
                     let contentLength = try response.contentLength()
                     // let tracker = TransferAmountTracker(logger: self.logger, totalSize: contentLength)
                     if let contentLength {
+                        try CurlMemoryDownloadError.validateSize(current: 0, additional: contentLength, limit: chunk.count)
                         buffer.reserveCapacity(contentLength)
                     }
-                    for try await fragement in response.body {
+                    // Call next() directly because a for-await loop here can emit a duplicate
+                    // protocol witness with the wrong async frame size.
+                    var iterator = response.body.makeAsyncIterator()
+                    while let fragement = try await iterator.next() {
                         // await tracker.add(fragement.readableBytes)
                         if Date() > deadLineChunk {
                             throw CurlError.timeoutPerChunkReached(httpRange: chunk)
@@ -241,8 +244,10 @@ final class Curl: Sendable {
                             throw CurlError.timeoutReached
                         }
                         try Task.checkCancellation()
+                        try CurlMemoryDownloadError.validateSize(current: buffer.readableBytes, additional: fragement.readableBytes, limit: chunk.count)
                         buffer.writeImmutableBuffer(fragement)
                     }
+                    guard buffer.readableBytes == chunk.count else { throw CurlError.sizeTooSmall }
                     self.totalBytesTransfered.add(buffer.readableBytes, ordering: .relaxed)
                     if let minSize = minSize, buffer.readableBytes < minSize {
                         throw CurlError.sizeTooSmall
@@ -310,12 +315,12 @@ final class Curl: Sendable {
 
     /// Use http-async http client to download
     /// `minSize` retry download if file is too small. Happens a lot with NOAA servers while files are uploaded while downloaded
-    func downloadInMemoryAsync(url: String, range: String? = nil, minSize: Int?, bzip2Decode: Bool = false, nConcurrent: Int = 1, deadLineHours: Double? = nil, headers: [(String, String)] = [], quiet: Bool = false) async throws -> ByteBuffer {
+    func downloadInMemoryAsync(url: String, minSize: Int?, bzip2Decode: Bool = false, nConcurrent: Int = 1, deadLineHours: Double? = nil, headers: [(String, String)] = [], quiet: Bool = false) async throws -> ByteBuffer {
         let deadline = deadLineHours.map { Date().addingTimeInterval(TimeInterval($0 * 3600)) } ?? deadline
         let timeout = TimeoutTracker(logger: logger, deadline: deadline)
         while true {
             // Start the download and wait for the header
-            let response = try await initiateDownload(url: url, range: range, minSize: minSize, deadline: deadline, nConcurrent: nConcurrent, quiet: quiet, waitAfterLastModifiedBeforeDownload: waitAfterLastModifiedBeforeDownload, headers: headers)
+            let response = try await initiateDownload(url: url, range: nil, minSize: minSize, deadline: deadline, nConcurrent: nConcurrent, quiet: quiet, waitAfterLastModifiedBeforeDownload: waitAfterLastModifiedBeforeDownload, headers: headers)
 
             // Retry failed file transfers after this point
             do {
@@ -408,18 +413,6 @@ extension AsyncSequence where Element == ByteBuffer {
 }
 
 extension HTTPClientResponse {
-    /// Content length in bytes forom the http header
-    func contentLength() throws -> Int? {
-        guard let length = headers["Content-Length"].first.flatMap(Int.init), length >= 0 else {
-            return nil
-        }
-        // Yes, we are downloading 250GB GRIB files....
-        if length > 512 * (1 << 30) {
-            throw CurlError.contentLengthHeaderTooLarge(got: length)
-        }
-        return length
-    }
-
     /// Optionally wait to stay delayed a fixed time amount after last modified header
     func waitAfterLastModified(logger: Logger, wait: TimeInterval?) async throws {
         guard let wait else {

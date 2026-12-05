@@ -1,5 +1,6 @@
 import Foundation
 import NIO
+import NIOConcurrencyHelpers
 @preconcurrency import SwiftEccodes
 import Logging
 import AsyncAlgorithms
@@ -13,9 +14,19 @@ extension AsyncSequence where Element == ByteBuffer {
 
 
 enum GribAsyncStreamHelper {
+    private static let memoryDecodeLock = NIOLock()
+
+    /// Drain all submessages under one lock: ecCodes shares pending memory fields
+    /// between callers, while SwiftEccodes only locks individual reads.
+    static func decodeMessages(memory: UnsafeRawBufferPointer) throws -> [GribMessage] {
+        try memoryDecodeLock.withLock {
+            try SwiftEccodes.getMessages(memory: memory, multiSupport: true)
+        }
+    }
+
     /// Detect a range of bytes in a byte stream if there is a grib header and returns it
     /// Note: The required length to decode a GRIB message is not checked of the input buffer
-    static func seekGrib(memory: UnsafeRawBufferPointer) -> (offset: Int, length: Int, gribVersion: Int)? {
+    static func seekGrib(memory: UnsafeRawBufferPointer) throws -> (offset: Int, length: Int, gribVersion: Int)? {
         let search = "GRIB"
         guard let base = memory.baseAddress else {
             return nil
@@ -87,7 +98,7 @@ enum GribAsyncStreamHelper {
             }
             return (offset, Int(length), 2)
         default:
-            fatalError("Unknown GRIB version \(edition)")
+            throw GribAsyncStreamError.invalidGribVersion(given: edition)
         }
     }
 }
@@ -103,6 +114,7 @@ fileprivate extension UnsafeRawPointer {
 enum GribAsyncStreamError: Error {
     case didNotFindGibHeader
     case unexpectedEndOfFile
+    case invalidGribVersion(given: UInt8)
 }
 
 /**
@@ -135,7 +147,7 @@ struct GribAsyncStream<T: AsyncSequence>: AsyncSequence where T.Element == ByteB
 
             while true {
                 // repeat until GRIB header is found
-                guard let seek = buffer.withUnsafeReadableBytes(GribAsyncStreamHelper.seekGrib) else {
+                guard let seek = try buffer.withUnsafeReadableBytes(GribAsyncStreamHelper.seekGrib) else {
                     guard let input = try await self.iterator.next() else {
                         guard buffer.readableBytes < 64 * 1024 else {
                             throw GribAsyncStreamError.didNotFindGibHeader
@@ -162,8 +174,9 @@ struct GribAsyncStream<T: AsyncSequence>: AsyncSequence where T.Element == ByteB
                 messages = try buffer.readWithUnsafeReadableBytes({
                     let range = seek.offset ..< Swift.min(seek.offset + seek.length, $0.count)
                     let memory = UnsafeRawBufferPointer(rebasing: $0[range])
-                    let messages = try SwiftEccodes.getMessages(memory: memory, multiSupport: true)
-                    return (seek.offset + seek.length, messages)
+                    let messages = try GribAsyncStreamHelper.decodeMessages(memory: memory)
+                    // popLast() must yield submessages in inventory order (e.g. NAM U then V).
+                    return (seek.offset + seek.length, Array(messages.reversed()))
                 })
 
                 buffer.discardReadBytes()

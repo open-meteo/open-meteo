@@ -2,6 +2,7 @@ import Foundation
 import OmFileFormat
 import Vapor
 import SwiftNetCDF
+import OmFileIO
 
 #if ENABLE_PARQUET
 import SwiftArrowParquet
@@ -226,7 +227,7 @@ struct ExportCommand: AsyncCommand {
         try ncVariable.write(data)
         return*/
 
-        guard let genericDomain = domain.genericDomain else {
+        guard let genericDomain = try await domain.genericDomain() else {
             fatalError("Export not supported for domain \(domain)")
         }
         
@@ -277,8 +278,7 @@ struct ExportCommand: AsyncCommand {
     func generateParquet(application: Application, file: String, domain: MultiDomains, variables: [String], time: TimerangeDt, /*targetGridDomain: TargetGridDomain?,*/ normals: (years: [Int], width: Int)?, rainDayDistribution: DailyNormalsCalculator.RainDayDistribution?, latitudeBounds: ClosedRange<Float>?, longitudeBounds: ClosedRange<Float>?, onlySeaAroundSearchRadius: Int?, concurrent: Int, concurrentChunksLength: Int, onlyFullBoundingBox: Bool) async throws {
         #if ENABLE_PARQUET
         let logger = application.logger
-        let client = application.http.client.shared
-        let options = try GenericReaderOptions(logger: logger, httpClient: client)
+        let options = try GenericReaderOptions()
         
         let variables = variables.map {
             guard let variable = ForecastVariable(rawValue: $0) else {
@@ -287,15 +287,15 @@ struct ExportCommand: AsyncCommand {
             return variable
         }
         
-        guard let genericDomain = domain.genericDomain else {
+        guard let genericDomain = try await domain.genericDomain() else {
             fatalError("Export not supported for domain \(domain)")
         }
 
-        let grid = /*targetGridDomain?.genericDomain.grid ??*/ genericDomain.grid
+        let grid = genericDomain.grid
 
         logger.info("Grid nx=\(grid.nx) ny=\(grid.ny) nTime=\(time.count) nVariables=\(variables.count) (\(time.prettyString()))")
 
-        guard let elevationFile = await genericDomain.getStaticFile(type: .elevation, httpClient: client, logger: logger) else {
+        guard let elevationFile = await genericDomain.getStaticFile(type: .elevation) else {
             fatalError("Could not read elevation file for domain \(domain)")
         }
         
@@ -344,7 +344,7 @@ struct ExportCommand: AsyncCommand {
 
             /*if let targetGridDomain {
                 let targetDomain = targetGridDomain.genericDomain
-                guard let elevationFile = await targetDomain.getStaticFile(type: .elevation, httpClient: client, logger: logger) else {
+                guard let elevationFile = await targetDomain.getStaticFile(type: .elevation) else {
                     fatalError("Could not read elevation file for domain \(targetDomain)")
                 }
                 for l in 0..<grid.count {
@@ -425,7 +425,7 @@ struct ExportCommand: AsyncCommand {
         /// Interpolate data from one grid to another and perform bias correction
         /*if let targetGridDomain {
             let targetDomain = targetGridDomain.genericDomain
-            guard let elevationFile = await targetDomain.getStaticFile(type: .elevation, httpClient: client, logger: logger) else {
+            guard let elevationFile = await targetDomain.getStaticFile(type: .elevation) else {
                 fatalError("Could not read elevation file for domain \(targetDomain)")
             }
 
@@ -459,7 +459,7 @@ struct ExportCommand: AsyncCommand {
         }*/
 
         // Loop over locations, read and write
-        /*guard let elevationFile = await genericDomain.getStaticFile(type: .elevation, httpClient: client, logger: logger) else {
+        /*guard let elevationFile = await genericDomain.getStaticFile(type: .elevation) else {
             fatalError("Could not read elevation file for domain \(domain)")
         }*/
         do {
@@ -506,13 +506,12 @@ struct ExportCommand: AsyncCommand {
             }
             return variable
         }
-        guard let genericDomain = domain.genericDomain else {
+        guard let genericDomain = try await domain.genericDomain() else {
             fatalError("Export not supported for domain \(domain)")
         }
-        let grid = genericDomain.grid //targetGridDomain?.genericDomain.grid ?? domain.grid
+        let grid = genericDomain.grid
         let logger = application.logger
-        let client = application.http.client.shared
-        let options = try GenericReaderOptions(logger: logger, httpClient: client)
+        let options = try GenericReaderOptions()
 
         logger.info("Grid nx=\(grid.nx) ny=\(grid.ny) nTime=\(time.count) (\(time.prettyString()))")
         let ncFile = try NetCDF.create(path: file, overwriteExisting: true)
@@ -531,8 +530,8 @@ struct ExportCommand: AsyncCommand {
         if outputElevation {
             logger.info("Writing elevation information")
             var ncElevation = try ncFile.createVariable(name: "elevation", type: Float.self, dimensions: [latDimension, lonDimension])
-            let targetDomain = /*targetGridDomain?.genericDomain ??*/ domain.genericDomain!
-            guard let elevationFile = await targetDomain.getStaticFile(type: .elevation, httpClient: client, logger: logger) else {
+            let targetDomain = /*targetGridDomain?.genericDomain ??*/ genericDomain
+            guard let elevationFile = await targetDomain.getStaticFile(type: .elevation) else {
                 fatalError("Could not read elevation file for domain \(targetDomain)")
             }
             try await ncElevation.write(elevationFile.read())
@@ -555,7 +554,7 @@ struct ExportCommand: AsyncCommand {
 
                 /*if let targetGridDomain {
                     let targetDomain = targetGridDomain.genericDomain
-                    guard let elevationFile = await targetDomain.getStaticFile(type: .elevation, httpClient: client, logger: logger) else {
+                    guard let elevationFile = await targetDomain.getStaticFile(type: .elevation) else {
                         fatalError("Could not read elevation file for domain \(targetDomain)")
                     }
                     for l in 0..<grid.count {
@@ -607,7 +606,7 @@ struct ExportCommand: AsyncCommand {
             /// Interpolate data from one grid to another and perform bias correction
             /*if let targetGridDomain {
                 let targetDomain = targetGridDomain.genericDomain
-                guard let elevationFile = await targetDomain.getStaticFile(type: .elevation, httpClient: client, logger: logger) else {
+                guard let elevationFile = await targetDomain.getStaticFile(type: .elevation) else {
                     fatalError("Could not read elevation file for domain \(targetDomain)")
                 }
 
@@ -914,50 +913,6 @@ enum ExportFormat: String, RawRepresentableString, CaseIterable {
 
     var grid: Gridable {
         return genericDomain.grid
-    }
-
-    func getReader(position: Int, options: GenericReaderOptions) async throws -> any GenericReaderProtocol {
-        switch self {
-        case .CMCC_CM2_VHR4:
-            return await Cmip6ReaderPostBiasCorrected(reader: Cmip6ReaderPreBiasCorrection(reader: try GenericReader(domain: Cmip6Domain.CMCC_CM2_VHR4, position: position, options: options), domain: Cmip6Domain.CMCC_CM2_VHR4), domain: Cmip6Domain.CMCC_CM2_VHR4)
-        case .MRI_AGCM3_2_S:
-            return await Cmip6ReaderPostBiasCorrected(reader: Cmip6ReaderPreBiasCorrection(reader: try GenericReader(domain: Cmip6Domain.MRI_AGCM3_2_S, position: position, options: options), domain: .MRI_AGCM3_2_S), domain: .MRI_AGCM3_2_S)
-        case .FGOALS_f3_H:
-            return await Cmip6ReaderPostBiasCorrected(reader: Cmip6ReaderPreBiasCorrection(reader: try GenericReader(domain: Cmip6Domain.FGOALS_f3_H, position: position, options: options), domain: .FGOALS_f3_H), domain: .FGOALS_f3_H)
-        case .HiRAM_SIT_HR:
-            return await Cmip6ReaderPostBiasCorrected(reader: Cmip6ReaderPreBiasCorrection(reader: try GenericReader(domain: Cmip6Domain.HiRAM_SIT_HR, position: position, options: options), domain: .HiRAM_SIT_HR), domain: .HiRAM_SIT_HR)
-        case .EC_Earth3P_HR:
-            return await Cmip6ReaderPostBiasCorrected(reader: Cmip6ReaderPreBiasCorrection(reader: try GenericReader(domain: Cmip6Domain.EC_Earth3P_HR, position: position, options: options), domain: .EC_Earth3P_HR), domain: .EC_Earth3P_HR)
-        case .MPI_ESM1_2_XR:
-            return await Cmip6ReaderPostBiasCorrected(reader: Cmip6ReaderPreBiasCorrection(reader: try GenericReader(domain: Cmip6Domain.MPI_ESM1_2_XR, position: position, options: options), domain: .MPI_ESM1_2_XR), domain: .MPI_ESM1_2_XR)
-        case .NICAM16_8S:
-            return await Cmip6ReaderPostBiasCorrected(reader: Cmip6ReaderPreBiasCorrection(reader: try GenericReader(domain: Cmip6Domain.NICAM16_8S, position: position, options: options), domain: .NICAM16_8S), domain: .NICAM16_8S)
-        case .glofas_v3_consolidated:
-            return try await GenericReader<GloFasDomain, GloFasVariable>(domain: GloFasDomain.consolidatedv3, position: position, options: options)
-        case .glofas_v4_consolidated:
-            return try await GenericReader<GloFasDomain, GloFasVariable>(domain: GloFasDomain.consolidated, position: position, options: options)
-        case .glofas_v3_forecast:
-            return try await GenericReader<GloFasDomain, GloFasVariable>(domain: GloFasDomain.forecastv3, position: position, options: options)
-        case .glofas_v3_seasonal:
-            return try await GenericReader<GloFasDomain, GloFasVariableMember>(domain: GloFasDomain.seasonalv3, position: position, options: options)
-        case .era5_land:
-            return await Era5Reader(reader: GenericReaderCached<CdsDomain, Era5Variable>(reader: try GenericReader<CdsDomain, Era5Variable>(domain: .era5_land, position: position, options: options)), options: options)
-        case .era5:
-            return await Era5Reader(reader: GenericReaderCached<CdsDomain, Era5Variable>(reader: try GenericReader<CdsDomain, Era5Variable>(domain: .era5, position: position, options: options)), options: options)
-        case .ecmwf_ifs:
-            return await Era5Reader(reader: GenericReaderCached<CdsDomain, Era5Variable>(reader: try GenericReader<CdsDomain, Era5Variable>(domain: .ecmwf_ifs, position: position, options: options)), options: options)
-        case .ecmwf_ifs025:
-            return try await EcmwfReader(domain: .ifs025, gridpoint: position, options: options)
-        case .era5_seamless:
-            let era5land = try await GenericReader<CdsDomain, Era5Variable>(domain: .era5_land, position: position, options: options)
-            guard
-                let era5 = try await GenericReader<CdsDomain, Era5Variable>(domain: .era5, lat: era5land.modelLat, lon: era5land.modelLon, elevation: era5land.targetElevation, mode: .nearest, options: options)
-            else {
-                // Not possible
-                throw ForecastapiError.noDataAvailableForThisLocation
-            }
-            return Era5Reader<GenericReaderMixerSameDomain<GenericReaderCached<CdsDomain, Era5Variable>>>(reader: GenericReaderMixerSameDomain(reader: [GenericReaderCached(reader: era5), GenericReaderCached(reader: era5land)]), options: options)
-        }
     }
 
     func getReader(targetGridDomain: TargetGridDomain, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> any GenericReaderProtocol {

@@ -1,6 +1,7 @@
 import Foundation
 import Vapor
 import OmFileFormat
+import OmFileIO
 import SwiftNetCDF
 
 struct NetCDFData<D: DataProtocol> {
@@ -48,6 +49,7 @@ struct MfWaveDownload: AsyncCommand {
     }
 
     func run(using context: CommandContext, signature: Signature) async throws {
+        let uploadQueues = await context.application.s3SyncManager.getQueues(bucketsOpt: signature.uploadS3Bucket)
         let domain = try MfWaveDomain.load(rawValue: signature.domain)
 
         let nConcurrent = signature.concurrent ?? 1
@@ -61,9 +63,9 @@ struct MfWaveDownload: AsyncCommand {
             for year in runs.groupedPreservedOrder(by: { $0.toComponents().year }) {
                 let handles = try await year.values.asyncFlatMap { run in
                     logger.info("Downloading domain '\(domain.rawValue)' run '\(run.iso8601_YYYY_MM_dd_HH_mm)'")
-                    return try await download(application: context.application, domain: domain, run: run, onlyTides: signature.onlyTides, uploadS3Bucket: nil)
+                    return try await download(application: context.application, domain: domain, run: run, onlyTides: signature.onlyTides, uploadQueues: [])
                 }
-                try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: nil, handles: handles, concurrent: nConcurrent, writeUpdateJson: false, uploadS3Bucket: nil, uploadS3OnlyProbabilities: false)
+                try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: nil, handles: handles, concurrent: nConcurrent, writeUpdateJson: false, uploadQueues: [])
             }
             return
         }
@@ -71,19 +73,19 @@ struct MfWaveDownload: AsyncCommand {
         let run = try signature.run.flatMap(Timestamp.fromRunHourOrYYYYMMDD) ?? domain.lastRun
         logger.info("Downloading domain '\(domain.rawValue)' run '\(run.iso8601_YYYY_MM_dd_HH_mm)'")
 
-        let handles = try await download(application: context.application, domain: domain, run: run, onlyTides: signature.onlyTides, uploadS3Bucket: signature.uploadS3Bucket)
-        try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadS3Bucket: signature.uploadS3Bucket, uploadS3OnlyProbabilities: false)
+        let handles = try await download(application: context.application, domain: domain, run: run, onlyTides: signature.onlyTides, uploadQueues: uploadQueues)
+        try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: uploadQueues)
     }
 
     /// Download all timesteps and preliminarily covnert it to compressed files
-    func download(application: Application, domain: MfWaveDomain, run: Timestamp, onlyTides: Bool, uploadS3Bucket: String?) async throws -> [GenericVariableHandle] {
+    func download(application: Application, domain: MfWaveDomain, run: Timestamp, onlyTides: Bool, uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
         let logger = application.logger
         try FileManager.default.createDirectory(atPath: domain.downloadDirectory, withIntermediateDirectories: true)
 
         Process.alarm(seconds: 6 * 3600)
         defer { Process.alarm(seconds: 0) }
 
-        let curl = Curl(logger: logger, client: application.dedicatedHttpClient)
+        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, missingFileTimeout: domain == .mfcurrents ? 600 : nil)
         let nx = domain.grid.nx
         let ny = domain.grid.ny
 
@@ -189,7 +191,13 @@ struct MfWaveDownload: AsyncCommand {
                 if onlyTides && !url.contains("MOL") {
                     continue
                 }
-                let memory = try await curl.downloadInMemoryAsync(url: url, minSize: 1024 * 1024)
+                let memory: ByteBuffer
+                do {
+                    memory = try await curl.downloadInMemoryAsync(url: url, minSize: 1024 * 1024)
+                } catch CurlError.fileNotFound where domain == .mfcurrents {
+                    logger.warning("Skipping file still missing after 10 minutes: \(url)")
+                    continue
+                }
                 guard let nc = try NetCDF.open(memory: memory) else {
                     fatalError("Could not open netcdf from memory")
                 }
@@ -230,7 +238,7 @@ struct MfWaveDownload: AsyncCommand {
                                     return $0.isNaN ? Float(0) : -999
                                 }
                                 try domain.surfaceElevationFileOm.createDirectory()
-                                try elevation.writeOmFile2D(file: domain.surfaceElevationFileOm.getFilePath(), grid: domain.grid, createNetCdf: false)
+                                try await elevation.writeStaticOmFile(file: domain.surfaceElevationFileOm, grid: domain.grid, application: application, uploadQueues: uploadQueues)
                             }
                             try await writer.write(time: timestamp, member: 0, variable: variable, data: data)
                         }
@@ -261,14 +269,14 @@ struct MfWaveDownload: AsyncCommand {
                                 return $0.isNaN ? Float(0) : -999
                             }
                             try domain.surfaceElevationFileOm.createDirectory()
-                            try elevation.writeOmFile2D(file: domain.surfaceElevationFileOm.getFilePath(), grid: domain.grid, createNetCdf: false)
+                            try await elevation.writeStaticOmFile(file: domain.surfaceElevationFileOm, grid: domain.grid, application: application, uploadQueues: uploadQueues)
                         }
                         try await writer.write(time: timestamp, member: 0, variable: variable, data: data)
                     }
                 }
             }
         }
-        let handles = try await writer.finalise(application: application, completed: true, validTimes: nil, uploadS3Bucket: uploadS3Bucket)
+        let handles = try await writer.finalise(application: application, completed: true, validTimes: nil, uploadQueues: uploadQueues)
         await curl.printStatistics()
         return handles
     }
@@ -290,8 +298,8 @@ extension MfWaveDomain {
         case .mfcurrents:
             // https://s3.waw3-1.cloudferro.com/mdl-native-14/native/GLOBAL_ANALYSISFORECAST_PHY_001_024/cmems_mod_glo_phy_anfc_merged-uv_PT1H-i_202211/2024/06/SMOC_20240606_R20240607.nc
             return [
-                "\(server)GLOBAL_ANALYSISFORECAST_PHY_001_024/cmems_mod_glo_phy_anfc_merged-sl_PT1H-i_202411/\(r.year)/\(rMM)/MOL_\(step.format_YYYYMMdd)_R\(run.format_YYYYMMdd).nc",
-                "\(server)GLOBAL_ANALYSISFORECAST_PHY_001_024/cmems_mod_glo_phy_anfc_merged-uv_PT1H-i_202211/\(r.year)/\(rMM)/SMOC_\(step.format_YYYYMMdd)_R\(run.format_YYYYMMdd).nc"
+                "\(server)GLOBAL_ANALYSISFORECAST_PHY_001_024/cmems_mod_glo_phy_anfc_merged-uv_PT1H-i_202211/\(r.year)/\(rMM)/SMOC_\(step.format_YYYYMMdd)_R\(run.format_YYYYMMdd).nc",
+                "\(server)GLOBAL_ANALYSISFORECAST_PHY_001_024/cmems_mod_glo_phy_anfc_merged-sl_PT1H-i_202411/\(r.year)/\(rMM)/MOL_\(step.format_YYYYMMdd)_R\(run.format_YYYYMMdd).nc"
             ]
         case .mfsst:
             /// Only hindcast available after 7 days

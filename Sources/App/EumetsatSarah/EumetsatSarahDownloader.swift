@@ -1,12 +1,13 @@
 import Vapor
 import SwiftNetCDF
 import AsyncHTTPClient
+import OmFileIO
 
 /**
  Important: SARAH-3 data originally uses instantaneous solar radiation values. However, each line has a scan time offset of 0-15 minutes.
  In Europe the offset is closer to 15 minutes.
  
- OpenMeteo corrects this scan time offset and stores backwards averaged 30 minutes values.
+ OpenMeteo stores the snapshot for scan start T as the backwards average ending at T + 30 minutes.
  */
 struct EumetsatSarahDownload: AsyncCommand {
     struct Signature: CommandSignature {
@@ -43,6 +44,7 @@ struct EumetsatSarahDownload: AsyncCommand {
     }
 
     func run(using context: CommandContext, signature: Signature) async throws {
+        let uploadQueues = await context.application.s3SyncManager.getQueues(bucketsOpt: signature.uploadS3Bucket)
         let logger = context.application.logger
         let domain = try EumetsatSarahDomain.load(rawValue: signature.domain)
         let nConcurrent = signature.concurrent ?? 1
@@ -60,20 +62,20 @@ struct EumetsatSarahDownload: AsyncCommand {
             for (_, runs) in timerange.groupedPreservedOrder(by: { $0.timeIntervalSince1970 / chunkDt }) {
                 logger.info("Downloading runs \(runs.iso8601_YYYYMMdd)")
                 let handles = try await runs.asyncFlatMap { run in
-                    return try await downloadRun(application: context.application, run: run, domain: domain, api: api, variables: variables)
+                    return try await downloadRun(application: context.application, run: run, domain: domain, api: api, variables: variables, uploadQueues: [])
                 }
-                try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: runs[0], handles: handles, concurrent: nConcurrent, writeUpdateJson: false, uploadS3Bucket: nil, uploadS3OnlyProbabilities: false)
+                try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: runs[0], handles: handles, concurrent: nConcurrent, writeUpdateJson: false, uploadQueues: [])
             }
             return
         }
 
         let api = EumetsatApiDownloader(application: context.application, key: apiKey, secret: apiSecret, deadLineHours: 3)
         let run = try signature.run.flatMap(Timestamp.fromRunHourOrYYYYMMDD) ?? Timestamp.now().with(hour: 0).subtract(days: 2)
-        let handles = try await downloadRun(application: context.application, run: run, domain: domain, api: api, variables: variables)
-        try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadS3Bucket: signature.uploadS3Bucket, uploadS3OnlyProbabilities: false)
+        let handles = try await downloadRun(application: context.application, run: run, domain: domain, api: api, variables: variables, uploadQueues: uploadQueues)
+        try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: uploadQueues)
     }
 
-    fileprivate func downloadRun(application: Application, run: Timestamp, domain: EumetsatSarahDomain, api: EumetsatApiDownloader, variables: [EumetsatSarahVariable]) async throws -> [GenericVariableHandle] {
+    fileprivate func downloadRun(application: Application, run: Timestamp, domain: EumetsatSarahDomain, api: EumetsatApiDownloader, variables: [EumetsatSarahVariable], uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
         let logger = application.logger
 
         // Download meta data for elevation and scan time offsets
@@ -94,7 +96,10 @@ struct EumetsatSarahDownload: AsyncCommand {
             /// time difference of the acquisition time since 2006 onwards (SEVIRI) to the time provided in the instantaneous data files
             /// time difference of the acquisition time during 1983-2005 (MVIRI) to the time provided in the instantaneous data files
             let timeDifferenceKey = run >= Timestamp(2006, 1, 1) ? "time_difference_SEVIRI" : "time_difference_MVIRI"
-            guard let timeDifference = try nc.getVariable(name: timeDifferenceKey)?.asType(Double.self)?.read().map({ $0 <= -999 ? Double.nan : $0 }) else {
+            // The output label is one step after scan start. Express acquisition offsets relative
+            // to that label so the solar geometry still uses the original observation time.
+            let labelShiftHours = Double(domain.dtSeconds) / 3600
+            guard let timeDifference = try nc.getVariable(name: timeDifferenceKey)?.asType(Double.self)?.read().map({ $0 <= -999 ? Double.nan : $0 - labelShiftHours }) else {
                 fatalError("Could not read \(timeDifferenceKey)")
             }
             return (elevation, landMask, timeDifference)
@@ -107,7 +112,7 @@ struct EumetsatSarahDownload: AsyncCommand {
             let elevation: [Float] = meta.elevation.enumerated().map { i, value in
                 return meta.timeDifference[i].isNaN ? .nan : meta.landMask[i] == 0 ? -999 : Float(value)
             }
-            try elevation.writeOmFile2D(file: elevationFile.getFilePath(), grid: domain.grid, createNetCdf: false)
+            try await elevation.writeStaticOmFile(file: domain.surfaceElevationFileOm, grid: domain.grid, application: application, uploadQueues: uploadQueues, createNetCdf: false)
         }
 
         return try await variables.asyncMap({ variable -> GenericVariableHandle in
@@ -117,13 +122,15 @@ struct EumetsatSarahDownload: AsyncCommand {
             let memory = try await api.download(url: url)
             let (time, data) = try memory.readNetcdf(name: variable.eumetsatName)
             var dataFastTime = Array2DFastSpace(data: data, nLocations: domain.grid.count, nTime: time.count).transpose().data
+            // A snapshot scanned after T belongs to (T, T + 30 min], labelled T + 30 min.
+            // Use the same start for averaging and storage, including the next day's midnight.
+            let outputStart = time[0].add(domain.dtSeconds)
 
             // Transform instant solar radiation values to backwards averaged values
             // Instant values have a scan time difference which needs to be corrected for
             if variable == .direct_radiation || variable == .shortwave_radiation {
                 let start = DispatchTime.now()
-                let timerange = TimerangeDt(start: run, nTime: time.count, dtSeconds: domain.dtSeconds)
-                // Note: `timeDifference` is negative. Therefore we do not need to forward project timestamps
+                let timerange = TimerangeDt(start: outputStart, nTime: time.count, dtSeconds: domain.dtSeconds)
                 Zensun.instantaneousSolarRadiationToBackwardsAverages(
                     timeOrientedData: &dataFastTime,
                     grid: domain.grid,
@@ -139,7 +146,7 @@ struct EumetsatSarahDownload: AsyncCommand {
             let fn = try writer.writeTemporary(compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, all: dataFastTime)
             return try await GenericVariableHandle(
                 variable: variable,
-                time: time[0],
+                time: outputStart,
                 member: 0,
                 fn: fn,
                 domain: domain

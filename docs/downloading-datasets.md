@@ -1,3 +1,48 @@
+# Downloading Weather Models
+Open-Meteo fetches raw weather data from national weather services and transforms it into a highly optimized time-series database. The Open-Meteo database is distributed as open-data through an [AWS Open-Data Sponsorship](https://github.com/open-meteo/open-data). For details on downloading raw weather forecasts from national weather services, refer to the [downloading datasets documentation](./downloading-datasets.md).
+
+As illustrated earlier, the `sync` command enables the direct download of the Open-Meteo weather database from AWS S3. It requires two arguments:
+1. One or more weather model, such as `ecmwf_ifs025` or `dwd_icon,dwd_icon_eu,dwd_icon_d2`
+2. A list of weather variables, for example, `temperature_2m,relative_humidity_2m,wind_u_component_10m,wind_v_component_10m`
+
+Please refer to the [Weather API tutorial](https://github.com/open-meteo/open-data/tree/main/tutorial_weather_api) for more more information.
+
+
+### Automatic Data Synchronization  
+
+The prebuilt Ubuntu images automatically install a synchronization service. Modify the configuration in /etc/default/openmeteo-api.env:
+```
+[...]
+
+SYNC_ENABLED=true
+SYNC_APIKEY=
+SYNC_SERVER=
+SYNC_PAST_DAYS=3
+SYNC_DOMAINS=dwd_icon,ncep_gfs013,...
+SYNC_VARIABLES=temperature_2m,dew_point_2m,relative_humidity_2m,...
+SYNC_REPEAT_INTERVAL=5
+```
+
+Restart and monitor the sync service with:
+```bash
+sudo systemctl status openmeteo-sync
+sudo systemctl restart openmeteo-sync
+sudo journalctl -u openmeteo-sync.service
+```
+
+To automate the removal of older data, use the following cronjobs:
+
+```
+# Remove pressure level data after 10 days
+0 * * * * find /var/lib/openmeteo-api/data/ -type f -name "chunk_*" -wholename "*hPa*" -mtime +10 -delete
+
+# Remove surface level data after 90 days
+5 * * * * find /var/lib/openmeteo-api/data/ -type f -name "chunk_*" -mtime +90 -delete
+```
+
+
+
+
 ## Downloading datasets
 Because data is consumed from different national weather services with different open-data servers and update times, many different downloaders are available.
 
@@ -10,7 +55,8 @@ Usage: /usr/local/bin/openmeteo-api <command>
 Commands:
                     benchmark Benchmark Open-Meteo core functions like data manipulation and compression
                    convert-om Convert between om file format version or convert to NetCDF
-                     download Download a specified icon model run
+                     download Download a specified DWD ICON or AICON model run
+                 download-dwd Alias for the DWD downloader
                  download-bom Download a specified Bom model run
                 download-cams Download global and european CAMS air quality forecasts
                 download-chmi Download ČHMÚ ALADIN Czech model
@@ -97,10 +143,17 @@ Flags:
   skip-existing
 ```
 
-### ECMWF IFS
-For the ECMWF API, only one domain is available with runs at `00,06,12,18`. Currently it is not supported to only download a subset of weather variables, but all variables need to be downloaded.
+### ECMWF IFS and AIFS
+To download ECMWF forecasts, run `<exe> download-ecmwf --domain ifs025 --run 00`. Ensemble domains include `ifs025_ensemble` and `aifs025_ensemble`, with runs at `00,06,12,18`. Use `--only-variables temperature_2m,precipitation` to select variables.
 
-To download ECMWF forecasts, run the binary with arguments `<exe> download-ecmwf --domain ifs025 --run 00`.
+Select an [ECMWF Open Data cloud mirror](https://www.ecmwf.int/en/forecasts/datasets/open-data) with `--source ecmwf|aws|azure|google` (default: `ecmwf`):
+
+```sh
+<exe> download-ecmwf --domain ifs025_ensemble --source azure --run 00 --concurrent 4
+<exe> download-ecmwf --domain aifs025_ensemble --source google --run 00 --concurrent 4
+```
+
+Use `--server https://example.com/forecasts/` for a custom root URL instead of `--source`. Only `data.ecmwf.int` uses multiple ranges per request; all other servers use separate range requests. Direct URLs to the public ECMWF Azure container also obtain tokens automatically.
 
 
 ### ERA5

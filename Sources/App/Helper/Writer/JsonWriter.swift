@@ -2,7 +2,7 @@ import Foundation
 import Vapor
 
 extension AsyncBodyStreamWriter {
-    /// Execute async code and capture any errors. In case of error, print the error to the output stream
+    /// Try to send a diagnostic before failing the stream with the original error.
     func submit(concurrencySlot: Int?, logger: Logger, _ task: @escaping () async throws -> Void) async throws {
         if let concurrencySlot {
             try await ConcurrencyGroupLimiter.instance.wait(slot: concurrencySlot, maxConcurrent: .max, maxConcurrentHard: .max)
@@ -16,13 +16,10 @@ extension AsyncBodyStreamWriter {
             if let concurrencySlot {
                 await ConcurrencyGroupLimiter.instance.release(slot: concurrencySlot)
             }
+            OmMetrics.streamingErrors.record(error)
             logger.info("Error during streaming. Error \(error)")
-            do {
-                try await write(.buffer(.init(string: "Unexpected error while streaming data: \(error)")))
-                try await write(.end)
-            } catch {
-                logger.info("Error during streaming end. Error \(error)")
-            }
+            try? await write(.buffer(.init(string: "Unexpected error while streaming data: \(error)")))
+            try await write(.error(error))
         }
     }
 }
@@ -34,7 +31,7 @@ extension ForecastapiResult {
      Memory footprint is therefore much smaller and fits better into L2/L3 caches.
      Additionally code is fully async, to not block the a thread for almost a second to generate a JSON response...
      */
-    func toJsonResponse(fixedGenerationTime: Double?, concurrencySlot: Int?, logger: Logger) throws -> Response {
+    func toJsonResponse(fixedGenerationTime: Double?, concurrencySlot: Int?, prefetchLookAhead: Int = OpenMeteo.prefetchLookAhead, logger: Logger) throws -> Response {
         // First excution outside stream, to capture potential errors better
         // var first = try self.first?()
         let response = Response(body: .init(asyncStream: { writer in
@@ -50,6 +47,9 @@ extension ForecastapiResult {
                 }
                 first = nil*/
                 for (i, location) in results.enumerated() {
+                    if prefetchLookAhead > 0, prefetchLookAhead < results.count - i {
+                        try await prefetchLocation(at: i + prefetchLookAhead)
+                    }
                     if i != 0 {
                         b.buffer.writeString(",")
                     }
@@ -79,7 +79,7 @@ extension ForecastapiResult.PerLocation {
         let generationTimeMs = fixedGenerationTime ?? (Date().timeIntervalSince(generationTimeStart) * 1000)
 
         b.buffer.writeString("""
-        {"latitude":\(first.latitude),"longitude":\(first.longitude),"generationtime_ms":\(generationTimeMs),"utc_offset_seconds":\(utc_offset_seconds),"timezone":"\(timezone.identifier)","timezone_abbreviation":"\(timezone.abbreviation)"
+        {"latitude":\(first.latitude.isFinite ? "\(first.latitude)" : "null"),"longitude":\(first.longitude.isFinite ? "\(first.longitude)" : "null"),"generationtime_ms":\(generationTimeMs),"utc_offset_seconds":\(utc_offset_seconds),"timezone":"\(timezone.identifier)","timezone_abbreviation":"\(timezone.abbreviation)"
         """)
         if let elevation = first.elevation, elevation.isFinite {
             b.buffer.writeString(",\"elevation\":\(elevation)")

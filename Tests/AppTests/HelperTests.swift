@@ -5,6 +5,25 @@ import NIO
 // import Vapor
 
 @Suite struct HelperTests {
+    @Test(arguments: [3, 6])
+    func splitPrecipitationKeepsTraceRain(intervalHours: Int) {
+        let run = Timestamp(2026, 11, 26)
+        let native = TimerangeDt(start: run, nTime: 3, dtSeconds: intervalHours * 3600)
+        let hourly = TimerangeDt(start: run.add(hours: 1), nTime: intervalHours * 2, dtSeconds: 3600)
+        let precipitation: [Float] = [0, 0.3, .nan]
+        let snowfallWater: [Float] = [0, 0.2, 0]
+        let hourlyPrecipitation = precipitation.backwardsSum(timeOld: native, timeNew: hourly)
+        let hourlySnowfallWater = snowfallWater.backwardsSum(timeOld: native, timeNew: hourly)
+        let rain = zip(hourlyPrecipitation, hourlySnowfallWater).map { max($0 - $1, 0) }
+
+        #expect(abs(hourlyPrecipitation.prefix(intervalHours).reduce(0, +) - 0.3) < 0.000001)
+        #expect(abs(rain.prefix(intervalHours).reduce(0, +) - 0.1) < 0.000001)
+        let formatted = rain.prefix(intervalHours).map { $0.formatted(decimals: SiUnit.millimetre.significantDigits) }
+        #expect(formatted == Array(repeating: intervalHours == 6 ? "0.02" : "0.03", count: intervalHours))
+        let missingRainStaysMissing = rain.suffix(intervalHours).allSatisfy(\.isNaN)
+        #expect(missingRainStaysMissing)
+    }
+
     @Test func mapStream() async {
         let a = (0..<100).map { $0 }
         let res = try! await a.mapStream(nConcurrent: 4) {
@@ -84,7 +103,7 @@ import NIO
         let index = try buffer.readEcmwfIndexEntries()
         #expect(index.count == 6)
         let range = index.indexToRange()[0]
-        #expect(range.range == "0-3857388")
+        #expect(range.range == "0-3857387")
         #expect(range.minSize == 3857388)
 
         var buffer2 = ByteBuffer()
@@ -99,7 +118,7 @@ import NIO
         let index2 = try buffer2.readEcmwfIndexEntries()
         #expect(index2.count == 6)
         let range2 = index2.indexToRange()[0]
-        #expect(range2.range == "0-812043,812044-2639250,2639249-3248317,3248319-3857388")
+        #expect(range2.range == "0-812042,812044-2639249,2639249-3248316,3248319-3857387")
         #expect(range2.minSize == 3857386)
     }
 
@@ -133,5 +152,8 @@ import NIO
         #expect(bytes4 == Int(0.5 * 1024 * 1024 * 1024 * 1024))
         let bytes5 = try ByteSizeParser.parseSizeStringToBytes("3.25MB")
         #expect(bytes5 == Int(3.25 * 1024 * 1024))
+        for value in ["nanMB", "infKB", "1e100TB", "-1e100GB"] {
+            #expect(throws: ByteSizeParserError.self) { try ByteSizeParser.parseSizeStringToBytes(value) }
+        }
     }
 }

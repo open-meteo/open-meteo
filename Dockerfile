@@ -48,6 +48,8 @@ RUN ENABLE_PARQUET=TRUE MARCH_SKYLAKE=TRUE swift build -c release
 #
 FROM drmrbrewer/docker-container-run:latest
 
+ENV ICU_TIMEZONE_FILES_DIR=/usr/share/zoneinfo-icu/44/le
+
 # Create a openmeteo user and group with /root as its home directory
 #
 # MRB commented this out... need to do everything as root...

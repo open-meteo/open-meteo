@@ -1,4 +1,6 @@
+import OmFileIO
 import Foundation
+import Vapor
 
 
 /// Thread safe storage for downloading GRIB messages. Can be used to post process data.
@@ -42,6 +44,13 @@ actor VariablePerMemberStorage<V: Hashable & Sendable> {
     
     func remove(variable: V, timestamp: Timestamp, member: Int) -> Array2D? {
         return remove(.init(variable: variable, timestamp: timestamp, member: member))
+    }
+
+    /// Remove a field atomically while retaining metadata carried by its variable key.
+    func remove(timestamp: Timestamp, member: Int, matching: (V) -> Bool) -> (variable: V, data: Array2D)? {
+        guard let key = data.keys.first(where: { $0.timestamp == timestamp && $0.member == member && matching($0.variable) }),
+              let array = data.removeValue(forKey: key) else { return nil }
+        return (key.variable, array)
     }
 
     func remove(_ variable: VariableAndMember) -> Array2D? {
@@ -140,7 +149,7 @@ extension VariablePerMemberStorage {
     /// Generate elevation file
     /// - `elevation`: in metres
     /// - `landMask` 0 = sea, 1 = land. Fractions below 0.5 are considered sea.
-    func generateElevationFile(elevation: V, landmask: V, domain: GenericDomain) throws {
+    func generateElevationFile(elevation: V, landmask: V, domain: GenericDomain, application: Application, uploadQueues: [S3UploadQueue]) async throws {
         let elevationFile = domain.surfaceElevationFileOm
         if FileManager.default.fileExists(atPath: elevationFile.getFilePath()) {
             return
@@ -164,7 +173,7 @@ extension VariablePerMemberStorage {
         try Array2D(data: elevation, nx: domain.grid.nx, ny: domain.grid.ny).writeNetcdf(filename: domain.surfaceElevationFileOm.getFilePath().replacingOccurrences(of: ".om", with: ".nc"))
         #endif
 
-        try elevation.writeOmFile2D(file: elevationFile.getFilePath(), grid: domain.grid, createNetCdf: false)
+        try await elevation.writeStaticOmFile(file: elevationFile, grid: domain.grid, application: application, uploadQueues: uploadQueues)
     }
     
     /// Lower freezing level or snowfall height below grid-cell elevation to adjust data to mixed terrain

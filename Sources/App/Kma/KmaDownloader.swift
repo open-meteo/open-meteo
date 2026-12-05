@@ -2,6 +2,7 @@ import Foundation
 import Vapor
 @preconcurrency import SwiftEccodes
 import OmFileFormat
+import OmFileIO
 
 struct KmaDownload: AsyncCommand {
     struct Signature: CommandSignature {
@@ -25,6 +26,9 @@ struct KmaDownload: AsyncCommand {
 
         @Option(name: "server", short: "c", help: "Server prefix")
         var server: String?
+        
+        @Flag(name: "skip-timeseries")
+        var skipTimeseries: Bool
     }
 
     var help: String {
@@ -32,6 +36,7 @@ struct KmaDownload: AsyncCommand {
     }
 
     func run(using context: CommandContext, signature: Signature) async throws {
+        let uploadQueues = await context.application.s3SyncManager.getQueues(bucketsOpt: signature.uploadS3Bucket)
         disableIdleSleep()
         let start = DispatchTime.now()
         let logger = context.application.logger
@@ -46,14 +51,14 @@ struct KmaDownload: AsyncCommand {
         guard let server = signature.server else {
             fatalError("Option server is required")
         }
-        try await downloadElevation(application: context.application, domain: domain, run: run, server: server)
-        let handles = try await download(application: context.application, domain: domain, run: run, concurrent: nConcurrent, maxForecastHour: signature.maxForecastHour, server: server, uploadS3Bucket: signature.uploadS3Bucket)
+        try await downloadElevation(application: context.application, domain: domain, run: run, server: server, uploadQueues: uploadQueues)
+        let handles = try await download(application: context.application, domain: domain, run: run, concurrent: nConcurrent, maxForecastHour: signature.maxForecastHour, server: server, uploadQueues: uploadQueues)
 
-        try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadS3Bucket: signature.uploadS3Bucket, uploadS3OnlyProbabilities: false)
+        try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: uploadQueues, generateTimeSeries: !signature.skipTimeseries)
         logger.info("Finished in \(start.timeElapsedPretty())")
     }
 
-    func downloadElevation(application: Application, domain: KmaDomain, run: Timestamp, server: String) async throws {
+    func downloadElevation(application: Application, domain: KmaDomain, run: Timestamp, server: String, uploadQueues: [S3UploadQueue]) async throws {
         let surfaceElevationFileOm = domain.surfaceElevationFileOm
         if FileManager.default.fileExists(atPath: surfaceElevationFileOm.getFilePath()) {
             return
@@ -67,13 +72,13 @@ struct KmaDownload: AsyncCommand {
         let urlLand = "\(server)\(domain.filePrefix)_v070_land_unis_h000.\(run.format_YYYYMMddHH).gb2"
         /// fraction 0=sea, 1=land
         let landmask = try await ftp.get404Retry(logger: logger, url: urlLand).withUnsafeBytes({
-            let message = try SwiftEccodes.getMessages(memory: $0, multiSupport: true)[0]
+            let message = try GribAsyncStreamHelper.decodeMessages(memory: $0)[0]
             return try message.to2D(nx: grid.nx, ny: grid.ny, shift180LongitudeAndFlipLatitudeIfRequired: true)
         })
 
         let urlElevation = "\(server)\(domain.filePrefix)_v070_dist_unis_h000.\(run.format_YYYYMMddHH).gb2"
         var elevation = try await ftp.get404Retry(logger: logger, url: urlElevation).withUnsafeBytes({
-            let message = try SwiftEccodes.getMessages(memory: $0, multiSupport: true)[0]
+            let message = try GribAsyncStreamHelper.decodeMessages(memory: $0)[0]
             return try message.to2D(nx: grid.nx, ny: grid.ny, shift180LongitudeAndFlipLatitudeIfRequired: true)
         })
 
@@ -83,10 +88,10 @@ struct KmaDownload: AsyncCommand {
             }
         }
 
-        try elevation.array.data.writeOmFile2D(file: surfaceElevationFileOm.getFilePath(), grid: domain.grid, createNetCdf: false)
+        try await elevation.array.data.writeStaticOmFile(file: domain.surfaceElevationFileOm, grid: domain.grid, application: application, uploadQueues: uploadQueues, createNetCdf: false)
     }
 
-    func download(application: Application, domain: KmaDomain, run: Timestamp, concurrent: Int, maxForecastHour: Int?, server: String, uploadS3Bucket: String?) async throws -> [GenericVariableHandle] {
+    func download(application: Application, domain: KmaDomain, run: Timestamp, concurrent: Int, maxForecastHour: Int?, server: String, uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
         let logger = application.logger
         let deadLineHours = Double(6)
         Process.alarm(seconds: Int(deadLineHours + 0.5) * 3600)
@@ -123,7 +128,7 @@ struct KmaDownload: AsyncCommand {
                 let url = "\(server)\(domain.filePrefix)_v070_\(kmaName)_unis_h\(fHHH).\(run.format_YYYYMMddHH).gb2"
                 let data = try await ftp.get404Retry(logger: logger, url: url)
                 let array2d = try data.withUnsafeBytes({
-                    let message = try SwiftEccodes.getMessages(memory: $0, multiSupport: true)[0]
+                    let message = try GribAsyncStreamHelper.decodeMessages(memory: $0)[0]
                     // try message.debugGrid(grid: grid, flipLatidude: true, shift180Longitude: true)
                     // fatalError()
                     var array2d = try message.to2D(nx: nx, ny: ny, shift180LongitudeAndFlipLatitudeIfRequired: true)
@@ -184,7 +189,7 @@ struct KmaDownload: AsyncCommand {
                 try await inMemory.sumUp(var1: .precipitation, var2: .snowfall_water_equivalent, outVariable: KmaSurfaceVariable.precipitation, writer: writer)
             }
             let completed = i == timestamps.count - 1
-            return try await writer.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadS3Bucket: uploadS3Bucket)
+            return try await writer.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadQueues: uploadQueues)
         }
     }
 }

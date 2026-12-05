@@ -21,9 +21,6 @@ protocol GenericDomain: Sendable {
     /// How often a domain is updated in seconds. `3600` for updates every hour
     var updateIntervalSeconds: Int { get }
 
-    /// If true, domain has yearly files
-    var hasYearlyFiles: Bool { get }
-
     /// If present, the timerange that is available in a master file
     var masterTimeRange: Range<Timestamp>? { get }
 
@@ -38,9 +35,16 @@ protocol GenericDomain: Sendable {
     
     /// Whether to generate regular database ./data
     var generateTimeSeries: Bool { get }
+
+    /// Whether metadata exists for the requested run. Invalid metadata must throw.
+    func isRunAvailable(run: Timestamp) async throws -> Bool
 }
 
 extension GenericDomain {
+    func isRunAvailable(run: Timestamp) async throws -> Bool {
+        try await domainRegistry.getFullRunMeta(run: run) != nil
+    }
+
     var generateFullRun: Bool {
         return countEnsembleMember == 1
     }
@@ -65,40 +69,32 @@ extension GenericDomain {
     }
 
     /// The the file containing static information for elevation of soil types
-    func getStaticFile(type: ReaderStaticVariable, httpClient: HTTPClient?, logger: Logger) async -> (any OmFileReaderArrayProtocol<Float>)? {
+    func getStaticFile(type: ReaderStaticVariable) async -> (any OmFileReaderArrayProtocol<Float>)? {
         guard let domainRegistryStatic else {
             return nil
         }
         switch type {
         case .soilType:
-            return try? await RemoteFileManager.instance.get(
-                file: OmFileType.staticFile(domain: domainRegistryStatic, variable: "soil_type", chunk: nil),
-                client: httpClient,
-                logger: logger
+            return try? await OmFileSystemManager.instance.get(
+                file: OmFileType.staticFile(domain: domainRegistryStatic, variable: "soil_type", chunk: nil)
             )?.reader
         case .elevation:
-            return try? await RemoteFileManager.instance.get(
-                file: OmFileType.staticFile(domain: domainRegistryStatic, variable: "HSURF", chunk: nil),
-                client: httpClient,
-                logger: logger
+            return try? await OmFileSystemManager.instance.get(
+                file: OmFileType.staticFile(domain: domainRegistryStatic, variable: "HSURF", chunk: nil)
             )?.reader
         }
     }
 
     /// Meta JSON for time-series data
-    func getMetaJson(client: HTTPClient?, logger: Logger) async throws -> ModelUpdateMetaJson? {
-        return try await RemoteFileManager.instance.get(
-            file: ModelUpdateMetaFile(domain: self.domainRegistry),
-            client: client,
-            logger: logger
+    func getMetaJson() async throws -> ModelUpdateMetaJson? {
+        return try await OmFileSystemManager.instance.get(
+            file: ModelUpdateMetaFile(domain: self.domainRegistry)
         )
     }
     
-    func getLatestFullRun(client: HTTPClient?, logger: Logger) async throws -> Timestamp? {
-        return try await RemoteFileManager.instance.get(
-            file: FullRunMetaFile.latest(self.domainRegistry),
-            client: client,
-            logger: logger
+    func getLatestFullRun() async throws -> Timestamp? {
+        return try await OmFileSystemManager.instance.get(
+            file: FullRunMetaFile.latest(self.domainRegistry)
         )?.reference_time.toTimestamp()
     }
 
@@ -126,6 +122,9 @@ protocol GenericVariable: GenericVariableMixable, Sendable, Hashable {
     /// Kind of interpolation for this variable. Used to interpolate from 1 to 3 hours
     var interpolation: ReaderInterpolation { get }
 
+    /// Whether the reader can produce this variable at the requested time resolution.
+    func supportsTimeRange(_ time: TimerangeDt) -> Bool
+
     /// SI unit of this variable
     var unit: SiUnit { get }
 
@@ -136,6 +135,9 @@ protocol GenericVariable: GenericVariableMixable, Sendable, Hashable {
     var storePreviousForecast: Bool { get }
 }
 
+extension GenericVariable {
+    func supportsTimeRange(_ time: TimerangeDt) -> Bool { true }
+}
 
 enum ReaderInterpolation {
     /// Simple linear interpolation
@@ -157,6 +159,9 @@ enum ReaderInterpolation {
     /// Take the next hour, and devide by `dt` to preserve sums like precipitation
     case backwards_sum
 
+    /// Maximum over preceding intervals; replicate backwards when interpolating finer output.
+    case backwards_max
+
     /// Replicate value backwards. E.g. min/max of previous hours
     case backwards
 
@@ -169,7 +174,7 @@ enum ReaderInterpolation {
             return 2
         case .solar_backwards_averaged, .solar_backwards_missing_not_averaged:
             return 2
-        case .backwards_sum, .backwards:
+        case .backwards_sum, .backwards_max, .backwards:
             return 1
         }
     }

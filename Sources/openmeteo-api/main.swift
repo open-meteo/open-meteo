@@ -21,13 +21,15 @@ do {
     try configure(app)
     try await app.execute()
     try await app.asyncShutdown()
+    ProcessExitStatus.shared.exitIfFailure()
 } catch let error as CommandError {
     fputs("\(error)\n", stderr)
+    exit(EXIT_FAILURE)
 } catch {
     let logger = Logger(label: "TopLevelError")
     logger.critical("Uncaught top-level error", metadata: [
         "type": "\(type(of: error))",
         "message": "\(error)"
     ])
-    exit(1)
+    exit(EXIT_FAILURE)
 }

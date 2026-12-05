@@ -1,4 +1,5 @@
 import Foundation
+import OmFileIO
 
 struct FullRunMetaJson: Codable {
     let reference_time: Date
@@ -14,15 +15,8 @@ struct FullRunMetaJson: Codable {
     
     // valid_times? Params like precipitation do not have the first step. Some MeteoFrance variables are also missing steps...
     
-    /// Use directory listing to get all variables. Model or pressure levels might be downloaded at a different time
-    private init?(domain: GenericDomain, run: Timestamp, validTimes: [Timestamp]) throws {
-        let path = "\(domain.dataRunDirectory!)\(run.format_directoriesYYYYMMddhhmm)/"
-        guard FileManager.default.fileExists(atPath: path) else {
-            print("Directory does not exist to generate FullRunMetaJson: \(path)")
-            return nil
-        }
-        let items = try FileManager.default.contentsOfDirectory(atPath: path)
-        self.variables = items.filter({$0.hasSuffix(".om")}).map({String($0.dropLast(3))})
+    private init?(domain: GenericDomain, run: Timestamp, validTimes: [Timestamp], variables: [String]) throws {
+        self.variables = variables
         self.reference_time = run.toDate()
         self.created_at = Date()
         self.temporal_resolution_seconds = domain.dtSeconds
@@ -30,8 +24,8 @@ struct FullRunMetaJson: Codable {
         self.valid_times = validTimes.map(\.iso8601_YYYY_MM_dd_HH_mmZ)
     }
     
-    static func write(domain: GenericDomain, run: Timestamp, validTimes: [Timestamp]) throws -> [(file: FullRunMetaFile, data: Data)] {
-        guard let meta = try FullRunMetaJson(domain: domain, run: run, validTimes: validTimes) else {
+    static func write(domain: GenericDomain, run: Timestamp, validTimes: [Timestamp], variables: [String]) throws -> [(file: FullRunMetaFile, data: Data)] {
+        guard let meta = try FullRunMetaJson(domain: domain, run: run, validTimes: validTimes, variables: variables) else {
             return []
         }
         let data = try meta.jsonEncodedData()
@@ -46,43 +40,35 @@ struct FullRunMetaJson: Codable {
     }
 }
 
-enum FullRunMetaFile: RemoteFileManageableJson {
+enum FullRunMetaFile/*: RemoteFileManageableJson*/ {
     typealias Value = FullRunMetaJson
     
     case latest(DomainRegistry)
     case run(DomainRegistry, Timestamp)
     
-    func revalidateEverySeconds(modificationTime: Timestamp?, now: Timestamp) -> Int {
+    /*func revalidateEverySeconds(modificationTime: Timestamp?, now: Timestamp) -> Int {
         switch self {
         case .latest(_):
             return 30
         case .run(_, let run):
             return modificationTime == nil ? 30 : run > now.subtract(hours: 24) ? 5*60 : 24*3600
         }
-    }
-    
-    func getFilePath() -> String {
-        let directory = OpenMeteo.dataRunDirectory ?? OpenMeteo.dataDirectory
+    }*/
+}
+
+extension FullRunMetaFile: OmFileManagable {
+    func getRelativeFilePathWithData() -> String {
         switch self {
         case .latest(let domainRegistry):
-            return "\(directory)\(domainRegistry.rawValue)/latest.json"
+            return "data_run/\(domainRegistry.rawValue)/latest.json"
         case .run(let domainRegistry, let run):
-            return "\(directory)\(domainRegistry.rawValue)/\(run.format_directoriesYYYYMMddhhmm)/meta.json"
+            return "data_run/\(domainRegistry.rawValue)/\(run.format_directoriesYYYYMMddhhmm)/meta.json"
         }
     }
     
-    func getRemoteUrl() -> String? {
-        switch self {
-        case .latest(let domain):
-            guard let directory = domain.remoteDataRunDirectory else {
-                return nil
-            }
-            return "\(directory)latest.json"
-        case .run(let domain, let run):
-            guard let directory = domain.remoteDataRunDirectory else {
-                return nil
-            }
-            return "\(directory)\(run.format_directoriesYYYYMMddhhmm)/meta.json"
-        }
-    }
+    typealias Payload = FullRunMetaJson
+}
+
+extension FullRunMetaJson: OmFilePayloadCodable {
+
 }

@@ -659,6 +659,7 @@ paths:
                 - meteoswiss_icon_ch2
                 - geosphere_seamless
                 - geosphere_arome_austria
+                - geosphere_claef_austria
       responses:
         '200':
           description: OK
@@ -691,7 +692,7 @@ paths:
                       time:
                         type: array
                         items:
-                          type: string
+                          type: [string, integer]
                       temperature_2m:
                         type: array
                         items:
@@ -3185,7 +3186,7 @@ paths:
                       time:
                         type: array
                         items:
-                          type: string
+                          type: [string, integer]
                       weather_code:
                         type: array
                         items:
@@ -3213,11 +3214,11 @@ paths:
                       sunrise:
                         type: array
                         items:
-                          type: string
+                          type: [string, integer]
                       sunset:
                         type: array
                         items:
-                          type: string
+                          type: [string, integer]
                       daylight_duration:
                         type: array
                         items:
@@ -3346,7 +3347,7 @@ paths:
                     type: object
                     properties:
                       time:
-                        type: string
+                        type: [string, integer]
                       interval:
                         type: integer
                       temperature_2m:
@@ -3433,7 +3434,7 @@ paths:
                       time:
                         type: array
                         items:
-                          type: string
+                          type: [string, integer]
                       temperature_2m:
                         type: array
                         items:
