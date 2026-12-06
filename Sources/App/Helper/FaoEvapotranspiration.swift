@@ -1,6 +1,10 @@
 ﻿import Foundation
 
 extension Meteorology {
+    /// FAO-56 Stefan–Boltzmann constant in MJ m⁻² K⁻⁴ day⁻¹.
+    private static let stefanBoltzmannDaily: Float = 4.903e-9
+
+    /// Stefan–Boltzmann constant in MJ m⁻² K⁻⁴ hour⁻¹.
     public static let boltzmanConstant = Float(0.20429166e-9)
 
     enum MaxAndMinOrMean {
@@ -140,7 +144,7 @@ extension Meteorology {
         let Rrel = extraTerrestrialRadiationMJSum <= 0 ? RrelApproximation : min(Rs / Rso, 1)
 
         /// net outgoing longwave radiation [MJ m-2 day-1]
-        let Rnl = boltzmanConstant * (powf(temperature2mCelsiusDailyMax + 273.16, 4) + powf(temperature2mCelsiusDailyMin + 273.16, 4)) / 2 * (0.34 - 0.14 * sqrt(ea)) * (1.35 * Rrel - 0.35)
+        let Rnl = stefanBoltzmannDaily * (powf(temperature2mCelsiusDailyMax + 273.16, 4) + powf(temperature2mCelsiusDailyMin + 273.16, 4)) / 2 * (0.34 - 0.14 * sqrt(ea)) * (1.35 * Rrel - 0.35)
 
         // radiation balance
         let Rn = Rns - Rnl
