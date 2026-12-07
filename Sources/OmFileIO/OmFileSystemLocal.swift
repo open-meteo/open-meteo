@@ -98,10 +98,10 @@ public enum OmFileSystemLocal {
         }
         
         /// Should be called before any access to its contents
-        public func updateIfRequired(force: Bool = false) {
+        public func updateIfRequired() {
             let now = Timestamp.now()
             lastAccessed = now
-            if force || lastRefresh.olderThan(seconds: OmFileSystemLocal.revalidateOnAccessInterval, now: now)  {
+            if lastRefresh.olderThan(seconds: OmFileSystemLocal.revalidateOnAccessInterval, now: now) {
                 forceUpdate()
             }
         }
