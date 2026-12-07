@@ -8,13 +8,19 @@ protocol GenericReaderMixerRaw: GenericReaderProtocol {
     associatedtype Reader: GenericReaderProtocol
 
     var reader: [Reader] { get }
-    init(reader: [Reader])
+    var smoothTransitions: (Reader.MixingVar, Int) -> Bool { get }
 }
 
 struct GenericReaderMixerSameVariableType<Reader: GenericReaderProtocol>: GenericReaderMixerRaw, GenericReaderProtocol {
     typealias MixingVar = Reader.MixingVar
 
     let reader: [Reader]
+    let smoothTransitions: (MixingVar, Int) -> Bool
+
+    init(reader: [Reader], smoothTransitions: @escaping (MixingVar, Int) -> Bool = { _, _ in true }) {
+        self.reader = reader
+        self.smoothTransitions = smoothTransitions
+    }
 }
 
 /// Mixes raw readers with different explicit variable schemas by their common raw names.
@@ -95,7 +101,7 @@ extension GenericReaderMixerRaw {
         // default case, just place new data in 1:1
         for r in reader.reversed() {
             let d = try await r.get(variable: variable, time: time)
-            result = result?.combined(withLowerPriority: d) ?? d
+            result = result?.combined(withLowerPriority: d, smoothTransitions: smoothTransitions(variable, time.dtSeconds)) ?? d
             if result?.data.containsNaN() == false {
                 break
             }
@@ -112,9 +118,9 @@ extension VariableOrDerived: GenericVariableMixable where Raw: GenericVariableMi
 
 extension DataAndUnit {
     /// Combines this higher-priority result with lower-priority data where needed.
-    func combined(withLowerPriority other: DataAndUnit) -> DataAndUnit {
+    func combined(withLowerPriority other: DataAndUnit, smoothTransitions: Bool = true) -> DataAndUnit {
         var data = self.data
-        if [.wmoCode, .dimensionless].contains(unit) {
+        if !smoothTransitions || [.wmoCode, .dimensionless].contains(unit) {
             data.integrateIfNaN(other.data)
         } else {
             data.integrateIfNaNSmooth(other.data)
