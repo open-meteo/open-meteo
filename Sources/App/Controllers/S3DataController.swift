@@ -326,6 +326,7 @@ struct S3DataController: RouteCollection {
             let modifiedDate = try req.headers.getXAmzMetaMtime() ?? .now()
             let ts = FileInfo.Timespec(seconds: Int(modifiedDate.timeIntervalSince1970), nanoseconds: 0)
             try await handle.setLastDataModificationTime(to: ts)
+            try await handle.synchronize()
             return modifiedDate
         }
         try await replicateSinglePut(req: req, body: body, lastModified: modifiedDate)
@@ -407,6 +408,7 @@ struct S3DataController: RouteCollection {
                     throw S3ApiError.partExceedsAllocatedFileSize
                 }
                 try await handle.write(contentsOf: body, toAbsoluteOffset: offset)
+                try await handle.synchronize()
             }
         } catch let error as FileSystemError where error.code == .notFound {
             throw S3ApiError.noSuchUpload
