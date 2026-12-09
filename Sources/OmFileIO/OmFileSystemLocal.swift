@@ -167,19 +167,14 @@ public enum OmFileSystemLocal {
                     String(cString: $0.assumingMemoryBound(to: CChar.self).baseAddress!)
                 }
                 guard isCacheableName(name) else { continue }
-                let entryInode = UInt64(entry.pointee.d_ino)
-                
-                var isDirectory = false
-                if entry.pointee.d_type == DT_DIR {
-                    isDirectory = true
-                } else if entry.pointee.d_type == DT_UNKNOWN {
-                    // We need to do an additional stat on this to see if it's really a directory or not.
-                    // This path should be uncommon.
-                    if let statBuf = fd.fileStats(at: &entry.pointee.d_name.0) {
-                        if (mode_t(statBuf.st_mode) & S_IFMT) == S_IFDIR {
-                            isDirectory = true
-                        }
-                    }
+                var entryInode = UInt64(entry.pointee.d_ino)
+                var isDirectory = entry.pointee.d_type == DT_DIR
+                if entry.pointee.d_type == DT_LNK || entry.pointee.d_type == DT_UNKNOWN {
+                    // Resolve the type and track the target inode, including for
+                    // symlinks reported as unknown, so target replacement invalidates the cache.
+                    guard let target = fd.fileStats(at: &entry.pointee.d_name.0) else { continue }
+                    isDirectory = (mode_t(target.st_mode) & S_IFMT) == S_IFDIR
+                    entryInode = UInt64(target.st_ino)
                 }
                 if isDirectory {
                     seenDirectories.insert(name)
