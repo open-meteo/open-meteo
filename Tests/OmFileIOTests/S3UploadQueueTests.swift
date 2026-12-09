@@ -18,11 +18,11 @@ struct S3UploadQueueTests {
         let expected = Array(contents.utf8)
         func prepareChunks() throws -> FileHandle.ByteBufferSequence {
             let file = try FileHandle.createNewFile(file: path, temporary: true)
-            if !file.wasDeleted() {
+            if try !file.wasDeleted() {
                 try FileManager.default.removeItem(atPath: "\(path)~")
             }
             try file.write(contentsOf: Data(expected))
-            #expect(file.wasDeleted())
+            #expect(try file.wasDeleted())
             return file.readChunks(chunkLength: .bytes(3), fileSize: Int64(expected.count))
         }
         // Only the sequence now retains the file handle.

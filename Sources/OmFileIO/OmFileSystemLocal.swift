@@ -293,7 +293,10 @@ public enum OmFileSystemLocal {
                 lastRefresh = Timestamp(0)
                 return
             }
-            let stat = handle.fileStats()
+            guard let stat = try? handle.fileStats() else {
+                lastRefresh = Timestamp(0)
+                return
+            }
             guard files[name]?.inode != UInt64(stat.st_ino) else { return }
             OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
             files[name] = File(fd: handle, info: stat)
@@ -402,7 +405,7 @@ public enum OmFileSystemLocal {
         public func getMetadata(in directory: Directory, name: some OmLocalFileName) throws -> Metadata {
             if let metadata { return metadata }
             if let fd {
-                let metadata = Metadata(info: fd.fileStats())
+                let metadata = Metadata(info: try fd.fileStats())
                 self.metadata = metadata
                 return metadata
             }
@@ -531,6 +534,9 @@ public enum OmFileSystemLocal {
 extension Error {
     /// The read failed because another machine replaced the file. `pread` reports the errno as `cannotReadFile`, `FileHandle` (used on the first read of a file) as the underlying error of an NSError
     public var isStaleFileRead: Bool {
+        if case .cannotStatFile(let code, _)? = self as? FileHandleError {
+            return code == ESTALE || code == EIO
+        }
         if case .cannotOpenFile(_, let code, _)? = self as? FileSystemCacheError {
             return code == ESTALE || code == EIO
         }

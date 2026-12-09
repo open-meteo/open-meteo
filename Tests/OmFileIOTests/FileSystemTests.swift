@@ -5,6 +5,21 @@ import Testing
 import OmTime
 
 @Suite(.serialized) struct FileSystemTests {
+    @Test func descriptorMetadataFailureThrowsWithoutCaching() async throws {
+        let handle = FileHandle(fileDescriptor: -1, closeOnDealloc: false)
+        let file = OmFileSystemLocal.File(inode: 0, fd: handle)
+        let directory = OmFileSystemLocal.Directory(directories: [:])
+        for _ in 0..<2 {
+            do {
+                _ = try await file.getMetadata(in: directory, name: "file")
+                Issue.record("Expected invalid descriptor metadata to throw")
+            } catch FileHandleError.cannotStatFile(let code, _) {
+                #expect(code == EBADF)
+            }
+            #expect(await file.metadata == nil)
+        }
+    }
+
     @Test func seriesIndexRangesAndMissingFiles() {
         let index = OmFileSeriesIndex(files: [
             "chunk_-2.om": 1, "chunk_0.om": 2,
@@ -161,6 +176,9 @@ import OmTime
         let stale = NSError(domain: NSPOSIXErrorDomain, code: Int(ESTALE))
         #expect(NSError(domain: NSCocoaErrorDomain, code: 256, userInfo: [NSUnderlyingErrorKey: stale]).isStaleFileRead)
         #expect(OmFileFormatSwiftError.cannotReadFile(errno: EIO, error: "").isStaleFileRead)
+        #expect(FileHandleError.cannotStatFile(errno: ESTALE, error: "").isStaleFileRead)
+        #expect(FileHandleError.cannotStatFile(errno: EIO, error: "").isStaleFileRead)
+        #expect(FileHandleError.cannotStatFile(errno: EBADF, error: "").isStaleFileRead == false)
         #expect(FileSystemCacheError.cannotOpenFile(name: "file", errno: ESTALE, error: "").isStaleFileRead)
         #expect(FileSystemCacheError.cannotOpenFile(name: "file", errno: ENOENT, error: "").isStaleFileRead == false)
         #expect(OmFileFormatSwiftError.cannotReadFile(errno: ENOENT, error: "").isStaleFileRead == false)

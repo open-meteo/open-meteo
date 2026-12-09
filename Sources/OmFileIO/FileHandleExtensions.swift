@@ -19,22 +19,22 @@ extension FileHandle {
     }
 
     /// Check if the file was deleted on the file system. Linux keep the file alive, as long as some processes have it open.
-    public func wasDeleted() -> Bool {
+    public func wasDeleted() throws -> Bool {
         // This field contains the number of hard links to the file.
-        return fileStats().st_nlink == 0
+        return try fileStats().st_nlink == 0
     }
 
-    public func fileSize() -> Int {
-        return Int(fileStats().st_size)
+    public func fileSize() throws -> Int {
+        return Int(try fileStats().st_size)
     }
 
-    public func fileSizeAndModificationTime() -> (size: Int, modificationTime: Date, creationTime: Date) {
-        let stats = fileStats()
+    public func fileSizeAndModificationTime() throws -> (size: Int, modificationTime: Date, creationTime: Date) {
+        let stats = try fileStats()
         return (Int(stats.st_size), stats.modificationTime, stats.creationTime)
     }
 
     /// Return file `stat` structure
-    public func fileStats() -> stat {
+    public func fileStats() throws -> stat {
         var stats = stat()
         var ret: Int32
         repeat {
@@ -43,7 +43,7 @@ extension FileHandle {
         guard ret != -1 else {
             let failureErrno = errno
             let error = String(cString: strerror(failureErrno))
-            fatalError("fstat failed on open file descriptor. Error \(failureErrno) \(error)")
+            throw FileHandleError.cannotStatFile(errno: failureErrno, error: error)
         }
         return stats
     }
@@ -63,6 +63,7 @@ extension FileHandle {
 }
 
 public enum FileHandleError: Error {
+    case cannotStatFile(errno: Int32, error: String)
     case cannotMoveFile(from: String, to: String, errno: Int32, error: String)
 }
 
