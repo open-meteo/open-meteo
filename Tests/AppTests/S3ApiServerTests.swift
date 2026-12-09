@@ -408,8 +408,8 @@ struct LocalFileFallbackTests {
         let remote = Dictionary(uniqueKeysWithValues: remoteNames.map { name in
             (name, OmFileSystemS3.File(directory: "", objectName: name, contentLength: 5, lastModified: .init(0), eTag: "\"test\""))
         })
-        return OmFileSystemManager.SeriesDirectory(local: await local.getSeriesIndex(), localDirectory: local,
-                                                    remote: .init(files: remote), context: context)
+        return OmFileSystemManager.SeriesDirectory(local: (index: await local.getSeriesIndex(), directory: local),
+                                                    remote: (index: .init(files: remote), context: context))
     }
 
     @Test(arguments: ["chunk_1.om", "year_2025.om", "master_0.om", "rolling.om"], [false, true])
