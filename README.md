@@ -55,6 +55,7 @@ Apps:
 - [Calima Canarias](https://calimacanarias.com) Real-time Saharan dust (calima) forecast and air quality monitoring for the Canary Islands and the rest of Spain.
 - [Cirrus](https://github.com/woheller69/omweather) Android Weather App
 - [ClearSkys](https://clearskys.app) Free stargazing forecast and astronomy planning tool that combines Open-Meteo weather data with cloud cover, visibility, darkness, astronomical events and celestial object tracking to help users find the best nights for observing the night sky. Features location-specific forecasts, satellite and planetary visibility, and a simple rating to show whether conditions are worth heading outside for.
+- [Cli Mate](https://climatemate.app) Free, ad-free weather and climate app for young people, with a globe you can look through to see today's weather and how your town's climate has changed since 1950, plus free climate change lessons for schools. No account needed.
 - [Clima](https://f-droid.org/packages/co.prestosole.clima/) Beautiful, minimal, and fast weather app
 - [Costaviva](https://costaviva.org) Fishing conditions hour by hour for anglers in Spain, Portugal and New Zealand: tides, waves, swell, wind and a fishing index for each spot, from Open-Meteo weather and marine forecasts.
 - [CycleWeather](https://cycleweather.app) CycleWeather is a free iOS weather app for cyclists, showing a color-coded 7-day hourly forecast — temperature (feels-like), precipitation, wind, air quality, and UV — with rain alerts and radar, all in one glanceable view.
@@ -101,6 +102,7 @@ Apps:
 - [Typhoon](https://archisman-panigrahi.github.io/typhoon) A stylish weather app for GNU/Linux that acts as a desktop widget
 - [UVI Today](https://uvi.today) UV index forecasts with WHO sun protection guidelines, using CAMS air quality data via Open-Meteo.
 - [Weather Please](https://github.com/ggaidelevicius/weather-please/) Clean and minimal new tab replacement for browsers
+- - [Deniz Hava Pro](https://havadeniz.com) Free marine weather and workability planning for ports, breakwaters and offshore operations (TR/EN/AR)
 - [Weather](https://github.com/GustavLindberg99/AndroidWeather) Free, open source, simple and complete weather app for Android
 - [Weather Pulse](https://weatherpulse.eu/) Weather forecasts in Bulgarian and six other languages: the median of ECMWF, ICON and GFS with a forecast-confidence indicator, mountain passes, ski resorts, sea temperature and air quality for Bulgaria and Europe.
 - [Weather.io](https://weather.roessner.tech) A simple Progressive Web App (PWA) for checking the weather.
@@ -112,6 +114,7 @@ Apps:
 - [WeatherVS](https://weathervs.com/) Compare weather conditions between any two cities to evaluate travel comfort and suitability.
 - [weewx-DWD](https://github.com/roe-dl/weewx-DWD) Weather forecasts etc. for WeeWX
 - [WetBulb](https://github.com/Isma1306/wetbulb-forecast) A simple app that shows you the wetbulb temp 24h forecast and tells you if it is dangerous.
+- [WetBulbTracker](https://wetbulbtracker.com) Heat stress (WBGT) forecasts, map and calculator for outdoor work and sports, on the web, iOS and Android.
 - [Where Boats Anchor](https://whereboatsanchor.com) Where boats stayed the night, and in what wind, worldwide from AIS. Open-Meteo gives each bay tonight's forecast and the 7-day wind. Free web app, no login.
 - [WorldWeatherMonitor](https://world-weather-monitor.vercel.app/) An interactive world weather map that displays real-time weather conditions for cities around the globe.
 
