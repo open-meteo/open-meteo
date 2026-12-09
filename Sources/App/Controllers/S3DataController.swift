@@ -33,6 +33,7 @@ struct S3DataController: RouteCollection {
     static let uploadIdRange = 1_000_000_000...Int.max
     static let uploadMaximumFileSize = 500 << 30 // 500GB
     
+    let multipartHashes = S3MultipartHashes()
     let readCredentials: [UploadCredential]
     let uploadCredentials: [UploadCredential]
     
@@ -222,9 +223,9 @@ struct S3DataController: RouteCollection {
             guard let absolutePath = resolveObjectPath(req.url.path) else {
                 throw S3ApiError.forbidden
             }
-            try await writeMultipartPart(absolutePath: absolutePath, uploadId: uploadId, partNumber: part, body: body)
+            let hash = try await writeMultipartPart(absolutePath: absolutePath, uploadId: uploadId, partNumber: part, body: body)
             try await replicateMultipartPart(req: req, uploadId: uploadId, partNumber: part, body: body)
-            return makeUploadPartResponse(body: body)
+            return makeUploadPartResponse(hash: hash)
         }
         
         try await uploadSinglePut(req: req, body: body)
@@ -260,9 +261,9 @@ struct S3DataController: RouteCollection {
             guard let absolutePath = resolveObjectPath(req.url.path) else {
                 throw S3ApiError.forbidden
             }
-            try await writeMultipartPart(absolutePath: absolutePath, uploadId: uploadId, partNumber: part, body: body)
+            let hash = try await writeMultipartPart(absolutePath: absolutePath, uploadId: uploadId, partNumber: part, body: body)
             try await replicateMultipartPart(req: req, uploadId: uploadId, partNumber: part, body: body)
-            return makeUploadPartResponse(body: body)
+            return makeUploadPartResponse(hash: hash)
         }
         
         if let uploadId = query.uploadId {
@@ -307,6 +308,7 @@ struct S3DataController: RouteCollection {
         }
         let tempPath = tempUploadPath(finalPath: absolutePath, uploadId: uploadId)
         _ = try await FileSystem.shared.removeItem(at: FilePath(tempPath))
+        await multipartHashes.remove(filePath: tempPath)
         try await replicateAbort(req: req, uploadId: uploadId)
         return Response(status: .noContent)
     }
@@ -371,6 +373,7 @@ struct S3DataController: RouteCollection {
             try await handle.resize(to: .bytes(fileSize))
         }
         
+        await multipartHashes.remove(filePath: tempPath)
         let responseBody = """
         <?xml version=\"1.0\" encoding=\"UTF-8\"?>
         <InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">
@@ -389,13 +392,14 @@ struct S3DataController: RouteCollection {
         )
     }
     
-    private func writeMultipartPart(absolutePath: String, uploadId: Int, partNumber: Int, body: ByteBuffer) async throws {
+    private func writeMultipartPart(absolutePath: String, uploadId: Int, partNumber: Int, body: ByteBuffer) async throws -> String {
         guard body.readableBytes <= Self.multipartChunkSize else {
             throw S3ApiError.chunkSizeExceeds8MB
         }
         let tempPath = tempUploadPath(finalPath: absolutePath, uploadId: uploadId)
+        let expectedParts: Int
         do {
-            _ = try await FileSystem.shared.withFileHandle(forWritingAt: FilePath(tempPath), options: .modifyFile(createIfNecessary: false)) { handle in
+            expectedParts = try await FileSystem.shared.withFileHandle(forWritingAt: FilePath(tempPath), options: .modifyFile(createIfNecessary: false)) { handle in
                 let tempInfo = try await handle.fileHandle.info()
 
                 let offset = Int64(partNumber - 1) * Int64(Self.multipartChunkSize)
@@ -409,10 +413,14 @@ struct S3DataController: RouteCollection {
                 }
                 try await handle.write(contentsOf: body, toAbsoluteOffset: offset)
                 try await handle.synchronize()
+                return numParts
             }
         } catch let error as FileSystemError where error.code == .notFound {
             throw S3ApiError.noSuchUpload
         }
+        let hash = body.readableBytesView.sha256Hex
+        await multipartHashes.record(filePath: tempPath, partNumber: partNumber, expectedParts: expectedParts, hash: hash)
+        return hash
     }
     
     private func validateAlreadyCompletedUpload(filePath: String, body: ByteBuffer) async throws {
@@ -439,6 +447,24 @@ struct S3DataController: RouteCollection {
                         throw S3ApiError.invalidNumberOfParts
                     }
                     guard parts[0].etagSha256.caseInsensitiveCompare(Data().sha256Hex) == .orderedSame else {
+                        throw S3ApiError.multipartPartHashMismatch
+                    }
+                }
+                return
+            }
+            let expectedParts = Int((fileSize + Int64(Self.multipartChunkSize) - 1) / Int64(Self.multipartChunkSize))
+            guard parts.count == expectedParts else {
+                throw S3ApiError.invalidNumberOfParts
+            }
+            for (index, part) in parts.enumerated() {
+                guard part.partNumber == index + 1 else {
+                    throw S3ApiError.nonContiguousPartNumbers
+                }
+            }
+            let cached = await multipartHashes.hashes(filePath: filePath)
+            if cached.count == expectedParts && cached.allSatisfy({ !$0.isEmpty }) {
+                for part in parts {
+                    guard part.etagSha256.caseInsensitiveCompare(cached[part.partNumber - 1]) == .orderedSame else {
                         throw S3ApiError.multipartPartHashMismatch
                     }
                 }
@@ -473,6 +499,7 @@ struct S3DataController: RouteCollection {
             try await handle.setLastDataModificationTime(to: ts)
         }
         try FileManager.default.moveFileOverwrite(from: tempPath, to: absolutePath)
+        await multipartHashes.remove(filePath: tempPath)
         
         let path = req.url.path
         await OmFileSystemManager.instance.localFileSystem.publishedFile(at: path.dropFirst())
@@ -502,9 +529,9 @@ struct S3DataController: RouteCollection {
         }
     }
     
-    private func makeUploadPartResponse(body: ByteBuffer) -> Response {
+    private func makeUploadPartResponse(hash: String) -> Response {
         var headers = HTTPHeaders()
-        headers.add(name: "ETag", value: "\(body.readableBytesView.sha256Hex)")
+        headers.add(name: "ETag", value: hash)
         return Response(status: .ok, headers: headers)
     }
     
@@ -1145,6 +1172,37 @@ extension HTTPHeaders.Range.Value {
                     throw Abort(.badRequest)
                 }
                 return (offset: numericCast(start), byteCount: byteCount)
+        }
+    }
+}
+
+/// A best-effort cache; missing hashes are validated by reading the uploaded file.
+actor S3MultipartHashes {
+    private var entries: [String: (recordedAt: Date, hashes: [String])] = [:]
+
+    func record(filePath: String, partNumber: Int, expectedParts: Int, hash: String, now: Date = Date()) {
+        expire(now: now)
+        if entries[filePath] == nil {
+            entries[filePath] = (recordedAt: now, hashes: Array(repeating: "", count: max(1, expectedParts)))
+        }
+        guard partNumber >= 1, partNumber <= entries[filePath]!.hashes.count else { return }
+        entries[filePath]!.hashes[partNumber - 1] = hash
+    }
+
+    func hashes(filePath: String, now: Date = Date()) -> [String] {
+        expire(now: now)
+        return entries[filePath]?.hashes ?? []
+    }
+
+    func remove(filePath: String, now: Date = Date()) {
+        expire(now: now)
+        entries.removeValue(forKey: filePath)
+    }
+
+    private func expire(now: Date) {
+        let cutoff = now.addingTimeInterval(-3600)
+        for filePath in entries.compactMap({ $0.value.recordedAt < cutoff ? $0.key : nil }) {
+            entries.removeValue(forKey: filePath)
         }
     }
 }
