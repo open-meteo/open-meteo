@@ -3,7 +3,6 @@ import Vapor
 import AsyncHTTPClient
 import NIOCore
 import NIOFileSystem
-@_spi(Testing) import NIOFileSystem
 import OmFileIO
 
 /**
@@ -1058,20 +1057,15 @@ extension Request {
                 
         switch file {
         case .local(let fileEntry):
-            // Read file from disk using the open file handle and SwiftNIO async reader
             response.body = .init(asyncStream: { stream in
-                // TODO: `SystemFileHandle(takingOwnershipOf:` is used from testing SPI. Maybe not ideal
-                let handle = SystemFileHandle(takingOwnershipOf: FileDescriptor(rawValue: fileEntry.fd.fileDescriptor), path: "", materialization: nil, threadPool: .singleton)
-                let chunks = handle.readChunks(in: offset..<(offset+Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))
+                let chunks = fileEntry.fd.readChunks(in: offset..<(offset + Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))
                 do {
                     for try await chunk in chunks {
                         try await stream.writeBuffer(chunk)
                     }
-                    let _ = try handle.detachUnsafeFileDescriptor()
                     try await stream.write(.end)
                     try await onCompleted(.success(()))
                 } catch {
-                    let _ = try? handle.detachUnsafeFileDescriptor()
                     try? await stream.write(.error(error))
                     try await onCompleted(.failure(error))
                 }

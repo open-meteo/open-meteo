@@ -34,38 +34,43 @@ extension Foundation.FileHandle: S3UploadAble {
     }
 
     public func readChunks(chunkLength: ByteCount, fileSize: Int64) -> FileHandleUploadChunks {
-        FileHandleUploadChunks(file: self, size: Int(fileSize), chunkSize: Int(chunkLength.bytes))
+        readChunks(in: 0..<fileSize, chunkLength: chunkLength)
+    }
+
+    public func readChunks(in range: Range<Int64>, chunkLength: ByteCount) -> FileHandleUploadChunks {
+        FileHandleUploadChunks(file: self, range: range, chunkSize: Int(chunkLength.bytes))
     }
 }
 
 public struct FileHandleUploadChunks: AsyncSequence, Sendable {
     public typealias Element = ByteBuffer
     let file: Foundation.FileHandle
-    let size: Int
+    let range: Range<Int64>
     let chunkSize: Int
 
     public func makeAsyncIterator() -> AsyncIterator {
-        AsyncIterator(file: file, size: size, chunkSize: chunkSize)
+        AsyncIterator(file: file, range: range, chunkSize: chunkSize)
     }
 
     public struct AsyncIterator: AsyncIteratorProtocol {
         let file: Foundation.FileHandle
-        let size: Int
+        let endOffset: Int64
         let chunkSize: Int
-        private var offset = 0
+        private var offset: Int64
         private let buffer = NIOLockedValueBox(ByteBuffer())
 
-        fileprivate init(file: Foundation.FileHandle, size: Int, chunkSize: Int) {
+        fileprivate init(file: Foundation.FileHandle, range: Range<Int64>, chunkSize: Int) {
             precondition(chunkSize > 0)
             self.file = file
-            self.size = size
+            self.offset = range.lowerBound
+            self.endOffset = range.upperBound
             self.chunkSize = chunkSize
         }
 
         public mutating func next() async throws -> ByteBuffer? {
             try Task.checkCancellation()
-            guard offset < size else { return nil }
-            let length = Swift.min(chunkSize, size - offset)
+            guard offset < endOffset else { return nil }
+            let length = Int(Swift.min(Int64(chunkSize), endOffset - offset))
             let fileOffset = offset
             let chunk = try await NIOThreadPool.singleton.runIfActive { [file, buffer] in
                 try buffer.withLockedValue { buffer in
@@ -75,7 +80,7 @@ public struct FileHandleUploadChunks: AsyncSequence, Sendable {
                     try buffer.writeWithUnsafeMutableBytes(minimumWritableBytes: length) { bytes in
                         var count = 0
                         while count < length {
-                            let n = pread(file.fileDescriptor, bytes.baseAddress!.advanced(by: count), length - count, off_t(fileOffset + count))
+                            let n = pread(file.fileDescriptor, bytes.baseAddress!.advanced(by: count), length - count, off_t(fileOffset + Int64(count)))
                             if n < 0 {
                                 if errno == EINTR { continue }
                                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -89,7 +94,7 @@ public struct FileHandleUploadChunks: AsyncSequence, Sendable {
                 }
             }
             try Task.checkCancellation()
-            offset += length
+            offset += Int64(length)
             return chunk
         }
     }
