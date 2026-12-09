@@ -173,7 +173,7 @@ struct DownloadIconCommand: AsyncCommand {
         let downloadDirectory = outputs.primary.downloadDirectory
         try FileManager.default.createDirectory(atPath: downloadDirectory, withIntermediateDirectories: true)
 
-        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: feed.deadlineHours, waitAfterLastModified: 120)
+        let curl = Curl(logger: logger, client: application.http1Client, deadLineHours: feed.deadlineHours, waitAfterLastModified: 120)
         Process.alarm(seconds: Int(feed.deadlineHours + 1) * 3600)
         defer { Process.alarm(seconds: 0) }
 
