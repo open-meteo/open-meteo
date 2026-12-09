@@ -17,7 +17,7 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-22.04
-    container: ghcr.io/open-meteo/docker-container-build:0.0.10
+    container: ghcr.io/open-meteo/docker-container-build:0.0.10@sha256:7455e7fcf7013373bce410b3683112977cd1be5260c9927ef5278a5337c05598
     name: Linux
     steps:
     - name: Get Swift Version
@@ -25,6 +25,8 @@ jobs:
       run: echo "version=$(swift -version | head -n 1 | sed s/,// )" >> $GITHUB_OUTPUT
       shell: bash
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - name: Copy Swift Backtrace
       run: cp /usr/libexec/swift/linux/swift-backtrace-static ./swift-backtrace
     #- name: Get runtime library
@@ -51,15 +53,15 @@ jobs:
         cp .build/release/openmeteo-api openmeteo-api
         cp -r .build/release/*.resources Resources/
     - name: Package
-      uses: gravitl/github-action-fpm@master
+      uses: docker://docker.io/gravitl/github-action-fpm@sha256:b014037fd7e75023872d5ab7bc5e86bb93ffb99e5c65918fbcc8caa243464473
       with:
-        fpm_args: './build'
+        args: './build'
         # -d swiftlang-slim -d libeccodes0
         fpm_opts: '-s dir -t deb -n openmeteo-api -v ${{github.ref_name}} -d "tzdata >= 2026e" -d libnetcdf19 -d libeccodes0 --deb-systemd-enable --deb-systemd-auto-start --deb-systemd build/openmeteo.slice --deb-systemd build/openmeteo-sync.service --deb-systemd build/openmeteo-api.service  --deb-systemd build/openmeteo-api2.service  --deb-systemd build/openmeteo-api3.service --deb-default build/openmeteo-api.env --before-install build/openmeteo-before-install.sh --before-upgrade build/openmeteo-before-install.sh build/openmeteo-notify.sh=/usr/local/bin/ openmeteo-api=/usr/local/bin/ swift-backtrace=/usr/local/bin/ Public=/var/lib/openmeteo-api Resources=/var/lib/openmeteo-api'
     - name: Rename deb file
       run: mv openmeteo-api_${{github.ref_name}}_amd64.deb openmeteo-api_${{github.ref_name}}_jammy_amd64.deb
     - name: Release
-      uses: ncipollo/release-action@v1
+      uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
       with:
         allowUpdates: true
         omitBodyDuringUpdate: true
@@ -70,7 +72,7 @@ jobs:
         artifacts: 'openmeteo-api_${{github.ref_name}}_jammy_amd64.deb'
         draft: true
     - name: Create APT repository
-      uses: patrick-zippenfenig/apt-repo-action@master
+      uses: patrick-zippenfenig/apt-repo-action@e85e1d4747cec9707a8b2affdc96afb4173ff2dd # master
       with:
         repo_supported_arch: amd64
         repo_supported_version: jammy
@@ -82,7 +84,7 @@ jobs:
     - name: Get eccodes
       run: curl -L https://github.com/patrick-zippenfenig/ecCodes-ubuntu/releases/download/2.41.0/libeccodes0_2.41.0_jammy_amd64.deb -o libeccodes0_2.41.0_jammy_amd64.deb
     - name: Create APT repository
-      uses: patrick-zippenfenig/apt-repo-action@master
+      uses: patrick-zippenfenig/apt-repo-action@e85e1d4747cec9707a8b2affdc96afb4173ff2dd # master
       with:
         repo_supported_arch: amd64
         repo_supported_version: jammy
@@ -92,7 +94,9 @@ jobs:
         private_key: ${{ secrets.GPG_PRIVATE }}
         key_passphrase: ${{ secrets.GPG_SECRET }}
     - name: Upload to FTP
-      uses: SamKirkland/FTP-Deploy-Action@v4.4.0
+      # Pinned here and kept out of actions.lock: upstream has a branch and a tag named
+      # v4.4.0, and the runner refuses a lockfile entry for a name that is both.
+      uses: SamKirkland/FTP-Deploy-Action@110f9186c050f71550953127052e77650219c287 # v4.4.0
       with:
         server: storage.bunnycdn.com
         username: apt-repo

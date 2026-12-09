@@ -1,7 +1,23 @@
 import Foundation
 import OmTime
+#if os(Linux)
+import Glibc
+#else
+import Darwin
+#endif
 
 extension FileHandle {
+    /// Best-effort prefetch advice. Call from a file I/O pool, as issuing the hint may block.
+    func willNeed(offset: Int, count: Int) {
+        guard count > 0 else { return }
+        #if os(Linux)
+        _ = posix_fadvise(fileDescriptor, off_t(offset), off_t(count), POSIX_FADV_WILLNEED)
+        #else
+        var advice = radvisory(ra_offset: off_t(offset), ra_count: Int32(clamping: count))
+        _ = fcntl(fileDescriptor, F_RDADVISE, &advice)
+        #endif
+    }
+
     /// Check if the file was deleted on the file system. Linux keep the file alive, as long as some processes have it open.
     public func wasDeleted() -> Bool {
         // This field contains the number of hard links to the file.

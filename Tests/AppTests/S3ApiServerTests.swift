@@ -74,10 +74,10 @@ struct S3ApiServerTests {
         }
     }
 
-    @Test func multipartUpload() async throws {
+    @Test(arguments: [false, true]) func multipartUpload(restartBeforeCompletion: Bool) async throws {
         try await withApp { app in
             let credential = S3DataController.UploadCredential(accessKey: "AKIAIOSFODNN7EXAMPLE", secretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
-            let controller = S3DataController(readCredentials: [credential], uploadCredentials: [credential])
+            var controller = S3DataController(readCredentials: [credential], uploadCredentials: [credential])
 
             let file = "multipart-\(UUID().uuidString).bin"
             let objectName = "s3-upload-tests/\(file)"
@@ -136,6 +136,11 @@ struct S3ApiServerTests {
             let partResponse = try await controller.putObject(partRequest)
             #expect(partResponse.headers["ETag"].first == payload.sha256Hex)
             #expect(partResponse.status == .ok)
+
+            if restartBeforeCompletion {
+                // A fresh controller has no cached hashes, as after a process restart.
+                controller = S3DataController(readCredentials: [credential], uploadCredentials: [credential])
+            }
 
             // Step 3: complete multipart upload
             let completionXmlInvalidSHA = "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>\"WRONG_SHA256\"</ETag></Part></CompleteMultipartUpload>"
@@ -357,5 +362,23 @@ struct S3ApiServerTests {
             collectedBody: .init(buffer: body),
             on: app.eventLoopGroup.next()
         )
+    }
+}
+
+struct S3MultipartHashesTests {
+    @Test func preallocatesHashesAndExpiresUploadEntries() async {
+        let cache = S3MultipartHashes()
+        let start = Date(timeIntervalSince1970: 10000)
+        await cache.record(filePath: "upload", partNumber: 2, expectedParts: 3, hash: "second", now: start)
+        #expect(await cache.hashes(filePath: "upload", now: start) == ["", "second", ""])
+        await cache.record(filePath: "upload", partNumber: 1, expectedParts: 3, hash: "first", now: start.addingTimeInterval(1800))
+        await cache.record(filePath: "upload", partNumber: 2, expectedParts: 3, hash: "retry", now: start.addingTimeInterval(1801))
+        #expect(await cache.hashes(filePath: "upload", now: start.addingTimeInterval(3600)) == ["first", "retry", ""])
+        #expect(await cache.hashes(filePath: "upload", now: start.addingTimeInterval(3601)).isEmpty)
+        await cache.record(filePath: "upload", partNumber: 3, expectedParts: 3, hash: "third", now: start.addingTimeInterval(3602))
+        #expect(await cache.hashes(filePath: "upload", now: start.addingTimeInterval(3603)) == ["", "", "third"])
+        #expect(await cache.hashes(filePath: "other", now: start.addingTimeInterval(3603)).isEmpty)
+        await cache.remove(filePath: "upload", now: start.addingTimeInterval(3604))
+        #expect(await cache.hashes(filePath: "upload", now: start.addingTimeInterval(3605)).isEmpty)
     }
 }

@@ -61,6 +61,12 @@ openmeteo-api sync cmc_gem_gdps,dwd_icon temperature_2m,shortwave_radiation --ap
 
 With Docker, you can just spawn this command and leave it running in the background.
 
+Use `best_match` as the model argument to sync all weather models referenced by the forecast controller's best-match selection, including probability models, native ICON and model-level data, and 15-minute models. This expands to a hardcoded list and can be combined with explicit model names, e.g. `best_match,cmc_gem_hrdps`.
+
+```bash
+openmeteo-api sync best_match temperature_2m,shortwave_radiation --apikey mykey123 --server https://myserver.com/ --repeat-interval 5
+```
+
 The Ubuntu packages contain a systemd servive `openmeteo-sync` to start this command. It can be enabled in `/etc/default/openmeteo-api.env` by setting `SYNC_ENABLED=true`, `SYNC_APIKEY=mykey123`, `SYNC_DOMAINS=cmc_gem_gdps,dwd_icon`, `SYNC_VARIABLES=temperature_2m,shortwave_radiation` and `SYNC_REPEAT_INTERVAL=5` followed by a restart with `systemctl restart openmeteo-sync`.
 
 
@@ -70,9 +76,9 @@ The Ubuntu packages contain a systemd servive `openmeteo-sync` to start this com
 
 The following options apply to both bounding-box and polygon syncing:
 
-- `--max-merge-gap-bytes`: default 128KB, allowed range 0KB–1MB. For example, `--max-merge-gap-bytes 1MB` merges requests across larger gaps; 0KB merges only adjacent chunks. Gap bytes are downloaded but discarded, and merged requests remain capped at 8 MiB unless a single chunk is larger.
-- `--max-concurrent-reads`: default 8 per file, allowed range 1–32. For example, `--max-concurrent-reads 10` permits ten simultaneous range reads per file.
-- `--concurrent` defaults to 2 files per model and must be 1–32. Its product with `--max-concurrent-reads` must not exceed 128. Concurrent models can further increase total requests.
+- `--max-merge-gap-bytes`: Only for bounding box-sync. Default 128KB, allowed range 0KB–1MB. For example, `--max-merge-gap-bytes 1MB` merges requests across larger gaps; 0KB merges only adjacent chunks. Gap bytes are downloaded but discarded, and merged requests remain capped at 8 MiB unless a single chunk is larger.
+- `--max-concurrent-reads`: Only for bounding box-sync. Default 8 per file, allowed range 1–32. For example, `--max-concurrent-reads 10` permits ten simultaneous range reads per file.
+- `--concurrent` defaults to 2 and must be 1–32. It limits the total whole-file HTTP requests across up to three files, using 8 MiB ranges written directly to temporary files. Models and server groups are processed sequentially.
 
 The defaults remain conservative for connections with reasonable latency. The AWS open-data S3 repository is a shared, limited resource; increase these settings only when needed, and account for file and model concurrency.
 

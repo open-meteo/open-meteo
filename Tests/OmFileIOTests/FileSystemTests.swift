@@ -34,12 +34,12 @@ import OmTime
         #expect(old.chunkRange == 10..<11)
         try Data("replacement".utf8).write(to: chunk, options: .atomic)
         try Data().write(to: url.appendingPathComponent("year_2024.om"))
-        await directory.updateIfRequired(force: true)
+        await directory.updateRecursivelyIfRequired(now: Timestamp.now().add(OmFileSystemLocal.revalidateBackgroundInterval + 1))
         let updated = await directory.getSeriesIndex()
         #expect(updated.chunks[10] !== old.chunks[10])
         #expect(updated.yearRange == 2024..<2025)
         try FileManager.default.removeItem(at: chunk)
-        await directory.updateIfRequired(force: true)
+        await directory.updateRecursivelyIfRequired(now: Timestamp.now().add(OmFileSystemLocal.revalidateBackgroundInterval + 1))
         #expect(await directory.getSeriesIndex().chunkRange.isEmpty)
         #expect(old.chunks[10] != nil)
         await directory.updateRecursivelyIfRequired(now: Timestamp.now().add(OmFileSystemLocal.revalidateBackgroundEjectInterval + 1))
@@ -75,11 +75,54 @@ import OmTime
         let replacementUrl = directoryUrl.appendingPathComponent("replacement~")
         try Data("replacement".utf8).write(to: replacementUrl)
         try FileManager.default.moveFileOverwrite(from: replacementUrl.path, to: fileUrl.path)
-        await directory.updateIfRequired(force: true)
+        await directory.updateRecursivelyIfRequired(now: Timestamp.now().add(OmFileSystemLocal.revalidateBackgroundInterval + 1))
 
         let replacementFile = try #require(await directory.getFile(name: "file"))
         #expect(await replacementFile.inode != oldInode)
         #expect(try await replacementFile.fd?.readToEnd() == Data("replacement".utf8))
+    }
+
+    @Test func publicationRefreshesOnlyTheNamedFile() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let chunk = url.appendingPathComponent("chunk_1.om")
+        try Data("old".utf8).write(to: chunk)
+        let directory = try OmFileSystemLocal.Directory(path: url.path)
+        let root = OmFileSystemLocal.Directory(directories: ["data": directory])
+        let old = try #require(await root.getFile(fullPath: "data/chunk_1.om"))
+        _ = await directory.getSeriesIndex()
+
+        try Data().write(to: url.appendingPathComponent("sibling"))
+        try Data("replacement".utf8).write(to: chunk, options: .atomic)
+        await root.publishedFile(at: "data/chunk_1.om")
+        let published = try #require(await directory.getSeriesIndex().chunks[1])
+        let oldHandle = try #require(await old.fd)
+        let publishedHandle = try #require(await published.fd)
+        #expect(try oldHandle.readToEnd() == Data("old".utf8))
+        #expect(try publishedHandle.readToEnd() == Data("replacement".utf8))
+        await root.publishedFile(at: "data/chunk_1.om")
+        #expect(await directory.getFile(name: "chunk_1.om") === published)
+        #expect(await directory.getFile(name: "sibling") == nil)
+
+        try Data().write(to: url.appendingPathComponent("cache.bin"))
+        await root.publishedFile(at: "data/cache.bin")
+        #expect(await directory.getFile(name: "cache.bin") == nil)
+    }
+
+    @Test func publicationInNewDirectoryIsDiscoveredOnAccess() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let directory = try OmFileSystemLocal.Directory(path: url.path)
+        let root = OmFileSystemLocal.Directory(directories: ["data": directory])
+        await directory.updateIfRequired()
+        let nested = url.appendingPathComponent("new")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data().write(to: nested.appendingPathComponent("file"))
+        await root.publishedFile(at: "data/new/file")
+        #expect(await directory.getDirectory(name: "new") == nil)
+        #expect(await root.getFile(fullPath: "data/new/file") != nil)
     }
 
     @Test func reopenReplacedFileWithoutDirectoryRefresh() async throws {

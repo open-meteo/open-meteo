@@ -67,11 +67,6 @@ final class OmFileSystemManager: Sendable {
         }
     }
     
-    /// Called after a file has been uploaded using the integrated S3 server
-    func updateLocalDirectory(path: String) async {
-        await localFileSystem.getDirectory(fullPath: path)?.updateIfRequired(force: true)
-    }
-    
     func getDirectoryContents(path: String, localOnly: Bool) async throws -> (directories: Set<String>, files: [String: (lastModified: Timestamp, size: Int64)])? {
         var directories = Set<String>()
         var files = [String: (lastModified: Timestamp, size: Int64)]()
