@@ -520,7 +520,7 @@ struct S3DataController: RouteCollection {
         guard let host = req.getRefererHost() else {
             throw S3ApiError.forbidden
         }
-        guard host == "localhost" || host == "open-meteo.com" || host.hasSuffix(".open-meteo.com") || host == "drizz.li" || host.hasSuffix(".maps-5aj.pages.dev") else {
+        guard host == "localhost" || host == "open-meteo.com" || host.hasSuffix(".open-meteo.com") || host == "drizz.li" || host.hasSuffix(".maps-5aj.pages.dev") || host.hasSuffix("maps.info-427.workers.dev") else {
             throw S3ApiError.forbidden
         }
     }
