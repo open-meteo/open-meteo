@@ -161,6 +161,24 @@ import Testing
         #expect(incaClearSky.multiplyAdd?.add == 100)
         #expect(ArsoInca30MinVariable(rawValue: "cloud_cover") == .cloud_cover)
         #expect(ArsoInca30MinVariable(rawValue: "temperature_2m") == nil)
+
+        // Ensure INCA schema properties match ArsoSurfaceVariable used by ArsoDownloader
+        for v in ArsoIncaVariable.allCases {
+            let s = try #require(ArsoSurfaceVariable(rawValue: v.rawValue))
+            #expect(v.omFileName == s.omFileName)
+            #expect(v.scalefactor == s.scalefactor)
+            #expect(v.unit == s.unit)
+            #expect(v.storePreviousForecast == s.storePreviousForecast)
+            #expect(v.isElevationCorrectable == s.isElevationCorrectable)
+        }
+        for v in ArsoInca30MinVariable.allCases {
+            let s = try #require(ArsoSurfaceVariable(rawValue: v.rawValue))
+            #expect(v.omFileName == s.omFileName)
+            #expect(v.scalefactor == s.scalefactor)
+            #expect(v.unit == s.unit)
+            #expect(v.storePreviousForecast == s.storePreviousForecast)
+            #expect(v.isElevationCorrectable == s.isElevationCorrectable)
+        }
     }
 
     @Test func apiModelRegistration() async throws {

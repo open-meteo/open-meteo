@@ -307,15 +307,6 @@
       }
     },
     {
-      "identity" : "swiftarrowparquet",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/patrick-zippenfenig/SwiftArrowParquet.git",
-      "state" : {
-        "revision" : "f2725c4bc13d6a5f40768a4852769308ec44dbc5",
-        "version" : "1.0.3"
-      }
-    },
-    {
       "identity" : "swifteccodes",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/patrick-zippenfenig/SwiftEccodes.git",

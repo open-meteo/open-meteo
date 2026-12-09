@@ -102,7 +102,7 @@ struct ArsoDownload: AsyncCommand {
             throw Error.noGribFilesInArchive(url)
         }
 
-        let generateElevationFile = domain.domainRegistryStatic != nil && !FileManager.default.fileExists(atPath: domain.surfaceElevationFileOm.getFilePath())
+        var generateElevationFile = domain.domainRegistryStatic != nil && !FileManager.default.fileExists(atPath: domain.surfaceElevationFileOm.getFilePath())
         let writer = OmSpatialMultistepWriter(domain: domain, run: run, storeOnDisk: true, realm: nil, logger: logger)
         let deaverager = GribDeaverager()
 
@@ -120,13 +120,14 @@ struct ArsoDownload: AsyncCommand {
 
                 // ALADIN step 0 carries surface geopotential (m²/s²); write static HSURF once if absent.
                 if domain == .aladin_slovenia_4km, indicatorOfParameter == 6, typeOfLevel == "surface", level == 0 {
-                    if generateElevationFile && !FileManager.default.fileExists(atPath: domain.surfaceElevationFileOm.getFilePath()) {
+                    if generateElevationFile {
                         try domain.surfaceElevationFileOm.createDirectory()
                         var grib2d = GribArray2D(nx: nx, ny: ny)
                         try grib2d.load(message: message, shift180LongitudeAndFlipLatitudeIfRequired: true)
                         grib2d.array.data.multiplyAdd(multiply: 1 / 9.80665, add: 0)
                         logger.info("Writing elevation file (\(grib2d.array.data.count) grid points)")
                         try await grib2d.array.data.writeStaticOmFile(file: domain.surfaceElevationFileOm, grid: domain.grid, application: application, uploadQueues: uploadQueues)
+                        generateElevationFile = false
                     }
                     continue
                 }
