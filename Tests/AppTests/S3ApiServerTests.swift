@@ -487,10 +487,14 @@ struct LocalFileFallbackTests {
         try await withApp { app in
             app.lifecycle.use(ShutdownServer())
             let listings = Mutex(0)
-            app.get("**") { _ -> Response in
+            app.get("**") { request -> Response in
+                if request.url.path.hasSuffix(missing) || request.url.path.hasSuffix(present) {
+                    return Response(status: .partialContent, headers: ["ETag": "\"test\"", "Content-Range": "bytes 0-4/5"], body: .init(string: "cloud"))
+                }
                 listings.withLock { $0 += 1 }
                 let contents = remoteExists ? """
                 <Contents><Key>\(missing)</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified><ETag>&quot;test&quot;</ETag><Size>5</Size></Contents>
+                <Contents><Key>\(present)</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified><ETag>&quot;test&quot;</ETag><Size>5</Size></Contents>
                 """ : ""
                 return Response(status: .ok, body: .init(string: "<ListBucketResult>\(contents)</ListBucketResult>"))
             }
@@ -500,7 +504,10 @@ struct LocalFileFallbackTests {
                                         servers: [.init(rawEndpoint: "s3://access:secret@127.0.0.1:\(port)/bucket/", profile: nil)], checksHealth: false)
             let manager = OmFileSystemManager(localFileSystem: local, remoteFileSystem: OmFileSystemS3(server: server))
 
-            #expect(try await manager.getFile(path: missing, localOnly: true) == nil)
+            let request = Request(application: app, on: app.eventLoopGroup.next())
+            await #expect(throws: Abort.self) {
+                try await request.asyncStreamFile(path: missing, localOnly: true, fileSystem: manager, mediaType: .binary)
+            }
             #expect(listings.withLock { $0 } == 0)
 
             // A successful callback returning nil must not be mistaken for a missing local file.
@@ -509,22 +516,54 @@ struct LocalFileFallbackTests {
             #expect(optional! == nil)
             #expect(listings.withLock { $0 } == 0)
 
-            let resolved = try await manager.getFile(path: missing, localOnly: false)
             if remoteExists {
-                guard case .remote = resolved else {
-                    Issue.record("Expected the remote file after the listed local file disappeared")
-                    return
-                }
+                let response = try await request.asyncStreamFile(path: missing, localOnly: false, fileSystem: manager, mediaType: .binary)
+                #expect(response.status == .ok)
+                #expect(try await response.body.collect(on: request.eventLoop).get()?.string == "cloud")
+                let ranged = Request(application: app, on: request.eventLoop)
+                ranged.headers.replaceOrAdd(name: .range, value: "bytes=1-3")
+                let partial = try await ranged.asyncStreamFile(path: missing, localOnly: false, fileSystem: manager, mediaType: .binary)
+                #expect(partial.status == .partialContent)
+                #expect(partial.headers.first(name: .contentRange) == "bytes 1-3/5")
+                #expect(try await partial.body.collect(on: request.eventLoop).get()?.string == "lou")
+                let conditional = Request(application: app, on: request.eventLoop)
+                conditional.headers.replaceOrAdd(name: .ifNoneMatch, value: try #require(response.headers.first(name: .eTag)))
+                let unchanged = try await conditional.asyncStreamFile(path: missing, localOnly: false, fileSystem: manager, mediaType: .binary)
+                #expect(unchanged.status == .notModified)
             } else {
-                #expect(resolved == nil)
+                await #expect(throws: Abort.self) {
+                    try await request.asyncStreamFile(path: missing, localOnly: false, fileSystem: manager, mediaType: .binary)
+                }
             }
             let source = try await manager.with(file: Key(path: missing)) { $0.source }
             #expect(source == (remoteExists ? "remote" : nil))
             #expect(listings.withLock { $0 } > 0)
 
             let localOnly = OmFileSystemManager(localFileSystem: local, remoteFileSystem: nil)
-            #expect(try await localOnly.getFile(path: missing, localOnly: false) == nil)
+            await #expect(throws: Abort.self) {
+                try await request.asyncStreamFile(path: missing, localOnly: false, fileSystem: localOnly, mediaType: .binary)
+            }
             #expect(try await localOnly.with(file: Key(path: missing)) { $0.source } == nil)
+
+            // Once a response is prepared, a read failure must fail its body, never resolve a new source.
+            let completions = Mutex([Bool]())
+            let response = try await request.asyncStreamFile(path: present, localOnly: false, fileSystem: manager, chunkSize: 1, mediaType: .binary) { result in
+                completions.withLock { values in
+                    switch result {
+                    case .success: values.append(true)
+                    case .failure: values.append(false)
+                    }
+                }
+            }
+            let before = listings.withLock { $0 }
+            let writer = try FileHandle(forWritingTo: url.appendingPathComponent(present))
+            try writer.truncate(atOffset: 1)
+            try writer.close()
+            await #expect(throws: S3UploaderError.self) {
+                try await response.body.collect(on: request.eventLoop).get()
+            }
+            #expect(completions.withLock { $0 } == [false])
+            #expect(listings.withLock { $0 } == before)
         }
     }
 }

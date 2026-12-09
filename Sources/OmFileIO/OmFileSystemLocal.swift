@@ -224,17 +224,10 @@ public enum OmFileSystemLocal {
                 guard files[name] == nil else {
                     continue
                 }
-                do {
-                    let metadata = try await attr.getMetadata(in: self, name: name)
+                if let metadata = try? await attr.withRetry(in: self, name: name, fn: { file in
+                    try await file.getMetadata(in: self, name: name)
+                }) {
                     files[name] = (metadata.modificationTimestamp, metadata.size)
-                } catch where error.isStaleFileRead {
-                    if let reopened = try? reopenFile(name: name, stale: attr),
-                       let metadata = try? await reopened.getMetadata(in: self, name: name) {
-                        files[name] = (metadata.modificationTimestamp, metadata.size)
-                    }
-                } catch {
-                    // A file removed or made inaccessible since the scan is omitted.
-                    continue
                 }
             }
         }
@@ -530,6 +523,28 @@ public enum OmFileSystemLocal {
     }
 }
 
+
+public extension OmFileSystemLocal.File {
+    /// Retry the operation once on a freshly opened file after ESTALE/EIO. Missing files
+    /// return nil so the caller can try remote storage; other errors propagate.
+    /// The callback may run twice. Use it to prepare a stream, never to write its body.
+    nonisolated(nonsending) func withRetry<R>(in directory: OmFileSystemLocal.Directory, name: some OmLocalFileName, fn: (OmFileSystemLocal.File) async throws -> R) async throws -> R? {
+        do {
+            return try await fn(self)
+        } catch where error.isStaleFileRead {
+            do {
+                guard let reopened = try await directory.reopenFile(name: name.fileName, stale: self) else {
+                    return nil
+                }
+                return try await fn(reopened)
+            } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
+                return nil
+            }
+        } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
+            return nil
+        }
+    }
+}
 
 extension Error {
     /// The read failed because another machine replaced the file. `pread` reports the errno as `cannotReadFile`, `FileHandle` (used on the first read of a file) as the underlying error of an NSError
