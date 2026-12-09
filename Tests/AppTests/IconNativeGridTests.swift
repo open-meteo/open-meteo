@@ -17,14 +17,14 @@ import Testing
         await directory.updateIfRequired()
         let file = try #require(await directory.getFile(name: "file.om"))
         for _ in 0..<2 {
-            let values = try await file.with(payloadType: OmFileLocalRemoteOmReader.self, in: directory, name: "file.om") {
+            let values = try await file.with(payloadType: OmFileLocalRemoteOmReader.self, in: directory) {
                 try await $0.reader.read()
             }
             #expect(values == [1, 2, 3, 4])
             #expect(await file.metadata == nil)
         }
-        let reopened = try #require(try await directory.reopenFile(name: "file.om", stale: file))
-        let values = try await reopened.with(payloadType: OmFileLocalRemoteOmReader.self, in: directory, name: "file.om") {
+        let reopened = try #require(try await directory.reopenFile(stale: file))
+        let values = try await reopened.with(payloadType: OmFileLocalRemoteOmReader.self, in: directory) {
             try await $0.reader.read()
         }
         #expect(values == [1, 2, 3, 4])

@@ -202,7 +202,7 @@ public enum OmFileSystemLocal {
                         continue // file name exists and is the same inode
                     }
                     OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
-                    files[name] = File(inode: entryInode)
+                    files[name] = File(name: name, inode: entryInode)
                 }
             }
             for name in files.keys where !seenFiles.contains(name) {
@@ -224,8 +224,8 @@ public enum OmFileSystemLocal {
                 guard files[name] == nil else {
                     continue
                 }
-                if let metadata = try? await attr.withRetry(in: self, name: name, fn: { file in
-                    try await file.getMetadata(in: self, name: name)
+                if let metadata = try? await attr.withRetry(in: self, fn: { file in
+                    try await file.getMetadata(in: self)
                 }) {
                     files[name] = (metadata.modificationTimestamp, metadata.size)
                 }
@@ -292,19 +292,20 @@ public enum OmFileSystemLocal {
             }
             guard files[name]?.inode != UInt64(stat.st_ino) else { return }
             OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
-            files[name] = File(fd: handle, info: stat)
+            files[name] = File(name: name, fd: handle, info: stat)
         }
 
-        /// Open `name` again in place of `stale`, for a read that failed because another machine replaced the file. Returns the current entry if another request already did so
+        /// Open `stale.name` again in place of `stale`, for a read that failed because another machine replaced the file. Returns the current entry if another request already did so
         /// A forced listing re-reads the directory handle, which a network file system serves from its cache for a while after a rename; an open by name always asks the server.
-        public func reopenFile(name: String, stale: File) throws -> File? {
+        public func reopenFile(stale: File) throws -> File? {
+            let name = stale.name
             guard let current = files[name], current === stale else {
                 return files[name]
             }
             guard let handle = try fd?.openRelative(path: name, mode: .fileReadOnly) else {
                 return nil
             }
-            let reopened = File(inode: stale.inode, fd: handle)
+            let reopened = File(name: name, inode: stale.inode, fd: handle)
             files[name] = reopened
             return reopened
         }
@@ -341,6 +342,8 @@ public enum OmFileSystemLocal {
     
     /// File needs to be in sync with size and modification timestamp.
     public actor File: OmFileSystemFile {
+        /// Reuses the filename from the directory scan; reads and retries never rebuild it.
+        nonisolated public let name: String
         /// The open descriptor. A listed file holds none until it is first read
         public private(set) var fd: FileHandle?
         let inode: UInt64 // Last directory-entry inode, used to invalidate the cache during scans
@@ -376,7 +379,8 @@ public enum OmFileSystemLocal {
         }
         private var nowSeconds: UInt32 { UInt32(clamping: Timestamp.now().timeIntervalSince1970) }
         
-        init(inode: UInt64, fd: FileHandle? = nil) {
+        init(name: String, inode: UInt64, fd: FileHandle? = nil) {
+            self.name = name
             if fd != nil {
                 OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
             }
@@ -386,7 +390,8 @@ public enum OmFileSystemLocal {
             payload = .none(lastRead: 0)
         }
 
-        init(fd: FileHandle, info: stat) {
+        init(name: String, fd: FileHandle, info: stat) {
+            self.name = name
             OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
             self.fd = fd
             self.inode = UInt64(info.st_ino)
@@ -395,14 +400,14 @@ public enum OmFileSystemLocal {
         }
 
         /// Metadata-only lookups do not open or retain a file descriptor.
-        public func getMetadata(in directory: Directory, name: some OmLocalFileName) throws -> Metadata {
+        public func getMetadata(in directory: Directory) throws -> Metadata {
             if let metadata { return metadata }
             if let fd {
                 let metadata = Metadata(info: try fd.fileStats())
                 self.metadata = metadata
                 return metadata
             }
-            let fileName = name.fileName
+            let fileName = name
             guard let directoryFd = directory.fd else {
                 throw FileSystemCacheError.cannotOpenFile(name: fileName, errno: ENOENT, error: "No directory")
             }
@@ -426,7 +431,7 @@ public enum OmFileSystemLocal {
 
         /// Open the current file by name without a stat call. The listing's inode is only a
         /// cache invalidation hint: a replacement before the first read is read directly.
-        public func open(in directory: Directory, name: some OmLocalFileName) throws -> FileHandle {
+        public func open(in directory: Directory) throws -> FileHandle {
             switch payload {
             case .none: payload = .none(lastRead: nowSeconds)
             case .ready(let read, _): payload = .ready(read, lastRead: nowSeconds)
@@ -436,7 +441,7 @@ public enum OmFileSystemLocal {
             if let fd {
                 return fd
             }
-            let fileName = name.fileName
+            let fileName = name
             guard let opened = try directory.fd?.openRelative(path: fileName, mode: .fileReadOnly) else {
                 throw FileSystemCacheError.cannotOpenFile(name: fileName, errno: ENOENT, error: "No directory")
             }
@@ -449,9 +454,9 @@ public enum OmFileSystemLocal {
 
         /// Load metadata from the retained descriptor only when a caller needs it, such as
         /// an HTTP response. Handle-only and payload reads do not take this path.
-        public func openWithMetadata(in directory: Directory, name: some OmLocalFileName) throws -> OpenedFile {
-            let fd = try open(in: directory, name: name)
-            return OpenedFile(fd: fd, metadata: try getMetadata(in: directory, name: name))
+        public func openWithMetadata(in directory: Directory) throws -> OpenedFile {
+            let fd = try open(in: directory)
+            return OpenedFile(fd: fd, metadata: try getMetadata(in: directory))
         }
 
         /// Drop the descriptor and payload of a file not read for `releaseIdleFileInterval`. Requests still reading keep the payload, and with it the descriptor
@@ -470,12 +475,12 @@ public enum OmFileSystemLocal {
             }
         }
 
-        /// `directory` and `name` are only used to open the file on its first read when the listing did not open it
-        public func getPayload<T: OmLocalPayload>(ofType: T.Type, in directory: Directory, name: some OmLocalFileName) async throws -> T {
+        /// `directory` is only used to open the stored filename when no descriptor is retained.
+        public func getPayload<T: OmLocalPayload>(ofType: T.Type, in directory: Directory) async throws -> T {
             switch payload {
             case .none:
                 // A failed open is not kept as the payload's error, so the next read opens again
-                let opened = try open(in: directory, name: name)
+                let opened = try open(in: directory)
                 self.payload = .initialising([])
                 do {
                     let payload = try await T(fd: opened)
@@ -528,12 +533,12 @@ public extension OmFileSystemLocal.File {
     /// Retry the operation once on a freshly opened file after ESTALE/EIO. Missing files
     /// return nil so the caller can try remote storage; other errors propagate.
     /// The callback may run twice. Use it to prepare a stream, never to write its body.
-    nonisolated(nonsending) func withRetry<R>(in directory: OmFileSystemLocal.Directory, name: some OmLocalFileName, fn: (OmFileSystemLocal.File) async throws -> R) async throws -> R? {
+    nonisolated(nonsending) func withRetry<R>(in directory: OmFileSystemLocal.Directory, fn: (OmFileSystemLocal.File) async throws -> R) async throws -> R? {
         do {
             return try await fn(self)
         } catch where error.isStaleFileRead {
             do {
-                guard let reopened = try await directory.reopenFile(name: name.fileName, stale: self) else {
+                guard let reopened = try await directory.reopenFile(stale: self) else {
                     return nil
                 }
                 return try await fn(reopened)
@@ -620,15 +625,6 @@ fileprivate extension FileHandle {
         _ = fcntl(fileDescriptor, F_RDAHEAD, 0)
         #endif
     }
-}
-
-/// A file name that is only built when a file has to be opened by name
-public protocol OmLocalFileName: Sendable {
-    var fileName: String { get }
-}
-
-extension String: OmLocalFileName {
-    public var fileName: String { self }
 }
 
 public enum FileSystemCacheError: Error {
@@ -733,7 +729,7 @@ public struct FileDescriptorDirectoryIterator: IteratorProtocol {
                 // Skip the explicit shell self (.) and parent (..) layout targets
                 if nameString == "." || nameString == ".." { return nil }
                 
-                return DirectoryEntry(inode: inode, name: nameString, type: fileType)
+                return DirectoryEntry(inode: inodeString, type: fileType)
             }
             
             // If the element wasn't skipped (i.e., not "." or ".."), return it to the loop

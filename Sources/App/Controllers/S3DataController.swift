@@ -998,7 +998,7 @@ extension Request {
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> () = { _ in }
     ) async throws -> Response {
         if let response = try await fileSystem.localFileSystem.withFile(at: path, fn: { file, directory in
-            try await localFileStreamResponse(file, directory: directory, path: path, chunkSize: chunkSize, mediaType: mediaType, onCompleted: onCompleted)
+            try await localFileStreamResponse(file, directory: directory, chunkSize: chunkSize, mediaType: mediaType, onCompleted: onCompleted)
         }) {
             return response
         }
@@ -1027,12 +1027,11 @@ extension Request {
     private func localFileStreamResponse(
         _ file: OmFileSystemLocal.File,
         directory: OmFileSystemLocal.Directory,
-        path: String,
         chunkSize: Int,
         mediaType: HTTPMediaType,
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> ()
     ) async throws -> Response {
-        let opened = try await file.openWithMetadata(in: directory, name: LastPathComponent(path: path))
+        let opened = try await file.openWithMetadata(in: directory)
         return try fileStreamResponse(size: opened.size, modificationTimestamp: opened.modificationTimestamp,
                                       mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
             let chunks = opened.fd.readChunks(in: offset..<(offset + Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))

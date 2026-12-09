@@ -68,7 +68,7 @@ final class OmFileSystemManager: Sendable {
         let path = file.getRelativeFilePathWithData()
         assert(path.hasPrefix("/") == false)
         if let result = try await localFileSystem.withFile(at: path, fn: { file, directory in
-            try await fn(file.getPayload(ofType: Key.Payload.self, in: directory, name: LastPathComponent(path: path)))
+            try await fn(file.getPayload(ofType: Key.Payload.self, in: directory))
         }) {
             return result
         }
@@ -179,44 +179,30 @@ extension OmFileSystemManager {
 
         func withChunk<R, Key: OmFileManagable>(index: Int, payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
             if let local, !local.index.chunkRange.isEmpty, index >= local.index.chunkRange.upperBound { return nil }
-            return try await withFile(local: local?.index.chunks[index], remote: remote?.index.chunks[index], name: .chunk(index), payloadType: payloadType, fn: fn)
+            return try await withFile(local: local?.index.chunks[index], remote: remote?.index.chunks[index], payloadType: payloadType, fn: fn)
         }
 
         func withYear<R, Key: OmFileManagable>(year: Int, payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
-            try await withFile(local: local?.index.years[year], remote: remote?.index.years[year], name: .year(year), payloadType: payloadType, fn: fn)
+            try await withFile(local: local?.index.years[year], remote: remote?.index.years[year], payloadType: payloadType, fn: fn)
         }
 
         func withMaster<R, Key: OmFileManagable>(payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
-            try await withFile(local: local?.index.master, remote: remote?.index.master, name: .master, payloadType: payloadType, fn: fn)
+            try await withFile(local: local?.index.master, remote: remote?.index.master, payloadType: payloadType, fn: fn)
         }
 
         func withRolling<R, Key: OmFileManagable>(payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
-            try await withFile(local: local?.index.rolling, remote: remote?.index.rolling, name: .rolling, payloadType: payloadType, fn: fn)
+            try await withFile(local: local?.index.rolling, remote: remote?.index.rolling, payloadType: payloadType, fn: fn)
         }
 
         /// Keep both candidates until the local read succeeds, so a deleted local file can
         /// fall back to its remote copy without refreshing the directory snapshot.
-        private func withFile<R, Key: OmFileManagable>(local: OmFileSystemLocal.File?, remote: OmFileSystemS3.File?, name: SeriesFile, payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
+        private func withFile<R, Key: OmFileManagable>(local: OmFileSystemLocal.File?, remote: OmFileSystemS3.File?, payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
             if let file = local, let local = self.local,
-               let result = try await file.with(payloadType: Key.Payload.self, in: local.directory, name: name, fn: fn) {
+               let result = try await file.with(payloadType: Key.Payload.self, in: local.directory, fn: fn) {
                 return result
             }
             guard let file = remote, let remote = self.remote else { return nil }
             return try await remote.context.withContext(file: file).with(fn: fn)
-        }
-    }
-
-    /// Which file of a series directory, so its name is built only when metadata or opening requires it
-    enum SeriesFile: OmLocalFileName {
-        case chunk(Int), year(Int), master, rolling
-
-        var fileName: String {
-            switch self {
-            case .chunk(let index): return "chunk_\(index).om"
-            case .year(let year): return "year_\(year).om"
-            case .master: return "master_0.om"
-            case .rolling: return "rolling.om"
-            }
         }
     }
 }
@@ -226,25 +212,16 @@ extension OmFileSystemLocal.Directory {
     /// series reads. A successful callback returning nil remains a successful result.
     nonisolated func withFile<R>(at path: String, fn: (OmFileSystemLocal.File, OmFileSystemLocal.Directory) async throws -> R) async throws -> R? {
         guard let (directory, file) = await getDirectoryAndFile(fullPath: path) else { return nil }
-        return try await file.withRetry(in: directory, name: LastPathComponent(path: path)) { file in
+        return try await file.withRetry(in: directory) { file in
             try await fn(file, directory)
         }
     }
 }
 
 extension OmFileSystemLocal.File {
-    nonisolated func with<T: OmLocalPayload, R>(payloadType: T.Type, in directory: OmFileSystemLocal.Directory, name: some OmLocalFileName, fn: (T) async throws -> R) async throws -> R? {
-        try await withRetry(in: directory, name: name) { file in
-            try await fn(file.getPayload(ofType: T.self, in: directory, name: name))
+    nonisolated func with<T: OmLocalPayload, R>(payloadType: T.Type, in directory: OmFileSystemLocal.Directory, fn: (T) async throws -> R) async throws -> R? {
+        try await withRetry(in: directory) { file in
+            try await fn(file.getPayload(ofType: T.self, in: directory))
         }
-    }
-}
-
-/// The last component of a relative path, built only when a file has to be opened by name
-struct LastPathComponent: OmLocalFileName {
-    let path: String
-
-    var fileName: String {
-        String(path[(path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex)...])
     }
 }
