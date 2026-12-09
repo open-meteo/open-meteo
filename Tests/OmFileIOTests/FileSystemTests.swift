@@ -84,7 +84,7 @@ import OmTime
         let replacementFile = try #require(await directory.getFile(name: "file"))
         #expect(await replacementFile.inode != oldInode)
         let replacementHandle = try await replacementFile.open(in: directory, name: "file")
-        #expect(try replacementHandle.fd.readToEnd() == Data("replacement".utf8))
+        #expect(try replacementHandle.readToEnd() == Data("replacement".utf8))
     }
 
     @Test func publicationRefreshesOnlyTheNamedFile() async throws {
@@ -104,7 +104,7 @@ import OmTime
         await root.publishedFile(at: "data/chunk_1.om")
         let published = try #require(await directory.getSeriesIndex().chunks[1])
         let publishedHandle = try #require(await published.fd)
-        #expect(try oldHandle.fd.readToEnd() == Data("old".utf8))
+        #expect(try oldHandle.readToEnd() == Data("old".utf8))
         #expect(try publishedHandle.readToEnd() == Data("replacement".utf8))
         await root.publishedFile(at: "data/chunk_1.om")
         #expect(await directory.getFile(name: "chunk_1.om") === published)
@@ -145,6 +145,7 @@ import OmTime
         try FileManager.default.moveFileOverwrite(from: replacementUrl.path, to: fileUrl.path)
 
         let reopened = try #require(await directory.reopenFile(name: "file", stale: oldFile))
+        #expect(await reopened.metadata == nil)
         #expect(try await reopened.fd?.readToEnd() == Data("replacement".utf8))
         #expect(await directory.getFile(name: "file") === reopened)
     }
@@ -168,7 +169,7 @@ import OmTime
     @Test func openOnFirstReadAndReleaseWhenIdle() async throws {
         struct Contents: OmLocalPayload {
             let data: Data?
-            init(fd: FileHandle, size: Int64) async throws { data = try fd.readToEnd() }
+            init(fd: FileHandle) async throws { data = try fd.readToEnd() }
         }
         let directoryUrl = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)
@@ -180,7 +181,7 @@ import OmTime
         #expect(await file.metadata == nil)
         #expect(await file.fd == nil)
         #expect(try await file.getPayload(ofType: Contents.self, in: directory, name: "chunk_1.om").data == Data("data".utf8))
-        #expect(await file.metadata?.size == 4)
+        #expect(await file.metadata == nil)
         #expect(await file.fd != nil)
         await directory.updateRecursivelyIfRequired(now: Timestamp.now().add(OmFileSystemLocal.releaseIdleFileInterval - 30))
         #expect(await file.fd != nil)
@@ -244,19 +245,22 @@ import OmTime
         let directory = try OmFileSystemLocal.Directory(path: url.path)
         await directory.updateIfRequired()
         let file = try #require(await directory.getFile(name: "file"))
-        let opened = try await file.open(in: directory, name: "file")
+        let opened = try await file.openWithMetadata(in: directory, name: "file")
         await file.releaseIfIdle(now: Timestamp.now().add(OmFileSystemLocal.releaseIdleFileInterval + 1))
         #expect(await file.fd == nil)
         try Data("replacement".utf8).write(to: fileUrl, options: .atomic)
         #expect(opened.size == 3)
         #expect(try opened.fd.readToEnd() == Data("old".utf8))
-        await #expect(throws: (any Error).self) { try await file.open(in: directory, name: "file") }
+        let replacement = try await file.open(in: directory, name: "file")
+        #expect(await file.metadata == nil)
+        #expect(try replacement.readToEnd() == Data("replacement".utf8))
+        #expect(try await file.getMetadata(in: directory, name: "file").size == 11)
     }
 
     @Test func failedFirstOpenIsRetriedOnTheNextRead() async throws {
         struct Contents: OmLocalPayload {
             let data: Data?
-            init(fd: FileHandle, size: Int64) async throws { data = try fd.readToEnd() }
+            init(fd: FileHandle) async throws { data = try fd.readToEnd() }
         }
         let directoryUrl = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)

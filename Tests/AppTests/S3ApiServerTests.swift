@@ -382,3 +382,86 @@ struct S3MultipartHashesTests {
         #expect(await cache.hashes(filePath: "upload", now: start.addingTimeInterval(3605)).isEmpty)
     }
 }
+
+struct LocalFileFallbackTests {
+    private struct Key: OmFileManagable {
+        typealias Payload = TestPayload
+        let path: String
+        func getRelativeFilePathWithData() -> String { path }
+        func getFilePath() -> String { path }
+    }
+
+    private struct TestPayload: OmFilePayload {
+        let source: String
+        init(fd: FileHandle) async throws { source = "local" }
+        init(file: OmHttpReaderBackend) async throws { source = "remote" }
+        func cachedOnly() async throws -> Self { self }
+        func updateMetaData(file: OmHttpReaderBackend) async throws -> Self { self }
+        func preloadBackground(from previous: any OmRemotePayload) async throws {}
+        func markAsRemoteDeleted() {}
+    }
+
+    private struct ShutdownServer: LifecycleHandler {
+        func shutdownAsync(_ application: Application) async {
+            await application.server.shutdown()
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func removedLocalFileFallsBackToRemote(remoteExists: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let missing = "missing_hPa.bin"
+        let present = "present_hPa.bin"
+        for name in [missing, present] {
+            try Data("local".utf8).write(to: url.appendingPathComponent(name))
+        }
+        let local = try OmFileSystemLocal.Directory(path: url.path)
+        await local.updateIfRequired()
+        try FileManager.default.removeItem(at: url.appendingPathComponent(missing))
+
+        try await withApp { app in
+            app.lifecycle.use(ShutdownServer())
+            let listings = Mutex(0)
+            app.get("**") { _ -> Response in
+                listings.withLock { $0 += 1 }
+                let contents = remoteExists ? """
+                <Contents><Key>\(missing)</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified><ETag>&quot;test&quot;</ETag><Size>5</Size></Contents>
+                """ : ""
+                return Response(status: .ok, body: .init(string: "<ListBucketResult>\(contents)</ListBucketResult>"))
+            }
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try #require(app.http.server.shared.localAddress?.port)
+            let server = S3ServerHealth(client: app.http1Client, logger: app.logger,
+                                        servers: [.init(rawEndpoint: "s3://access:secret@127.0.0.1:\(port)/bucket/", profile: nil)], checksHealth: false)
+            let manager = OmFileSystemManager(localFileSystem: local, remoteFileSystem: OmFileSystemS3(server: server))
+
+            #expect(try await manager.getFile(path: missing, localOnly: true) == nil)
+            #expect(listings.withLock { $0 } == 0)
+
+            // A successful callback returning nil must not be mistaken for a missing local file.
+            let optional: String?? = try await manager.with(file: Key(path: present)) { _ -> String? in nil }
+            #expect(optional != nil)
+            #expect(optional! == nil)
+            #expect(listings.withLock { $0 } == 0)
+
+            let resolved = try await manager.getFile(path: missing, localOnly: false)
+            if remoteExists {
+                guard case .remote = resolved else {
+                    Issue.record("Expected the remote file after the listed local file disappeared")
+                    return
+                }
+            } else {
+                #expect(resolved == nil)
+            }
+            let source = try await manager.with(file: Key(path: missing)) { $0.source }
+            #expect(source == (remoteExists ? "remote" : nil))
+            #expect(listings.withLock { $0 } > 0)
+
+            let localOnly = OmFileSystemManager(localFileSystem: local, remoteFileSystem: nil)
+            #expect(try await localOnly.getFile(path: missing, localOnly: false) == nil)
+            #expect(try await localOnly.with(file: Key(path: missing)) { $0.source } == nil)
+        }
+    }
+}

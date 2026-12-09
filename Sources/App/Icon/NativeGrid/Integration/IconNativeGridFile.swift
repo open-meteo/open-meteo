@@ -87,7 +87,7 @@ struct IconNativeGridPayload: OmFilePayload {
     let storage: ReducedLatLonIndex
 
     /// Maps and structurally validates a local file; its domain checks operational identity later.
-    init(fd: FileHandle, size: Int64) throws {
+    init(fd: FileHandle) throws {
         storage = try ReducedLatLonIndex(mapped: MmapFile(fn: fd))
     }
 

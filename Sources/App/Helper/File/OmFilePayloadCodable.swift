@@ -12,7 +12,7 @@ enum OmFilePayloadCodableError: Error {
 }
 
 extension OmFilePayloadCodable {
-    init(fd: FileHandle, size: Int64) async throws {
+    init(fd: FileHandle) async throws {
         guard let data = try fd.readToEnd() else {
             throw OmFilePayloadCodableError.readFailed
         }

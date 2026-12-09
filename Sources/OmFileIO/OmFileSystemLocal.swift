@@ -308,7 +308,7 @@ public enum OmFileSystemLocal {
             guard let handle = try? fd?.openRelative(path: name, mode: .fileReadOnly) else {
                 return nil
             }
-            let reopened = File(fd: handle, info: handle.fileStats())
+            let reopened = File(inode: stale.inode, fd: handle)
             files[name] = reopened
             return reopened
         }
@@ -347,7 +347,7 @@ public enum OmFileSystemLocal {
     public actor File: OmFileSystemFile {
         /// The open descriptor. A listed file holds none until it is first read
         public private(set) var fd: FileHandle?
-        let inode: UInt64 // required to check while looping directories
+        let inode: UInt64 // Last directory-entry inode, used to invalidate the cache during scans
         private(set) var metadata: Metadata?
 
         public struct Metadata: Sendable {
@@ -380,9 +380,12 @@ public enum OmFileSystemLocal {
         }
         private var nowSeconds: UInt32 { UInt32(clamping: Timestamp.now().timeIntervalSince1970) }
         
-        init(inode: UInt64) {
+        init(inode: UInt64, fd: FileHandle? = nil) {
+            if fd != nil {
+                OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
+            }
             self.inode = inode
-            self.fd = nil
+            self.fd = fd
             self.metadata = nil
             payload = .none(lastRead: 0)
         }
@@ -396,10 +399,15 @@ public enum OmFileSystemLocal {
         }
 
         /// Metadata-only lookups do not open or retain a file descriptor.
-        public func getMetadata(in directory: Directory?, name: some OmLocalFileName) throws -> Metadata {
+        public func getMetadata(in directory: Directory, name: some OmLocalFileName) throws -> Metadata {
             if let metadata { return metadata }
+            if let fd {
+                let metadata = Metadata(info: fd.fileStats())
+                self.metadata = metadata
+                return metadata
+            }
             let fileName = name.fileName
-            guard let directoryFd = directory?.fd else {
+            guard let directoryFd = directory.fd else {
                 throw FileSystemCacheError.cannotOpenFile(name: fileName, errno: ENOENT, error: "No directory")
             }
             guard let info = directoryFd.fileStats(at: fileName) else {
@@ -420,30 +428,34 @@ public enum OmFileSystemLocal {
             }
         }
 
-        /// The descriptor, opening `name` in `directory` if the listing did not. A file replaced since the listing fails as stale, so the caller can open it again with `Directory.reopenFile`
-        public func open(in directory: Directory?, name: some OmLocalFileName) throws -> OpenedFile {
+        /// Open the current file by name without a stat call. The listing's inode is only a
+        /// cache invalidation hint: a replacement before the first read is read directly.
+        public func open(in directory: Directory, name: some OmLocalFileName) throws -> FileHandle {
             switch payload {
             case .none: payload = .none(lastRead: nowSeconds)
             case .ready(let read, _): payload = .ready(read, lastRead: nowSeconds)
             case .error(let error, _): payload = .error(error, lastRead: nowSeconds)
             case .initialising: break
             }
-            if let fd, let metadata {
-                return OpenedFile(fd: fd, metadata: metadata)
+            if let fd {
+                return fd
             }
             let fileName = name.fileName
-            guard let opened = try directory?.fd?.openRelative(path: fileName, mode: .fileReadOnly) else {
+            guard let opened = try directory.fd?.openRelative(path: fileName, mode: .fileReadOnly) else {
                 throw FileSystemCacheError.cannotOpenFile(name: fileName, errno: ENOENT, error: "No directory")
-            }
-            let info = opened.fileStats()
-            guard UInt64(info.st_ino) == inode else {
-                throw OmFileFormatSwiftError.cannotReadFile(errno: ESTALE, error: "\(fileName) was replaced after it was listed")
             }
             OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
             fd = opened
-            let metadata = Metadata(info: info)
-            self.metadata = metadata
-            return OpenedFile(fd: opened, metadata: metadata)
+            // An earlier metadata-only lookup may describe a file replaced before this open.
+            metadata = nil
+            return opened
+        }
+
+        /// Load metadata from the retained descriptor only when a caller needs it, such as
+        /// an HTTP response. Handle-only and payload reads do not take this path.
+        public func openWithMetadata(in directory: Directory, name: some OmLocalFileName) throws -> OpenedFile {
+            let fd = try open(in: directory, name: name)
+            return OpenedFile(fd: fd, metadata: try getMetadata(in: directory, name: name))
         }
 
         /// Drop the descriptor and payload of a file not read for `releaseIdleFileInterval`. Requests still reading keep the payload, and with it the descriptor
@@ -463,14 +475,14 @@ public enum OmFileSystemLocal {
         }
 
         /// `directory` and `name` are only used to open the file on its first read when the listing did not open it
-        public func getPayload<T: OmLocalPayload>(ofType: T.Type, in directory: Directory?, name: some OmLocalFileName) async throws -> T {
+        public func getPayload<T: OmLocalPayload>(ofType: T.Type, in directory: Directory, name: some OmLocalFileName) async throws -> T {
             switch payload {
             case .none:
                 // A failed open is not kept as the payload's error, so the next read opens again
                 let opened = try open(in: directory, name: name)
                 self.payload = .initialising([])
                 do {
-                    let payload = try await T(fd: opened.fd, size: opened.size)
+                    let payload = try await T(fd: opened)
                     guard case .initialising(let queued) = self.payload else {
                         fatalError("State was not .initialising()")
                     }

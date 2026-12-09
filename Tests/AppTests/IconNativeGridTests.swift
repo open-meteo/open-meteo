@@ -2,9 +2,35 @@ import Foundation
 @testable import App
 @testable import ReducedLatLon
 import OmFileFormat
+@testable import OmFileIO
 import Testing
 
 @Suite struct IconNativeGridTests {
+    @Test func localOmPayloadReadsDoNotLoadFileMetadata() async throws {
+        let fixture = try await makeElevationFile([1, 2, 3, 4])
+        defer { fixture.remove() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try FileManager.default.copyItem(atPath: fixture.path, toPath: url.appendingPathComponent("file.om").path)
+        let directory = try OmFileSystemLocal.Directory(path: url.path)
+        await directory.updateIfRequired()
+        let file = try #require(await directory.getFile(name: "file.om"))
+        for _ in 0..<2 {
+            let values = try await file.with(payloadType: OmFileLocalRemoteOmReader.self, in: directory, name: "file.om") {
+                try await $0.reader.read()
+            }
+            #expect(values == [1, 2, 3, 4])
+            #expect(await file.metadata == nil)
+        }
+        let reopened = try #require(await directory.reopenFile(name: "file.om", stale: file))
+        let values = try await reopened.with(payloadType: OmFileLocalRemoteOmReader.self, in: directory, name: "file.om") {
+            try await $0.reader.read()
+        }
+        #expect(values == [1, 2, 3, 4])
+        #expect(await reopened.metadata == nil)
+    }
+
     @Test func boundingBoxUsesCanonicalIDs() throws {
         let fixture = try makeFixture(centers: [
             ReducedLatLonPoint(latitudeDegrees: 20, longitudeDegrees: 20),
@@ -149,7 +175,7 @@ import Testing
         #expect(try Data(contentsOf: published) == original)
 
         let handle = try FileHandle.openFileReading(file: published.path)
-        let payload = try IconNativeGridPayload(fd: handle, size: Int64(try handle.seekToEnd()))
+        let payload = try IconNativeGridPayload(fd: handle)
         try makeIdentity(fixture).validate(storage: payload.storage, path: published.path)
         #expect(payload.storage.pointCount == storage.pointCount)
         #expect(throws: IconNativeDomainError.self) {
@@ -346,7 +372,7 @@ struct ElevationFileFixture {
 
     func payload() async throws -> OmFileLocalRemoteOmReader {
         let handle = try FileHandle.openFileReading(file: path)
-        return try await OmFileLocalRemoteOmReader(fd: handle, size: Int64(handle.seekToEnd()))
+        return try await OmFileLocalRemoteOmReader(fd: handle)
     }
 
     func remove() { try? FileManager.default.removeItem(atPath: path) }
