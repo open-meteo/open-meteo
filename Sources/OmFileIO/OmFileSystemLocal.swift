@@ -98,10 +98,10 @@ public enum OmFileSystemLocal {
         }
         
         /// Should be called before any access to its contents
-        public func updateIfRequired(force: Bool = false) {
+        public func updateIfRequired() {
             let now = Timestamp.now()
             lastAccessed = now
-            if force || lastRefresh.olderThan(seconds: OmFileSystemLocal.revalidateOnAccessInterval, now: now)  {
+            if lastRefresh.olderThan(seconds: OmFileSystemLocal.revalidateOnAccessInterval, now: now) {
                 forceUpdate()
             }
         }
@@ -127,6 +127,10 @@ public enum OmFileSystemLocal {
             }
         }
         
+        private func isCacheableName(_ name: String) -> Bool {
+            !name.hasPrefix(".") && !name.hasSuffix("~") && name != "cache.bin" && name != "cache_file_meta.bin"
+        }
+
         /// Updates files and directories by listing all files. Existing files are checked if the same inode is used.
         private func forceUpdate() {
             guard let fd = fd.map({FileHandle(fileDescriptor: dup($0.fileDescriptor))}) else {
@@ -148,18 +152,10 @@ public enum OmFileSystemLocal {
             var seenDirectories = Set<String>()
 
             while let entry = readdir(dir) {
-                if entry.pointee.d_name.0 == 46 {
-                    continue // Skip all files/directories starting with dot
-                }
                 let name = withUnsafeBytes(of: entry.pointee.d_name) {
                     String(cString: $0.assumingMemoryBound(to: CChar.self).baseAddress!)
                 }
-                if name.hasSuffix("~") {
-                    continue
-                }
-                if ["cache.bin", "cache_file_meta.bin"].contains(name) {
-                    continue
-                }
+                guard isCacheableName(name) else { continue }
                 let entryInode = UInt64(entry.pointee.d_ino)
                 
                 var isDirectory = false
@@ -197,13 +193,7 @@ public enum OmFileSystemLocal {
                     OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
                     do {
                         let fd = try fd.openRelative(path: &entry.pointee.d_name.0, mode: .fileReadOnly)
-                        let stat = fd.fileStats()
-                        files[name] = File(
-                            fd: fd,
-                            inode: entryInode,
-                            size: Int64(stat.st_size),
-                            modificationTimestamp: stat.modificationTimestamp
-                        )
+                        files[name] = File(fd: fd, info: fd.fileStats())
                     } catch {
                         print("[ WARNING ] OmFileSystemLocal: Failed to open file \(name): \(error)")
                     }
@@ -268,6 +258,44 @@ public enum OmFileSystemLocal {
             return directory
         }
         
+        /// Refresh the published name without listing its siblings. Cold directories are discovered on access.
+        public func publishedFile(at path: Substring) async {
+            if let slash = path.firstIndex(of: "/") {
+                let name = String(path[..<slash])
+                guard let child = directories[name] else {
+                    // Discover the new directory on the next lookup.
+                    lastRefresh = Timestamp(0)
+                    return
+                }
+                await child.publishedFile(at: path.suffix(from: path.index(after: slash)))
+                return
+            }
+            let name = String(path)
+            guard lastRefresh != Timestamp(0), let fd, isCacheableName(name) else { return }
+            guard let handle = try? fd.openRelative(path: name, mode: .fileReadOnly) else {
+                lastRefresh = Timestamp(0)
+                return
+            }
+            let stat = handle.fileStats()
+            guard files[name]?.inode != UInt64(stat.st_ino) else { return }
+            OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
+            files[name] = File(fd: handle, info: stat)
+        }
+
+        /// Open `name` again in place of `stale`, for a read that failed because another machine replaced the file. Returns the current entry if another request already did so
+        /// A forced listing re-reads the directory handle, which a network file system serves from its cache for a while after a rename; an open by name always asks the server.
+        public func reopenFile(name: String, stale: File) -> File? {
+            guard let current = files[name], current === stale else {
+                return files[name]
+            }
+            guard let handle = try? fd?.openRelative(path: name, mode: .fileReadOnly) else {
+                return nil
+            }
+            let reopened = File(fd: handle, info: handle.fileStats())
+            files[name] = reopened
+            return reopened
+        }
+
         /// Find an object for a path
         public nonisolated func getFile(fullPath path: String) async -> File? {
             assert(path.hasPrefix("/") == false)
@@ -307,12 +335,12 @@ public enum OmFileSystemLocal {
             case error(Error)
         }
         
-        init(fd: FileHandle, inode: UInt64, size: Int64, modificationTimestamp: Timestamp) {
+        init(fd: FileHandle, info: stat) {
             OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
             self.fd = fd
-            self.inode = inode
-            self.size = size
-            self.modificationTimestamp = modificationTimestamp
+            self.inode = UInt64(info.st_ino)
+            self.size = Int64(info.st_size)
+            self.modificationTimestamp = info.modificationTimestamp
             payload = .none
         }
         
@@ -370,6 +398,17 @@ public enum OmFileSystemLocal {
 }
 
 
+extension Error {
+    /// The read failed because another machine replaced the file. `pread` reports the errno as `cannotReadFile`, `FileHandle` (used on the first read of a file) as the underlying error of an NSError
+    public var isStaleFileRead: Bool {
+        if case .cannotReadFile(let code, _)? = self as? OmFileFormatSwiftError {
+            return code == ESTALE || code == EIO
+        }
+        let posix = (self as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+        return posix?.domain == NSPOSIXErrorDomain && (posix?.code == Int(ESTALE) || posix?.code == Int(EIO))
+    }
+}
+
 fileprivate extension FileHandle {
     enum OFlags {
         case fileReadOnly
@@ -396,6 +435,9 @@ fileprivate extension FileHandle {
             throw FileSystemCacheError.cannotOpenFile(name: String(cString: path), errno: errno, error: error)
         }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        if case .fileReadOnly = mode {
+            handle.adviseRandomAccess()
+        }
         return handle
     }
     
@@ -409,7 +451,20 @@ fileprivate extension FileHandle {
             let error = String(cString: strerror(errno))
             throw FileSystemCacheError.cannotOpenFile(name: String(cString: path), errno: errno, error: error)
         }
-        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        if case .fileReadOnly = mode {
+            handle.adviseRandomAccess()
+        }
+        return handle
+    }
+
+    /// Disable automatic readahead for random reads. Unsupported hints must not fail the open.
+    private func adviseRandomAccess() {
+        #if os(Linux)
+        _ = posix_fadvise(fileDescriptor, 0, 0, POSIX_FADV_RANDOM)
+        #else
+        _ = fcntl(fileDescriptor, F_RDAHEAD, 0)
+        #endif
     }
 }
 

@@ -115,7 +115,7 @@ struct IconNativeGridPayload: OmFilePayload {
     func preloadBackground(from previous: any OmRemotePayload) async throws {}
 
     // The complete artifact is already local, and active readers deliberately pin its mapping.
-    func remoteDeleted() async throws {}
+    func markAsRemoteDeleted() {}
 }
 
 extension IconNativeGridFile {

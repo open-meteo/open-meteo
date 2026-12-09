@@ -52,6 +52,9 @@ enum OpenMeteo {
         }
         return  "./data/"
     }()
+
+    /// Set `DATA_READ_BACKEND=pread` (default mmap) when the data directory is on a network file system (NFS)
+    static let dataReadBackendPread = Environment.get("DATA_READ_BACKEND") == "pread"
     
     /// Remote data directory like `https://openmeteo.s3.amazonaws.com/data/`. If multiple servers separated by coma are given, requests are hashed between them
     static let remoteDataDirectory: [S3BucketEndpoint]? = {
@@ -148,11 +151,6 @@ enum OpenMeteo {
         return (Environment.get("LOCATIONS_LIMIT").map(Int.init) ?? 1000) ?? 1000
     }()
     
-    /// Only attempt to fetch data from the REMOTE_DATA_DIRECTORY older than this age in seconds
-    static let remoteDataDirectoryMinimumAge: Int? = {
-        return Environment.get("REMOTE_DATA_DIRECTORY_MINIMUM_AGE").map(Int.init) ?? nil
-    }()
-
     /// Cache all data access using spare files in this directory
     /*static var cacheDirectory = {
         return Environment.get("CACHE_DIRECTORY")

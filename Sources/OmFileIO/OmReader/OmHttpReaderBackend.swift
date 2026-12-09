@@ -23,7 +23,12 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
     
     public let server: S3ServerHealth
     
-    public let object: String
+    /// Containing directory prefix, including its trailing slash (empty at the bucket root).
+    public let directory: String
+    public let objectName: String
+
+    /// Full object path for diagnostics. Routing and cache hashing use the separate components.
+    public var object: String { directory + objectName }
         
     public let lastModified: Timestamp
     
@@ -35,14 +40,14 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
     
     /// Hash object name, content size and last modified timestamp. Does not use etag, because servers present different etags.
     public var cacheKey: UInt64 {
-        return object.fnv1aHash64.addFnv1aHash(UInt64(count)).addFnv1aHash(UInt64(lastModified.timeIntervalSince1970))
+        return directory.fnv1aHash64.addFnv1aHash(objectName).addFnv1aHash(UInt64(count)).addFnv1aHash(UInt64(lastModified.timeIntervalSince1970))
     }
-    
+
     /// Note: Only used if S3 based eTag throws an error after the file got updated on the remote end. Per default S3 List attributes are used to initialise this client.
-    public init(context: S3ServerHealth, object: String) async throws {
+    public init(context: S3ServerHealth, directory: String, objectName: String) async throws {
         self.server = context
-        let serverUrl = try await context.getServerFor(hash: object.fnv1aHash64)
-        var headRequest = HTTPClientRequest(url: serverUrl.uploadURL(remotePath: object))
+        let serverUrl = try await context.getServerFor(hash: directory.fnv1aHash64)
+        var headRequest = HTTPClientRequest(url: serverUrl.uploadURL(directory: directory, objectName: objectName))
         headRequest.method = .HEAD
         context.logger.debug("Sending HEAD requests to \(headRequest.url.stripHttpPassword())")
         let backoff = ExponentialBackOff(factor: .milliseconds(500), maximum: .seconds(2))
@@ -65,16 +70,18 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
         self.lastModified = lastModified
         self.eTag = eTag
         self.count = contentLength
-        self.object = object
+        self.directory = directory
+        self.objectName = objectName
         self.lastValidatedAtomic = .init(Timestamp.now().timeIntervalSince1970)
     }
     
     /// Last modified, eTag and count is used from S3 list operations
-    public init(context: S3ServerHealth, object: String, count: Int, eTag: String, lastModified: Timestamp) {
+    public init(context: S3ServerHealth, directory: String, objectName: String, count: Int, eTag: String, lastModified: Timestamp) {
         assert(eTag.hasPrefix("\""))
         assert(eTag.hasSuffix("\""))
         self.server = context
-        self.object = object
+        self.directory = directory
+        self.objectName = objectName
         self.count = count
         self.eTag = eTag
         self.lastValidatedAtomic = .init(Timestamp.now().timeIntervalSince1970)
@@ -99,8 +106,8 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
         case 1: throw CurlError.fileNotFound
         default: break
         }
-        let serverUrl = try await server.getServerFor(hash: object.fnv1aHash64)
-        var request = HTTPClientRequest(url: serverUrl.uploadURL(remotePath: object))
+        let serverUrl = try await server.getServerFor(hash: directory.fnv1aHash64)
+        var request = HTTPClientRequest(url: serverUrl.uploadURL(directory: directory, objectName: objectName))
         request.headers.add(name: "If-Match", value: eTag)
         request.headers.add(name: "Range", value: "bytes=\(offset)-\(offset + count - 1)")
         request.headers.replaceOrAdd(name: "Accept-Encoding", value: "identity")
