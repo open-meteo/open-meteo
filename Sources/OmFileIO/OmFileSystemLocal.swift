@@ -435,6 +435,9 @@ fileprivate extension FileHandle {
             throw FileSystemCacheError.cannotOpenFile(name: String(cString: path), errno: errno, error: error)
         }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        if case .fileReadOnly = mode {
+            handle.adviseRandomAccess()
+        }
         return handle
     }
     
@@ -448,7 +451,20 @@ fileprivate extension FileHandle {
             let error = String(cString: strerror(errno))
             throw FileSystemCacheError.cannotOpenFile(name: String(cString: path), errno: errno, error: error)
         }
-        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        if case .fileReadOnly = mode {
+            handle.adviseRandomAccess()
+        }
+        return handle
+    }
+
+    /// Disable automatic readahead for random reads. Unsupported hints must not fail the open.
+    private func adviseRandomAccess() {
+        #if os(Linux)
+        _ = posix_fadvise(fileDescriptor, 0, 0, POSIX_FADV_RANDOM)
+        #else
+        _ = fcntl(fileDescriptor, F_RDAHEAD, 0)
+        #endif
     }
 }
 

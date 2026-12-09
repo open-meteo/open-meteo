@@ -46,6 +46,46 @@ struct S3UploadQueueTests {
         }
     }
 
+    @Test func rangedReadsPreserveSharedFileOffset() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: "\(path)~") }
+        let file = try FileHandle.createNewFile(file: path, temporary: true)
+        try file.write(contentsOf: Data("abcdefgh".utf8))
+        try file.seek(toOffset: 1)
+        let chunks = file.readChunks(in: 2..<7, chunkLength: .bytes(3))
+        for _ in 0..<2 {
+            var result: [String] = []
+            for try await chunk in chunks {
+                result.append(String(decoding: chunk.readableBytesView, as: UTF8.self))
+            }
+            #expect(result == ["cde", "fg"])
+        }
+        #expect(try file.offset() == 1)
+        #expect(try file.read(upToCount: 1) == Data("b".utf8))
+        var empty = file.readChunks(in: 4..<4, chunkLength: .bytes(3)).makeAsyncIterator()
+        #expect(try await empty.next() == nil)
+    }
+
+    @Test func prefetchingReaderRespectsRequestedRange() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: "\(path)~") }
+        let file = try FileHandle.createNewFile(file: path, temporary: true)
+        let block = 128 * 1024
+        let start = 17
+        let end = start + 2 * block + block / 2
+        try file.write(contentsOf: Data(repeating: 42, count: end + block))
+
+        var reader = file.readChunks(in: Int64(start)..<Int64(end), chunkLength: .bytes(Int64(block))).makeAsyncIterator()
+        #expect(try await reader.next()?.readableBytes == block)
+        #expect(try await reader.next()?.readableBytes == block)
+        #expect(try await reader.next()?.readableBytes == block / 2)
+        #expect(try await reader.next() == nil)
+
+        var short = file.readChunks(in: Int64(start)..<Int64(start + block / 2), chunkLength: .bytes(Int64(block))).makeAsyncIterator()
+        #expect(try await short.next()?.readableBytes == block / 2)
+        #expect(try await short.next() == nil)
+    }
+
     @Test func reusedUploadBufferPreservesRetainedChunks() async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         defer { try? FileManager.default.removeItem(atPath: "\(path)~") }
