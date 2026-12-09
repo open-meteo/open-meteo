@@ -96,12 +96,12 @@ final class OmFileSystemManager: Sendable {
             } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
                 // The listing outlived the local file; try the remote copy below.
             } catch where error.isStaleFileRead {
-                if let reopened = await directory.reopenFile(name: name.fileName, stale: file) {
-                    do {
+                do {
+                    if let reopened = try await directory.reopenFile(name: name.fileName, stale: file) {
                         return .local(try await reopened.openWithMetadata(in: directory, name: name))
-                    } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
-                        // The replacement also disappeared; try the remote copy below.
                     }
+                } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
+                    // The replacement also disappeared; try the remote copy below.
                 }
             }
         }
@@ -216,37 +216,32 @@ extension OmFileSystemManager {
             return min(local.lowerBound, remote.lowerBound)..<max(local.upperBound, remote.upperBound)
         }
 
-        func getChunk(index: Int) -> LocalOrRemoteFile? {
-            if let file = local?.chunks[index], let localDirectory { return .local(file, localDirectory, .chunk(index)) }
+        func withChunk<R, Key: OmFileManagable>(index: Int, payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
             if let local, !local.chunkRange.isEmpty, index >= local.chunkRange.upperBound { return nil }
-            if let file = remote?.chunks[index], let context {
-                return .remote(context.withContext(file: file))
-            }
-            return nil
+            return try await withFile(local: local?.chunks[index], remote: remote?.chunks[index], name: .chunk(index), payloadType: payloadType, fn: fn)
         }
 
-        func getYear(year: Int) -> LocalOrRemoteFile? {
-            if let file = local?.years[year], let localDirectory { return .local(file, localDirectory, .year(year)) }
-            if let file = remote?.years[year], let context {
-                return .remote(context.withContext(file: file))
-            }
-            return nil
+        func withYear<R, Key: OmFileManagable>(year: Int, payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
+            try await withFile(local: local?.years[year], remote: remote?.years[year], name: .year(year), payloadType: payloadType, fn: fn)
         }
 
-        func getMaster() -> LocalOrRemoteFile? {
-            if let file = local?.master, let localDirectory { return .local(file, localDirectory, .master) }
-            if let file = remote?.master, let context {
-                return .remote(context.withContext(file: file))
-            }
-            return nil
+        func withMaster<R, Key: OmFileManagable>(payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
+            try await withFile(local: local?.master, remote: remote?.master, name: .master, payloadType: payloadType, fn: fn)
         }
 
-        func getRolling() -> LocalOrRemoteFile? {
-            if let file = local?.rolling, let localDirectory { return .local(file, localDirectory, .rolling) }
-            if let file = remote?.rolling, let context {
-                return .remote(context.withContext(file: file))
+        func withRolling<R, Key: OmFileManagable>(payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
+            try await withFile(local: local?.rolling, remote: remote?.rolling, name: .rolling, payloadType: payloadType, fn: fn)
+        }
+
+        /// Keep both candidates until the local read succeeds, so a deleted local file can
+        /// fall back to its remote copy without refreshing the directory snapshot.
+        private func withFile<R, Key: OmFileManagable>(local: OmFileSystemLocal.File?, remote: OmFileSystemS3.File?, name: SeriesFile, payloadType: Key.Type, fn: (Key.Payload) async throws -> R) async throws -> R? {
+            if let local, let localDirectory,
+               let result = try await local.with(payloadType: Key.Payload.self, in: localDirectory, name: name, fn: fn) {
+                return result
             }
-            return nil
+            guard let remote, let context else { return nil }
+            return try await context.withContext(file: remote).with(fn: fn)
         }
     }
 
@@ -263,21 +258,6 @@ extension OmFileSystemManager {
             }
         }
     }
-
-    enum LocalOrRemoteFile {
-        case local(OmFileSystemLocal.File, OmFileSystemLocal.Directory, SeriesFile)
-        case remote(OmFileSystemS3.FileWithContext)
-        
-        func with<R, Key: OmFileManagable>(payloadType: Key.Type, fn: (_ value: Key.Payload) async throws -> R) async throws -> R? {
-            switch self {
-            case .local(let file, let directory, let seriesFile):
-                return try await file.with(payloadType: Key.Payload.self, in: directory, name: seriesFile, fn: fn)
-            case .remote(let file):
-                return try await file.with(fn: fn)
-            }
-        }
-    }
-
 }
 
 extension OmFileSystemLocal.File {
@@ -287,10 +267,10 @@ extension OmFileSystemLocal.File {
         do {
             return try await fn(getPayload(ofType: T.self, in: directory, name: name))
         } catch where error.isStaleFileRead {
-            guard let reopened = await directory.reopenFile(name: name.fileName, stale: self) else {
-                throw error
-            }
             do {
+                guard let reopened = try await directory.reopenFile(name: name.fileName, stale: self) else {
+                    return nil
+                }
                 return try await fn(reopened.getPayload(ofType: T.self, in: directory, name: name))
             } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
                 return nil

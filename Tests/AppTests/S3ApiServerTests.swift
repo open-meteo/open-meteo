@@ -6,7 +6,8 @@ import Vapor
 import VaporTesting
 import AsyncHTTPClient
 import NIOCore
-import OmFileIO
+@testable import OmFileIO
+import OmFileFormat
 
 @Suite(.serialized)
 struct S3ApiServerTests {
@@ -399,6 +400,68 @@ struct LocalFileFallbackTests {
         func updateMetaData(file: OmHttpReaderBackend) async throws -> Self { self }
         func preloadBackground(from previous: any OmRemotePayload) async throws {}
         func markAsRemoteDeleted() {}
+    }
+
+    private func makeSeries(local: OmFileSystemLocal.Directory, remoteNames: [String]) async -> OmFileSystemManager.SeriesDirectory {
+        let server = S3ServerHealth(client: .shared, logger: .init(label: "series-fallback-test"), servers: [], checksHealth: false)
+        let context = OmFileSystemS3.DirectoryWithContext(directory: .init(prefix: ""), context: server)
+        let remote = Dictionary(uniqueKeysWithValues: remoteNames.map { name in
+            (name, OmFileSystemS3.File(directory: "", objectName: name, contentLength: 5, lastModified: .init(0), eTag: "\"test\""))
+        })
+        return OmFileSystemManager.SeriesDirectory(local: await local.getSeriesIndex(), localDirectory: local,
+                                                    remote: .init(files: remote), context: context)
+    }
+
+    @Test(arguments: ["chunk_1.om", "year_2025.om", "master_0.om", "rolling.om"], [false, true])
+    func seriesFallsBackAfterLocalDeletion(name: String, duringRetry: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let path = url.appendingPathComponent(name)
+        try Data("local".utf8).write(to: path)
+        let local = try OmFileSystemLocal.Directory(path: url.path)
+        await local.updateIfRequired()
+        let series = await makeSeries(local: local, remoteNames: [name])
+        if !duringRetry { try FileManager.default.removeItem(at: path) }
+        let read: (TestPayload) async throws -> String = { payload in
+            if payload.source == "local" {
+                try FileManager.default.removeItem(at: path)
+                throw OmFileFormatSwiftError.cannotReadFile(errno: ESTALE, error: "File disappeared during read")
+            }
+            return payload.source
+        }
+        let result: String?
+        switch name {
+        case "chunk_1.om": result = try await series.withChunk(index: 1, payloadType: Key.self, fn: read)
+        case "year_2025.om": result = try await series.withYear(year: 2025, payloadType: Key.self, fn: read)
+        case "master_0.om": result = try await series.withMaster(payloadType: Key.self, fn: read)
+        default: result = try await series.withRolling(payloadType: Key.self, fn: read)
+        }
+        #expect(result == "remote")
+    }
+
+    @Test func seriesPreservesLocalResultsAndChunkBoundary() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("local".utf8).write(to: url.appendingPathComponent("chunk_1.om"))
+        let local = try OmFileSystemLocal.Directory(path: url.path)
+        await local.updateIfRequired()
+        let series = await makeSeries(local: local, remoteNames: ["chunk_0.om", "chunk_1.om", "chunk_2.om"])
+        #expect(try await series.withChunk(index: 1, payloadType: Key.self) { $0.source } == "local")
+        let optional: String?? = try await series.withChunk(index: 1, payloadType: Key.self) {
+            $0.source == "local" ? nil : "remote"
+        }
+        #expect(optional != nil)
+        #expect(optional! == nil)
+        #expect(try await series.withChunk(index: 0, payloadType: Key.self) { $0.source } == "remote")
+        #expect(try await series.withChunk(index: 2, payloadType: Key.self) { $0.source } == nil)
+        #expect(try await series.withYear(year: 2025, payloadType: Key.self) { $0.source } == nil)
+        await #expect(throws: (any Error).self) {
+            try await series.withChunk(index: 1, payloadType: Key.self) { _ -> String in
+                throw FileSystemCacheError.cannotOpenFile(name: "chunk_1.om", errno: EACCES, error: "Permission denied")
+            }
+        }
     }
 
     private struct ShutdownServer: LifecycleHandler {

@@ -23,7 +23,7 @@ import Testing
             #expect(values == [1, 2, 3, 4])
             #expect(await file.metadata == nil)
         }
-        let reopened = try #require(await directory.reopenFile(name: "file.om", stale: file))
+        let reopened = try #require(try await directory.reopenFile(name: "file.om", stale: file))
         let values = try await reopened.with(payloadType: OmFileLocalRemoteOmReader.self, in: directory, name: "file.om") {
             try await $0.reader.read()
         }

@@ -228,7 +228,7 @@ public enum OmFileSystemLocal {
                     let metadata = try await attr.getMetadata(in: self, name: name)
                     files[name] = (metadata.modificationTimestamp, metadata.size)
                 } catch where error.isStaleFileRead {
-                    if let reopened = reopenFile(name: name, stale: attr),
+                    if let reopened = try? reopenFile(name: name, stale: attr),
                        let metadata = try? await reopened.getMetadata(in: self, name: name) {
                         files[name] = (metadata.modificationTimestamp, metadata.size)
                     }
@@ -304,11 +304,11 @@ public enum OmFileSystemLocal {
 
         /// Open `name` again in place of `stale`, for a read that failed because another machine replaced the file. Returns the current entry if another request already did so
         /// A forced listing re-reads the directory handle, which a network file system serves from its cache for a while after a rename; an open by name always asks the server.
-        public func reopenFile(name: String, stale: File) -> File? {
+        public func reopenFile(name: String, stale: File) throws -> File? {
             guard let current = files[name], current === stale else {
                 return files[name]
             }
-            guard let handle = try? fd?.openRelative(path: name, mode: .fileReadOnly) else {
+            guard let handle = try fd?.openRelative(path: name, mode: .fileReadOnly) else {
                 return nil
             }
             let reopened = File(inode: stale.inode, fd: handle)
