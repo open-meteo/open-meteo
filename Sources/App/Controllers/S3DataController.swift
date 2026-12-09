@@ -1085,9 +1085,7 @@ extension Request {
         switch file {
         case .local(let fileEntry):
             // Read through the retained Foundation handle on NIO's blocking I/O pool.
-            guard let fd = await fileEntry.fd else {
-                throw Abort(.notFound)
-            }
+            let fd = fileEntry.fd
             response.body = .init(asyncStream: { stream in
                 let chunks = fd.readChunks(in: offset..<(offset+Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))
                 do {

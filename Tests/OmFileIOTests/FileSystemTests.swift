@@ -55,9 +55,13 @@ import OmTime
         let directory = try OmFileSystemLocal.Directory(path: directoryUrl.path)
         await directory.updateIfRequired()
 
-        #expect(await directory.getDirectory(name: "dir1")?.getDirectory(name: "dir2")?.getFile(name: "file")?.size == 5)
-        #expect(await directory.getDirectory(fullPath: "dir1/dir2/")?.getFile(name: "file")?.size == 5)
-        #expect(await directory.getFile(fullPath: "dir1/dir2/file")?.size == 5)
+        let nested = try #require(await directory.getDirectory(fullPath: "dir1/dir2/"))
+        let file = try #require(await nested.getFile(name: "file"))
+        #expect(await directory.getDirectory(name: "dir1")?.getDirectory(name: "dir2")?.getFile(name: "file") === file)
+        #expect(await directory.getFile(fullPath: "dir1/dir2/file") === file)
+        #expect(await file.metadata == nil)
+        #expect(try await file.getMetadata(in: nested, name: "file").size == 5)
+        #expect(await file.fd == nil)
     }
 
     @Test func fileSystemCacheReloadsAtomicallyReplacedFile() async throws {
@@ -79,7 +83,8 @@ import OmTime
 
         let replacementFile = try #require(await directory.getFile(name: "file"))
         #expect(await replacementFile.inode != oldInode)
-        #expect(try await replacementFile.fd?.readToEnd() == Data("replacement".utf8))
+        let replacementHandle = try await replacementFile.open(in: directory, name: "file")
+        #expect(try replacementHandle.fd.readToEnd() == Data("replacement".utf8))
     }
 
     @Test func publicationRefreshesOnlyTheNamedFile() async throws {
@@ -91,15 +96,15 @@ import OmTime
         let directory = try OmFileSystemLocal.Directory(path: url.path)
         let root = OmFileSystemLocal.Directory(directories: ["data": directory])
         let old = try #require(await root.getFile(fullPath: "data/chunk_1.om"))
+        let oldHandle = try await old.open(in: directory, name: "chunk_1.om")
         _ = await directory.getSeriesIndex()
 
         try Data().write(to: url.appendingPathComponent("sibling"))
         try Data("replacement".utf8).write(to: chunk, options: .atomic)
         await root.publishedFile(at: "data/chunk_1.om")
         let published = try #require(await directory.getSeriesIndex().chunks[1])
-        let oldHandle = try #require(await old.fd)
         let publishedHandle = try #require(await published.fd)
-        #expect(try oldHandle.readToEnd() == Data("old".utf8))
+        #expect(try oldHandle.fd.readToEnd() == Data("old".utf8))
         #expect(try publishedHandle.readToEnd() == Data("replacement".utf8))
         await root.publishedFile(at: "data/chunk_1.om")
         #expect(await directory.getFile(name: "chunk_1.om") === published)
@@ -155,6 +160,8 @@ import OmTime
         let stale = NSError(domain: NSPOSIXErrorDomain, code: Int(ESTALE))
         #expect(NSError(domain: NSCocoaErrorDomain, code: 256, userInfo: [NSUnderlyingErrorKey: stale]).isStaleFileRead)
         #expect(OmFileFormatSwiftError.cannotReadFile(errno: EIO, error: "").isStaleFileRead)
+        #expect(FileSystemCacheError.cannotOpenFile(name: "file", errno: ESTALE, error: "").isStaleFileRead)
+        #expect(FileSystemCacheError.cannotOpenFile(name: "file", errno: ENOENT, error: "").isStaleFileRead == false)
         #expect(OmFileFormatSwiftError.cannotReadFile(errno: ENOENT, error: "").isStaleFileRead == false)
     }
 
@@ -167,18 +174,83 @@ import OmTime
         try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directoryUrl) }
         try Data("data".utf8).write(to: directoryUrl.appendingPathComponent("chunk_1.om"))
-        let directory = try OmFileSystemLocal.Directory(path: directoryUrl.path, openFilesOnFirstRead: true)
+        let directory = try OmFileSystemLocal.Directory(path: directoryUrl.path)
         await directory.updateIfRequired()
         let file = try #require(await directory.getSeriesIndex().chunks[1])
-        #expect(file.size == 4)
+        #expect(await file.metadata == nil)
         #expect(await file.fd == nil)
         #expect(try await file.getPayload(ofType: Contents.self, in: directory, name: "chunk_1.om").data == Data("data".utf8))
+        #expect(await file.metadata?.size == 4)
         #expect(await file.fd != nil)
         await directory.updateRecursivelyIfRequired(now: Timestamp.now().add(OmFileSystemLocal.releaseIdleFileInterval - 30))
         #expect(await file.fd != nil)
         await directory.updateRecursivelyIfRequired(now: Timestamp.now().add(OmFileSystemLocal.releaseIdleFileInterval + 61))
         #expect(await file.fd == nil)
         #expect(await directory.getFile(name: "chunk_1.om") === file)
+    }
+
+    @Test func metadataIsLoadedOnlyWhenRequested() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let fileUrl = url.appendingPathComponent("file")
+        try Data("old".utf8).write(to: fileUrl)
+        let directory = try OmFileSystemLocal.Directory(path: url.path)
+        await directory.updateIfRequired()
+        let file = try #require(await directory.getFile(name: "file"))
+        #expect(await file.metadata == nil)
+
+        // Change the same inode after listing: metadata must come from the later lookup.
+        try Data("updated contents".utf8).write(to: fileUrl)
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: fileUrl.path)
+        let metadata = try await file.getMetadata(in: directory, name: "file")
+        #expect(metadata.size == 16)
+        #expect(metadata.modificationTimestamp == Timestamp(1_700_000_000))
+        #expect(await file.fd == nil)
+
+        // Cached metadata remains available without another path lookup.
+        try FileManager.default.removeItem(at: fileUrl)
+        #expect(try await file.getMetadata(in: directory, name: "file").size == 16)
+    }
+
+    @Test func metadataListingHandlesRemovedAndReplacedFiles() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        for name in ["unchanged", "removed", "replaced"] {
+            try Data("old".utf8).write(to: url.appendingPathComponent(name))
+        }
+        let directory = try OmFileSystemLocal.Directory(path: url.path)
+        await directory.updateIfRequired()
+        let unchanged = try #require(await directory.getFile(name: "unchanged"))
+        try FileManager.default.removeItem(at: url.appendingPathComponent("removed"))
+        try Data("replacement".utf8).write(to: url.appendingPathComponent("replaced"), options: .atomic)
+        var directories = Set<String>()
+        var files = [String: (lastModified: Timestamp, size: Int64)]()
+        await directory.exportDirectories(directories: &directories, files: &files)
+        #expect(files["unchanged"]?.size == 3)
+        #expect(files["replaced"]?.size == 11)
+        #expect(files["removed"] == nil)
+        #expect(await unchanged.fd == nil)
+    }
+
+    @Test func openedSnapshotSurvivesIdleRelease() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let fileUrl = url.appendingPathComponent("file")
+        try Data("old".utf8).write(to: fileUrl)
+        let directory = try OmFileSystemLocal.Directory(path: url.path)
+        await directory.updateIfRequired()
+        let file = try #require(await directory.getFile(name: "file"))
+        let opened = try await file.open(in: directory, name: "file")
+        await file.releaseIfIdle(now: Timestamp.now().add(OmFileSystemLocal.releaseIdleFileInterval + 1))
+        #expect(await file.fd == nil)
+        try Data("replacement".utf8).write(to: fileUrl, options: .atomic)
+        #expect(opened.size == 3)
+        #expect(try opened.fd.readToEnd() == Data("old".utf8))
+        await #expect(throws: (any Error).self) { try await file.open(in: directory, name: "file") }
     }
 
     @Test func failedFirstOpenIsRetriedOnTheNextRead() async throws {
@@ -192,7 +264,7 @@ import OmTime
         let fileUrl = directoryUrl.appendingPathComponent("chunk_1.om")
         let movedUrl = directoryUrl.appendingPathComponent("moved~")
         try Data("data".utf8).write(to: fileUrl)
-        let directory = try OmFileSystemLocal.Directory(path: directoryUrl.path, openFilesOnFirstRead: true)
+        let directory = try OmFileSystemLocal.Directory(path: directoryUrl.path)
         await directory.updateIfRequired()
         let file = try #require(await directory.getFile(name: "chunk_1.om"))
         try FileManager.default.moveItem(at: fileUrl, to: movedUrl)

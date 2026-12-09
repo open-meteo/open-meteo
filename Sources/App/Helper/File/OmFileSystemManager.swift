@@ -30,12 +30,12 @@ final class OmFileSystemManager: Sendable {
     private init() {
         /// Make om root directory with data, data_run and data_spatial
         var directories = [String: OmFileSystemLocal.Directory]()
-        directories["data"] = try! OmFileSystemLocal.Directory(path: OpenMeteo.dataDirectory, openFilesOnFirstRead: OpenMeteo.dataReadBackendPread)
+        directories["data"] = try! OmFileSystemLocal.Directory(path: OpenMeteo.dataDirectory)
         if let dataRunDirectory = OpenMeteo.dataRunDirectory {
-            directories["data_run"] = try! OmFileSystemLocal.Directory(path: dataRunDirectory, openFilesOnFirstRead: OpenMeteo.dataReadBackendPread)
+            directories["data_run"] = try! OmFileSystemLocal.Directory(path: dataRunDirectory)
         }
         if let dataSpatialDirectory = OpenMeteo.dataSpatialDirectory {
-            directories["data_spatial"] = try! OmFileSystemLocal.Directory(path: dataSpatialDirectory, openFilesOnFirstRead: OpenMeteo.dataReadBackendPread)
+            directories["data_spatial"] = try! OmFileSystemLocal.Directory(path: dataSpatialDirectory)
         }
         
         self.localFileSystem = OmFileSystemLocal.Directory(directories: directories)
@@ -45,7 +45,7 @@ final class OmFileSystemManager: Sendable {
     }
     
     enum FileType {
-        case local(OmFileSystemLocal.File)
+        case local(OmFileSystemLocal.File.OpenedFile)
         case remote(OmReaderBlockCache<OmHttpReaderBackend, MmapFile>)
         
         var modificationTimestamp: Timestamp {
@@ -87,19 +87,17 @@ final class OmFileSystemManager: Sendable {
             // As in `with`: a file removed since the listing is missing, a replaced one is opened again once
             let name = LastPathComponent(path: path)
             do {
-                _ = try await file.open(in: directory, name: name)
+                return .local(try await file.open(in: directory, name: name))
             } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
                 return nil
-            } catch OmFileFormatSwiftError.cannotReadFile(let code, _) where OpenMeteo.dataReadBackendPread && code == ESTALE {
+            } catch where error.isStaleFileRead {
                 guard let reopened = await directory.reopenFile(name: name.fileName, stale: file) else { return nil }
                 do {
-                    _ = try await reopened.open(in: directory, name: name)
+                    return .local(try await reopened.open(in: directory, name: name))
                 } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
                     return nil
                 }
-                return .local(reopened)
             }
-            return .local(file)
         }
         if localOnly == false, (!OpenMeteo.remotePressureLevelsOnly || path.contains("hPa")), let remoteFileSystem, let file = try await remoteFileSystem.getRoot().getFile(fullPath: path) {
             let client = await file.file.makeCachedClient(context: file.context)
@@ -280,7 +278,7 @@ extension OmFileSystemLocal.File {
     nonisolated func with<T: OmLocalPayload, R>(payloadType: T.Type, in directory: OmFileSystemLocal.Directory?, name: some OmLocalFileName, fn: (T) async throws -> R) async throws -> R? {
         do {
             return try await fn(getPayload(ofType: T.self, in: directory, name: name))
-        } catch where OpenMeteo.dataReadBackendPread && error.isStaleFileRead {
+        } catch where error.isStaleFileRead {
             guard let reopened = await directory?.reopenFile(name: name.fileName, stale: self) else {
                 throw error
             }
