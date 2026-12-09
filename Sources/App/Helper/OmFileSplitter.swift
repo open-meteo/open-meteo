@@ -195,7 +195,8 @@ struct OmFileSplitter {
                 guard let timestamps = omFile.timestamps else {
                     return
                 }
-                let fullRunTime = TimerangeDt(start: timestamps[0], to: timestamps[timestamps.count - 1].add(time.dtSeconds), dtSeconds: time.dtSeconds)
+                // Include hindcast samples and leave room to distribute the first accumulation back toward initialization.
+                let fullRunTime = TimerangeDt(start: min(run.toTimestamp(), timestamps[0]), to: timestamps[timestamps.count - 1].add(time.dtSeconds), dtSeconds: time.dtSeconds)
                 guard let offsets = indexTime.intersect(fileTime: fullRunTime.toIndexTime()) else {
                     return
                 }
