@@ -1048,15 +1048,13 @@ extension Request {
         
         // Ensure that file has NOT been modified
         if let ifMatch = request.headers.first(name: .ifMatch), eTag != ifMatch {
-            headers.replaceOrAdd(name: .contentLength, value: file.size.description)
-            headers.replaceOrAdd(name: .eTag, value: eTag)
-            return Response(status: .preconditionFailed, version: .http1_1, headersNoUpdate: headers, body: .empty)
+            return Response(status: .preconditionFailed, headers: headers)
         }
         
         // Check `If-Unmodified-Since` header and return precondition failed if modified
         if let ifUnmodifiedSince = try request.headers.first(name: .ifUnmodifiedSince)?.parseLastModifiedDate() {
             guard ifUnmodifiedSince >= file.modificationTimestamp else {
-                return Response(status: .preconditionFailed, version: .http1_1, headersNoUpdate: headers, body: .empty)
+                return Response(status: .preconditionFailed, headers: headers)
             }
         }
 
