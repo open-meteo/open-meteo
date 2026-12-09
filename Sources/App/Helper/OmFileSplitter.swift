@@ -89,7 +89,7 @@ struct OmFileSplitter {
                 guard let timestamps = omFile.timestamps else {
                     return
                 }
-                let fullRunTime = TimerangeDt(start: timestamps.first!, to: timestamps.last!.add(time.dtSeconds), dtSeconds: time.dtSeconds)
+                let fullRunTime = TimerangeDt(start: timestamps[0], to: timestamps[timestamps.count - 1].add(time.dtSeconds), dtSeconds: time.dtSeconds)
                 
                 /// Fixed time resolution. Can use linear reads into output array
                 if fullRunTime.count == timestamps.count {
@@ -195,7 +195,7 @@ struct OmFileSplitter {
                 guard let timestamps = omFile.timestamps else {
                     return
                 }
-                let fullRunTime = TimerangeDt(start: timestamps.first!, to: timestamps.last!.add(time.dtSeconds), dtSeconds: time.dtSeconds)
+                let fullRunTime = TimerangeDt(start: timestamps[0], to: timestamps[timestamps.count - 1].add(time.dtSeconds), dtSeconds: time.dtSeconds)
                 guard let offsets = indexTime.intersect(fileTime: fullRunTime.toIndexTime()) else {
                     return
                 }
