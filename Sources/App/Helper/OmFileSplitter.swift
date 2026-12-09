@@ -89,7 +89,7 @@ struct OmFileSplitter {
                 guard let timestamps = omFile.timestamps else {
                     return
                 }
-                let fullRunTime = TimerangeDt(start: timestamps[0], to: timestamps[timestamps.count - 1].add(time.dtSeconds), dtSeconds: time.dtSeconds)
+                let fullRunTime = TimerangeDt(start: timestamps.first!, to: timestamps.last!.add(time.dtSeconds), dtSeconds: time.dtSeconds)
                 
                 /// Fixed time resolution. Can use linear reads into output array
                 if fullRunTime.count == timestamps.count {
@@ -195,7 +195,7 @@ struct OmFileSplitter {
                 guard let timestamps = omFile.timestamps else {
                     return
                 }
-                let fullRunTime = TimerangeDt(start: run.toTimestamp(), to: timestamps[timestamps.count - 1].add(time.dtSeconds), dtSeconds: time.dtSeconds)
+                let fullRunTime = TimerangeDt(start: timestamps.first!, to: timestamps.last!.add(time.dtSeconds), dtSeconds: time.dtSeconds)
                 guard let offsets = indexTime.intersect(fileTime: fullRunTime.toIndexTime()) else {
                     return
                 }
@@ -208,7 +208,8 @@ struct OmFileSplitter {
                 
                 /// Run is using irregular time spacing. Read entire run and copy timestamps afterwards
                 var runData = [Float](repeating: .nan, count: fullRunTime.count * location.count)
-                try await omFile.reader.read3D(into: &runData, ny: ny, nx: nx, nTime: timestamps.count, nMembers: nMembers, location: location, level: level, timeOffsets: (file: 0..<timestamps.count, array:  0..<timestamps.count))
+                // nTime is the destination row width per location, including gaps between stored timestamps.
+                try await omFile.reader.read3D(into: &runData, ny: ny, nx: nx, nTime: fullRunTime.count, nMembers: nMembers, location: location, level: level, timeOffsets: (file: 0..<timestamps.count, array:  0..<timestamps.count))
                 
                 /// Correct the timestep placement... E.g. DDDDD--- to DDDD-D-D-D
                 for t in timestamps.enumerated().reversed() {
@@ -216,8 +217,8 @@ struct OmFileSplitter {
                         continue
                     }
                     for l in 0..<location.count {
-                        runData[l * timestamps.count + pos] = runData[l * timestamps.count + t.offset]
-                        runData[l * timestamps.count + t.offset] = .nan
+                        runData[l * fullRunTime.count + pos] = runData[l * fullRunTime.count + t.offset]
+                        runData[l * fullRunTime.count + t.offset] = .nan
                     }
                 }
                 guard let grid = try await domain.getDomain()?.grid else {
