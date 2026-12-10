@@ -171,6 +171,7 @@ struct SyncBoundingBox: Sendable {
             }
         }
         try Task.checkCancellation()
+        try fn.synchronize()
         try fn.linkTemporary(file: file)
         let fetched = remote.fetched.load(ordering: .relaxed)
         let requests = remote.requests.load(ordering: .relaxed)

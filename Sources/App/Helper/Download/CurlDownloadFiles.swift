@@ -12,10 +12,6 @@ extension Curl {
         case chunk(index: Int, size: Int)
     }
 
-    private enum FileWriteError: NonRetryError {
-        case failed(errno: Int32)
-    }
-
     private struct FileDownloadState {
         let handle: FileHandle
         let size: Int
@@ -108,15 +104,7 @@ extension Curl {
                                                 try Task.checkCancellation()
                                                 guard Date() <= deadline else { throw CurlError.timeoutReached }
                                                 try CurlMemoryDownloadError.validateSize(current: received, additional: fragment.readableBytes, limit: range.count)
-                                                try fragment.withUnsafeReadableBytes { bytes in
-                                                    var written = 0
-                                                    while written < bytes.count {
-                                                        let count = pwrite(handle.fileDescriptor, bytes.baseAddress!.advanced(by: written), bytes.count - written, off_t(range.lowerBound + received + written))
-                                                        if count < 0 && errno == EINTR { continue }
-                                                        guard count > 0 else { throw FileWriteError.failed(errno: count < 0 ? errno : EIO) }
-                                                        written += count
-                                                    }
-                                                }
+                                                try handle.write(fragment, atOffset: range.lowerBound + received)
                                                 received += fragment.readableBytes
                                                 self.totalBytesTransfered.add(fragment.readableBytes, ordering: .relaxed)
                                                 await progress.add(fragment.readableBytes)

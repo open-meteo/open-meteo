@@ -579,24 +579,26 @@ extension SyncCommand {
                                         }
                                         // Retrying overwrites this range from its start; no chunk-sized buffer.
                                         var received = 0
+                                        let writebackBlockSize = 1024 * 1024
                                         let chunkDeadline = min(deadline, Date.minutes(5))
                                         var iterator = response.body.makeAsyncIterator()
                                         while let fragment = try await iterator.next() {
                                             try Task.checkCancellation()
                                             guard Date() <= chunkDeadline else { throw CurlError.timeoutReached }
                                             try CurlMemoryDownloadError.validateSize(current: received, additional: fragment.readableBytes, limit: range.count)
-                                            try fragment.withUnsafeReadableBytes { bytes in
-                                                var written = 0
-                                                while written < bytes.count {
-                                                    let count = pwrite(handle.fileDescriptor, bytes.baseAddress!.advanced(by: written), bytes.count - written, off_t(range.lowerBound + received + written))
-                                                    if count < 0 && errno == EINTR { continue }
-                                                    guard count > 0 else { throw FileWriteError.failed(errno: count < 0 ? errno : EIO) }
-                                                    written += count
-                                                }
-                                            }
+                                            try handle.write(fragment, atOffset: range.lowerBound + received)
+                                            let writebackStart = received / writebackBlockSize * writebackBlockSize
                                             received += fragment.readableBytes
+                                            let writebackEnd = received / writebackBlockSize * writebackBlockSize
+                                            if writebackEnd > writebackStart {
+                                                try handle.requestWriteback(offset: range.lowerBound + writebackStart, count: writebackEnd - writebackStart)
+                                            }
                                         }
                                         guard received == range.count else { throw CurlError.sizeTooSmall }
+                                        let remainder = received % writebackBlockSize
+                                        if remainder > 0 {
+                                            try handle.requestWriteback(offset: range.lowerBound + received - remainder, count: remainder)
+                                        }
                                         return .chunk(index: index, size: received)
                                     }
                                 } catch CurlErrorNonRetry.other(.rangeNotSatisfiable) {
@@ -625,6 +627,7 @@ extension SyncCommand {
                                 let times = [timespec](repeating: timespec(tv_sec: Int(modified.timeIntervalSince1970), tv_nsec: 0), count: 2)
                                 guard futimens(state.handle.fileDescriptor, times) == 0 else { throw FileWriteError.failed(errno: errno) }
                             }
+                            try state.handle.synchronize()
                             try state.handle.linkTemporary(file: state.file.path)
                             try state.handle.close()
                             states.removeValue(forKey: index)

@@ -1,12 +1,50 @@
 import Foundation
+import NIOCore
 import OmTime
 #if os(Linux)
 import Glibc
+import OmFileIOC
 #else
 import Darwin
 #endif
 
 extension FileHandle {
+    private enum FileWriteError: NonRetryError {
+        case failed(errno: Int32)
+    }
+
+    /// Write all bytes at the given offset without changing the file position.
+    public func write(_ bytes: UnsafeRawBufferPointer, atOffset offset: Int) throws {
+        var written = 0
+        while written < bytes.count {
+            let count = pwrite(fileDescriptor, bytes.baseAddress!.advanced(by: written), bytes.count - written, off_t(offset + written))
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { throw FileWriteError.failed(errno: count < 0 ? errno : EIO) }
+            written += count
+        }
+    }
+
+    /// Write the readable bytes without changing the buffer indices or file position.
+    public func write(_ buffer: ByteBuffer, atOffset offset: Int) throws {
+        try buffer.withUnsafeReadableBytes { bytes in
+            try write(bytes, atOffset: offset)
+        }
+    }
+
+    /// Request range writeback without waiting for completion on Linux.
+    /// Other platforms fall back to synchronizing the file.
+    public func requestWriteback(offset: Int, count: Int) throws {
+        precondition(offset >= 0 && count >= 0)
+        guard count > 0 else { return }
+        #if os(Linux)
+        guard om_request_writeback(fileDescriptor, Int64(offset), Int64(count)) == 0 else {
+            throw FileWriteError.failed(errno: errno)
+        }
+        #else
+        try synchronize()
+        #endif
+    }
+
     /// Best-effort prefetch advice. Call from a file I/O pool, as issuing the hint may block.
     func willNeed(offset: Int, count: Int) {
         guard count > 0 else { return }
