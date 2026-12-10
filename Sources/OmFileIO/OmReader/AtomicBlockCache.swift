@@ -123,11 +123,6 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
     static var accessCountMask: UInt { 0xfffe }
     public static var maximumAccessCount: UInt16 { UInt16(accessCountMask >> 1) }
 
-    private static func accessed(_ entry: UInt, at time: UInt) -> UInt {
-        let counter = min((entry & accessCountMask) + 2, accessCountMask)
-        return (time & timestampMask) | counter | 1
-    }
-
     let data: Backend
     let blockSize: Int
     
@@ -272,7 +267,8 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                             continue outer
                         }
                         // Refresh timestamp and saturating access count atomically
-                        let updateTimestamp = WordPair(first: UInt(key), second: Self.accessed(entry.second, at: time))
+                        let counter = min((entry.second & Self.accessCountMask) + 2, Self.accessCountMask)
+                        let updateTimestamp = WordPair(first: UInt(key), second: (time & Self.timestampMask) | counter | 1)
                         let updated = entries[slot].compareExchange(expected: entry, desired: updateTimestamp, ordering: .acquiring)
                         guard updated.exchanged else {
                             // Retry concurrent accesses as well, so no counter increments are lost.
