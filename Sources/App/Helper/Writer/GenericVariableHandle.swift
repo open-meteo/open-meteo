@@ -180,7 +180,7 @@ struct GenericVariableHandle: Sendable {
                 try file.createDirectory()
                 let filePath = file.getFilePath()
                 let fn = try FileHandle.createNewFile(file: filePath, overwrite: true, temporary: true)
-                if !storeOnDisk && !fn.wasDeleted() {
+                if !storeOnDisk, try !fn.wasDeleted() {
                     // macOS and filesystems without O_TMPFILE use a named temporary fallback.
                     try FileManager.default.removeItem(atPath: "\(filePath)~")
                 }

@@ -111,8 +111,8 @@ struct OmFileSplitter {
 
         if let masterTimeRange {
             let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
-            if let offsets = indexTime.intersect(fileTime: fileTime), let file = directory.getMaster() {
-                try await file.with(payloadType: OmFileType.self) { omFile in
+            if let offsets = indexTime.intersect(fileTime: fileTime) {
+                try await directory.withMaster(payloadType: OmFileType.self) { omFile in
                     try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     start = fileTime.upperBound
                 }
@@ -133,8 +133,7 @@ struct OmFileSplitter {
                 guard let offsets = indexTime.intersect(fileTime: fileTime) else {
                     continue
                 }
-                let file = directory.getYear(year: year)
-                try await file?.with(payloadType: OmFileType.self) { omFile in
+                try await directory.withYear(year: year, payloadType: OmFileType.self) { omFile in
                     try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     start = fileTime.upperBound
                 }
@@ -146,8 +145,7 @@ struct OmFileSplitter {
         
         // Rolling files for ensemble data
         if nMembers > 1 {
-            let file = directory.getRolling()
-            if try await file?.with(payloadType: OmFileType.self, fn: { omFile -> Bool in
+            if try await directory.withRolling(payloadType: OmFileType.self, fn: { omFile -> Bool in
                 guard let fileTime = omFile.timeRangeDt else {
                     return true
                 }
@@ -167,8 +165,7 @@ struct OmFileSplitter {
             guard let offsets = subring.intersect(fileTime: fileTime) else {
                 continue
             }
-            let file = directory.getChunk(index: timeChunk)
-            try await file?.with(payloadType: OmFileType.self) { omFile in
+            try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile in
                 try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
             }
         }
@@ -245,8 +242,8 @@ struct OmFileSplitter {
 
         if let masterTimeRange {
             let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
-            if let offsets = indexTime.intersect(fileTime: fileTime), let file = directory.getMaster() {
-                try await file.with(payloadType: OmFileType.self) { omFile in
+            if let offsets = indexTime.intersect(fileTime: fileTime) {
+                try await directory.withMaster(payloadType: OmFileType.self) { omFile in
                     try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     start = fileTime.upperBound
                 }
@@ -264,8 +261,7 @@ struct OmFileSplitter {
                 guard let offsets = indexTime.intersect(fileTime: fileTime) else {
                     continue
                 }
-                let file = directory.getYear(year: year)
-                try await file?.with(payloadType: OmFileType.self) { omFile in
+                try await directory.withYear(year: year, payloadType: OmFileType.self) { omFile in
                     try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     start = fileTime.upperBound
                 }
@@ -278,8 +274,7 @@ struct OmFileSplitter {
         
         // Rolling files for ensemble data
         if nMembers > 1 {
-            let file = directory.getRolling()
-            if try await file?.with(payloadType: OmFileType.self, fn: { omFile in
+            if try await directory.withRolling(payloadType: OmFileType.self, fn: { omFile in
                 guard let fileTime = omFile.timeRangeDt else {
                     return true
                 }
@@ -299,8 +294,7 @@ struct OmFileSplitter {
             guard let offsets = subring.intersect(fileTime: fileTime) else {
                 continue
             }
-            let file = directory.getChunk(index: timeChunk)
-            try await file?.with(payloadType: OmFileType.self) { omFile in
+            try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile in
                 try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: (offsets.file, offsets.array.add(delta)))
             }
         }

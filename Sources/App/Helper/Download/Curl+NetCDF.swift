@@ -25,7 +25,7 @@ extension Curl {
                 }
                 // Try to read meta data from variable.
                 guard (nc.getVariable(name: ncVariable)?.dimensions) != nil else {
-                    guard let size = FileHandle(forReadingAtPath: file)?.fileSize() else {
+                    guard let size = try FileHandle(forReadingAtPath: file)?.fileSize() else {
                         fatalError("Could not get file size")
                     }
                     // Check remote file size to see if more data is comming in

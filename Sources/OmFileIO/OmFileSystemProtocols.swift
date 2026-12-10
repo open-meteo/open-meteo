@@ -43,7 +43,7 @@ public protocol OmRemotePayload: Sendable {
 
 public protocol OmLocalPayload: Sendable {
     /// Payload can retain a reference to FileHandle to ensure the file stays open
-    init(fd: FileHandle, size: Int64) async throws
+    init(fd: FileHandle) async throws
 }
 
 

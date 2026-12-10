@@ -6,7 +6,8 @@ import Vapor
 import VaporTesting
 import AsyncHTTPClient
 import NIOCore
-import OmFileIO
+@testable import OmFileIO
+import OmFileFormat
 
 @Suite(.serialized)
 struct S3ApiServerTests {
@@ -69,7 +70,7 @@ struct S3ApiServerTests {
             let storedFile = await dir?.getFile(name: file)
             #expect(storedFile != nil)
 
-            let stored = try storedFile?.fd.readToEnd()
+            let stored = try await storedFile?.fd?.readToEnd()
             #expect(stored == payload)
         }
     }
@@ -187,7 +188,7 @@ struct S3ApiServerTests {
             let storedFile = await dir?.getFile(name: file)
             #expect(storedFile != nil)
 
-            let stored = try storedFile?.fd.readToEnd()
+            let stored = try await storedFile?.fd?.readToEnd()
             #expect(stored == payload)
             
             let listRequest = try makeSignedRequest(
@@ -380,5 +381,189 @@ struct S3MultipartHashesTests {
         #expect(await cache.hashes(filePath: "other", now: start.addingTimeInterval(3603)).isEmpty)
         await cache.remove(filePath: "upload", now: start.addingTimeInterval(3604))
         #expect(await cache.hashes(filePath: "upload", now: start.addingTimeInterval(3605)).isEmpty)
+    }
+}
+
+struct LocalFileFallbackTests {
+    private struct Key: OmFileManagable {
+        typealias Payload = TestPayload
+        let path: String
+        func getRelativeFilePathWithData() -> String { path }
+        func getFilePath() -> String { path }
+    }
+
+    private struct TestPayload: OmFilePayload {
+        let source: String
+        init(fd: FileHandle) async throws { source = "local" }
+        init(file: OmHttpReaderBackend) async throws { source = "remote" }
+        func cachedOnly() async throws -> Self { self }
+        func updateMetaData(file: OmHttpReaderBackend) async throws -> Self { self }
+        func preloadBackground(from previous: any OmRemotePayload) async throws {}
+        func markAsRemoteDeleted() {}
+    }
+
+    private func makeSeries(local: OmFileSystemLocal.Directory, remoteNames: [String]) async -> OmFileSystemManager.SeriesDirectory {
+        let server = S3ServerHealth(client: .shared, logger: .init(label: "series-fallback-test"), servers: [], checksHealth: false)
+        let context = OmFileSystemS3.DirectoryWithContext(directory: .init(prefix: ""), context: server)
+        let remote = Dictionary(uniqueKeysWithValues: remoteNames.map { name in
+            (name, OmFileSystemS3.File(directory: "", objectName: name, contentLength: 5, lastModified: .init(0), eTag: "\"test\""))
+        })
+        return OmFileSystemManager.SeriesDirectory(local: (index: await local.getSeriesIndex(), directory: local),
+                                                    remote: (index: .init(files: remote), context: context))
+    }
+
+    @Test(arguments: ["chunk_1.om", "year_2025.om", "master_0.om", "rolling.om"], [false, true])
+    func seriesFallsBackAfterLocalDeletion(name: String, duringRetry: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let path = url.appendingPathComponent(name)
+        try Data("local".utf8).write(to: path)
+        let local = try OmFileSystemLocal.Directory(path: url.path)
+        await local.updateIfRequired()
+        let series = await makeSeries(local: local, remoteNames: [name])
+        if !duringRetry { try FileManager.default.removeItem(at: path) }
+        let read: (TestPayload) async throws -> String = { payload in
+            if payload.source == "local" {
+                try FileManager.default.removeItem(at: path)
+                throw OmFileFormatSwiftError.cannotReadFile(errno: ESTALE, error: "File disappeared during read")
+            }
+            return payload.source
+        }
+        let result: String?
+        switch name {
+        case "chunk_1.om": result = try await series.withChunk(index: 1, payloadType: Key.self, fn: read)
+        case "year_2025.om": result = try await series.withYear(year: 2025, payloadType: Key.self, fn: read)
+        case "master_0.om": result = try await series.withMaster(payloadType: Key.self, fn: read)
+        default: result = try await series.withRolling(payloadType: Key.self, fn: read)
+        }
+        #expect(result == "remote")
+    }
+
+    @Test func seriesPreservesLocalResultsAndChunkBoundary() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("local".utf8).write(to: url.appendingPathComponent("chunk_1.om"))
+        let local = try OmFileSystemLocal.Directory(path: url.path)
+        await local.updateIfRequired()
+        let series = await makeSeries(local: local, remoteNames: ["chunk_0.om", "chunk_1.om", "chunk_2.om"])
+        #expect(try await series.withChunk(index: 1, payloadType: Key.self) { $0.source } == "local")
+        let optional: String?? = try await series.withChunk(index: 1, payloadType: Key.self) {
+            $0.source == "local" ? nil : "remote"
+        }
+        #expect(optional != nil)
+        #expect(optional! == nil)
+        #expect(try await series.withChunk(index: 0, payloadType: Key.self) { $0.source } == "remote")
+        #expect(try await series.withChunk(index: 2, payloadType: Key.self) { $0.source } == nil)
+        #expect(try await series.withYear(year: 2025, payloadType: Key.self) { $0.source } == nil)
+        await #expect(throws: (any Error).self) {
+            try await series.withChunk(index: 1, payloadType: Key.self) { _ -> String in
+                throw FileSystemCacheError.cannotOpenFile(name: "chunk_1.om", errno: EACCES, error: "Permission denied")
+            }
+        }
+    }
+
+    private struct ShutdownServer: LifecycleHandler {
+        func shutdownAsync(_ application: Application) async {
+            await application.server.shutdown()
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func removedLocalFileFallsBackToRemote(remoteExists: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let missing = "missing_hPa.bin"
+        let present = "present_hPa.bin"
+        for name in [missing, present] {
+            try Data("local".utf8).write(to: url.appendingPathComponent(name))
+        }
+        let local = try OmFileSystemLocal.Directory(path: url.path)
+        await local.updateIfRequired()
+        try FileManager.default.removeItem(at: url.appendingPathComponent(missing))
+
+        try await withApp { app in
+            app.lifecycle.use(ShutdownServer())
+            let listings = Mutex(0)
+            app.get("**") { request -> Response in
+                if request.url.path.hasSuffix(missing) || request.url.path.hasSuffix(present) {
+                    return Response(status: .partialContent, headers: ["ETag": "\"test\"", "Content-Range": "bytes 0-4/5"], body: .init(string: "cloud"))
+                }
+                listings.withLock { $0 += 1 }
+                let contents = remoteExists ? """
+                <Contents><Key>\(missing)</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified><ETag>&quot;test&quot;</ETag><Size>5</Size></Contents>
+                <Contents><Key>\(present)</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified><ETag>&quot;test&quot;</ETag><Size>5</Size></Contents>
+                """ : ""
+                return Response(status: .ok, body: .init(string: "<ListBucketResult>\(contents)</ListBucketResult>"))
+            }
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try #require(app.http.server.shared.localAddress?.port)
+            let server = S3ServerHealth(client: app.http1Client, logger: app.logger,
+                                        servers: [.init(rawEndpoint: "s3://access:secret@127.0.0.1:\(port)/bucket/", profile: nil)], checksHealth: false)
+            let manager = OmFileSystemManager(localFileSystem: local, remoteFileSystem: OmFileSystemS3(server: server))
+
+            let request = Request(application: app, on: app.eventLoopGroup.next())
+            await #expect(throws: Abort.self) {
+                try await request.asyncStreamFile(path: missing, localOnly: true, fileSystem: manager, mediaType: .binary)
+            }
+            #expect(listings.withLock { $0 } == 0)
+
+            // A successful callback returning nil must not be mistaken for a missing local file.
+            let optional: String?? = try await manager.with(file: Key(path: present)) { _ -> String? in nil }
+            #expect(optional != nil)
+            #expect(optional! == nil)
+            #expect(listings.withLock { $0 } == 0)
+
+            if remoteExists {
+                let response = try await request.asyncStreamFile(path: missing, localOnly: false, fileSystem: manager, mediaType: .binary)
+                #expect(response.status == .ok)
+                #expect(try await response.body.collect(on: request.eventLoop).get()?.string == "cloud")
+                let ranged = Request(application: app, on: request.eventLoop)
+                ranged.headers.replaceOrAdd(name: .range, value: "bytes=1-3")
+                let partial = try await ranged.asyncStreamFile(path: missing, localOnly: false, fileSystem: manager, mediaType: .binary)
+                #expect(partial.status == .partialContent)
+                #expect(partial.headers.first(name: .contentRange) == "bytes 1-3/5")
+                #expect(try await partial.body.collect(on: request.eventLoop).get()?.string == "lou")
+                let conditional = Request(application: app, on: request.eventLoop)
+                conditional.headers.replaceOrAdd(name: .ifNoneMatch, value: try #require(response.headers.first(name: .eTag)))
+                let unchanged = try await conditional.asyncStreamFile(path: missing, localOnly: false, fileSystem: manager, mediaType: .binary)
+                #expect(unchanged.status == .notModified)
+            } else {
+                await #expect(throws: Abort.self) {
+                    try await request.asyncStreamFile(path: missing, localOnly: false, fileSystem: manager, mediaType: .binary)
+                }
+            }
+            let source = try await manager.with(file: Key(path: missing)) { $0.source }
+            #expect(source == (remoteExists ? "remote" : nil))
+            #expect(listings.withLock { $0 } > 0)
+
+            let localOnly = OmFileSystemManager(localFileSystem: local, remoteFileSystem: nil)
+            await #expect(throws: Abort.self) {
+                try await request.asyncStreamFile(path: missing, localOnly: false, fileSystem: localOnly, mediaType: .binary)
+            }
+            #expect(try await localOnly.with(file: Key(path: missing)) { $0.source } == nil)
+
+            // Once a response is prepared, a read failure must fail its body, never resolve a new source.
+            let completions = Mutex([Bool]())
+            let response = try await request.asyncStreamFile(path: present, localOnly: false, fileSystem: manager, chunkSize: 1, mediaType: .binary) { result in
+                completions.withLock { values in
+                    switch result {
+                    case .success: values.append(true)
+                    case .failure: values.append(false)
+                    }
+                }
+            }
+            let before = listings.withLock { $0 }
+            let writer = try FileHandle(forWritingTo: url.appendingPathComponent(present))
+            try writer.truncate(atOffset: 1)
+            try writer.close()
+            await #expect(throws: S3UploaderError.self) {
+                try await response.body.collect(on: request.eventLoop).get()
+            }
+            #expect(completions.withLock { $0 } == [false])
+            #expect(listings.withLock { $0 } == before)
+        }
     }
 }

@@ -150,10 +150,7 @@ struct S3DataController: RouteCollection {
                 guard path.hasPrefix("data_spatial/") else {
                     throw S3ApiError.forbidden
                 }
-                guard let file = try await OmFileSystemManager.instance.getFile(path: path, localOnly: localOnly) else {
-                    throw Abort(.notFound)
-                }
-                return (1, try await req.asyncStreamFile(file: file, mediaType: mediaType))
+                return (1, try await req.asyncStreamFile(path: path, localOnly: localOnly, mediaType: mediaType))
             })
         }
         let params = try req.query.decode(DownloadParams.self)
@@ -196,10 +193,7 @@ struct S3DataController: RouteCollection {
             try authorizeReadRequest(req: req, apikey: params.apikey)
         }
         
-        guard let file = try await OmFileSystemManager.instance.getFile(path: path, localOnly: localOnly) else {
-            throw Abort(.notFound)
-        }
-        return try await req.asyncStreamFile(file: file, mediaType: mediaType)
+        return try await req.asyncStreamFile(path: path, localOnly: localOnly, mediaType: mediaType)
     }
     
     func putObject(_ req: Request) async throws -> Response {
@@ -993,18 +987,70 @@ extension StringProtocol {
 }
 
 extension Request {
+    /// Resolve a source before creating the response. Only this preparation phase may
+    /// reopen a stale local file or fall back to remote storage; the body never restarts.
     func asyncStreamFile(
-        file: OmFileSystemManager.FileType,
+        path: String,
+        localOnly: Bool,
+        fileSystem: OmFileSystemManager = .instance,
         chunkSize: Int = NonBlockingFileIO.defaultChunkSize,
         mediaType: HTTPMediaType,
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> () = { _ in }
     ) async throws -> Response {
-        let request = self
-        // Get file attributes for this file.
-//        guard let fileInfo = try await FileSystem.shared.info(forFileAt: .init(path)) else {
-//            throw Abort(.internalServerError)
-//        }
+        if let response = try await fileSystem.localFileSystem.withFile(at: path, fn: { file, directory in
+            try await localFileStreamResponse(file, directory: directory, chunkSize: chunkSize, mediaType: mediaType, onCompleted: onCompleted)
+        }) {
+            return response
+        }
+        guard !localOnly, !OpenMeteo.remotePressureLevelsOnly || path.contains("hPa"),
+              let remote = fileSystem.remoteFileSystem,
+              let file = try await remote.getRoot().getFile(fullPath: path) else {
+            throw Abort(.notFound)
+        }
+        let client = await file.file.makeCachedClient(context: file.context)
+        let cached = OmReaderBlockCache(backend: client, cache: OpenMeteo.dataBlockCache, cacheKey: client.cacheKey)
+        let size = Int64(client.count)
+        return try fileStreamResponse(size: size, modificationTimestamp: client.lastModified,
+                                      mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
+            let end = offset + Int64(byteCount)
+            for block in offset / Int64(chunkSize)..<end.divideRoundedUp(divisor: Int64(chunkSize)) {
+                let blockStart = block * Int64(chunkSize)
+                let blockEnd = min(size, (block + 1) * Int64(chunkSize))
+                let readOffset = max(offset, blockStart)
+                let readEnd = min(end, blockEnd)
+                let chunk = try await cached.getByteBuffer(offset: Int(readOffset), count: Int(readEnd - readOffset))
+                try await stream.writeBuffer(chunk)
+            }
+        }
+    }
 
+    private func localFileStreamResponse(
+        _ file: OmFileSystemLocal.File,
+        directory: OmFileSystemLocal.Directory,
+        chunkSize: Int,
+        mediaType: HTTPMediaType,
+        onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> ()
+    ) async throws -> Response {
+        let opened = try await file.openWithMetadata(in: directory)
+        return try fileStreamResponse(size: opened.size, modificationTimestamp: opened.modificationTimestamp,
+                                      mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
+            let chunks = opened.fd.readChunks(in: offset..<(offset + Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))
+            for try await chunk in chunks {
+                try await stream.writeBuffer(chunk)
+            }
+        }
+    }
+
+    /// The source and headers are fixed before the body runs. Failures terminate the stream
+    /// without appending diagnostic text to binary file contents or switching sources.
+    private func fileStreamResponse(
+        size: Int64,
+        modificationTimestamp: Timestamp,
+        mediaType: HTTPMediaType,
+        onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> (),
+        writeBody: @escaping @Sendable (AsyncBodyStreamWriter, Int64, Int) async throws -> Void
+    ) throws -> Response {
+        let request = self
         let contentRange: HTTPHeaders.Range?
         if let rangeFromHeaders = request.headers.range {
             if rangeFromHeaders.unit == .bytes && rangeFromHeaders.ranges.count == 1 {
@@ -1021,13 +1067,13 @@ extension Request {
         }
 
         // Generate ETag value, "last modified date in epoch time" + "-" + "file size"
-        let eTag = "\"\(file.modificationTimestamp.timeIntervalSince1970)-\(file.size)\""
+        let eTag = "\"\(modificationTimestamp.timeIntervalSince1970)-\(size)\""
         
         // Create empty headers array.
         var headers: HTTPHeaders = [:]
 
         // Respond with lastModified header
-        headers.replaceOrAdd(name: .lastModified, value: file.modificationTimestamp.lastModifiedHttpDateFormat)
+        headers.replaceOrAdd(name: .lastModified, value: modificationTimestamp.lastModifiedHttpDateFormat)
 
         headers.replaceOrAdd(name: .eTag, value: eTag)
         headers.contentType = mediaType
@@ -1042,7 +1088,7 @@ extension Request {
             // Per RFC 9110 here: https://www.rfc-editor.org/rfc/rfc9110.html#status.304
             // and here: https://www.rfc-editor.org/rfc/rfc9110.html#name-content-encoding
             // A 304 response MUST include the ETag header and a Content-Length header matching what the original resource's content length would have been were this a 200 response.
-            headers.replaceOrAdd(name: .contentLength, value: file.size.description)
+            headers.replaceOrAdd(name: .contentLength, value: size.description)
             return Response(status: .notModified, version: .http1_1, headersNoUpdate: headers, body: .empty)
         }
         
@@ -1053,7 +1099,7 @@ extension Request {
         
         // Check `If-Unmodified-Since` header and return precondition failed if modified
         if let ifUnmodifiedSince = try request.headers.first(name: .ifUnmodifiedSince)?.parseLastModifiedDate() {
-            guard ifUnmodifiedSince >= file.modificationTimestamp else {
+            guard ifUnmodifiedSince >= modificationTimestamp else {
                 return Response(status: .preconditionFailed, headers: headers)
             }
         }
@@ -1067,58 +1113,34 @@ extension Request {
             response.headers.add(name: .acceptRanges, value: contentRange.unit.serialize())
             if let firstRange = contentRange.ranges.first {
                 do {
-                    let range = try firstRange.asResponseContentRange(limit: Int(file.size))
+                    let range = try firstRange.asResponseContentRange(limit: Int(size))
                     response.headers.contentRange = HTTPHeaders.ContentRange(unit: contentRange.unit, range: range)
-                    (offset, byteCount) = try firstRange.asByteBufferBounds(withMaxSize: Int(file.size), logger: request.logger)
+                    (offset, byteCount) = try firstRange.asByteBufferBounds(withMaxSize: Int(size), logger: request.logger)
                 } catch {
                     throw Abort(.badRequest)
                 }
             } else {
                 offset = 0
-                byteCount = Int(file.size)
+                byteCount = Int(size)
             }
         } else {
             offset = 0
-            byteCount = Int(file.size)
+            byteCount = Int(size)
         }
                 
-        switch file {
-        case .local(let fileEntry):
-            // Read through the retained Foundation handle on NIO's blocking I/O pool.
-            response.body = .init(asyncStream: { stream in
-                let chunks = fileEntry.fd.readChunks(in: offset..<(offset+Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))
-                do {
-                    for try await chunk in chunks {
-                        try await stream.writeBuffer(chunk)
-                    }
-                    try await stream.write(.end)
-                    try await onCompleted(.success(()))
-                } catch {
-                    try? await stream.write(.error(error))
-                    try await onCompleted(.failure(error))
-                }
-            }, count: byteCount, byteBufferAllocator: request.byteBufferAllocator)
-        case .remote(let cached):
-            // Return cached data or stream from network
-            response.body = .init(asyncStream: { stream in
-                do {
-                    let end = offset + Int64(byteCount)
-                    for block in offset / Int64(chunkSize) ..< (offset + Int64(byteCount)).divideRoundedUp(divisor: Int64(chunkSize)) {
-                        let blockStart = block * Int64(chunkSize)
-                        let blockEnd = min(file.size, (block+1)*Int64(chunkSize))
-                        let readOffset = max(offset, blockStart)
-                        let readEnd = min(end, blockEnd)
-                        let chunk = try await cached.getByteBuffer(offset: Int(readOffset), count: Int(readEnd - readOffset))
-                        try await stream.writeBuffer(chunk)
-                    }
-                    try await stream.write(.end)
-                    try await onCompleted(.success(()))
-                } catch {
-                    try? await stream.write(.error(error))
-                    try await onCompleted(.failure(error))
-                }
-            }, count: byteCount, byteBufferAllocator: request.byteBufferAllocator)
-        }
+        response.body = .init(asyncStream: { stream in
+            do {
+                try await writeBody(stream, offset, byteCount)
+                try await stream.write(.end)
+            } catch {
+                OmMetrics.streamingErrors.record(error)
+                request.logger.info("Error during file streaming. Error \(error)")
+                try? await stream.write(.error(error))
+                try await onCompleted(.failure(error))
+                return
+            }
+            try await onCompleted(.success(()))
+        }, count: byteCount, byteBufferAllocator: request.byteBufferAllocator)
         return response
     }
 }

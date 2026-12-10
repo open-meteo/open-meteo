@@ -35,7 +35,7 @@ extension ReadFileHandle: S3UploadAble {
 /// Each upload gets an independent chunk iterator; no shared file offset is modified.
 extension Foundation.FileHandle: S3UploadAble {
     public func getFileSize() async throws -> Int64 {
-        Int64(fileSize())
+        Int64(try fileSize())
     }
 
     public func readChunks(chunkLength: ByteCount, fileSize: Int64) -> FileHandleUploadChunks {
