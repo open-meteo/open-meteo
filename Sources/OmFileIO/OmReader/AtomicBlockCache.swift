@@ -106,7 +106,9 @@ extension AtomicBlockCache where Backend == MmapFile {
  This risk is accepted to avoid copying or pinning blocks. The production cache is very large, so
  such reuse is not expected under normal real-world load, but is possible under eviction pressure.
  
- Uses Atomics for thread safety. The beginning of the cache contains N key entries. Each key entry is the 64 bit key and a 64 bit timestamp in nanoseconds.
+ Uses Atomics for thread safety. The beginning of the cache contains N key entries. Each key entry is a 64-bit key and a packed 64-bit access word: bits 24...63
+ hold the nanosecond timestamp (16.777216 millisecond resolution), bits 1...23 hold a
+ saturating access counter, and bit 0 is 0 while being modified and 1 when committed.
  
  The data block contains than N block of `blockSize` length. Key entries and data blocks are allocated as a file and mmaped
  
@@ -116,6 +118,15 @@ extension AtomicBlockCache where Backend == MmapFile {
  N * M for data
  */
 public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
+    /// Low 24 bits contain a 23-bit counter and the existing committed flag.
+    static var timestampMask: UInt { ~UInt(0xffffff) }
+    static var accessCountMask: UInt { 0xfffffe }
+
+    private static func accessed(_ entry: UInt, at time: UInt) -> UInt {
+        let counter = min((entry & accessCountMask) + 2, accessCountMask)
+        return (time & timestampMask) | counter | 1
+    }
+
     let data: Backend
     let blockSize: Int
     
@@ -127,9 +138,9 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
     func set<DataIn: ContiguousBytes>(key: UInt64, value: DataIn) -> UnsafeRawBufferPointer {
         let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
         /// For in-flight requests set bit 0 to zero
-        let inFlightKey = WordPair(first: UInt(key), second: time & ~0x1)
-        /// For committed requests set bit 0 to zero
-        let committedKey = WordPair(first: UInt(key), second: time | 0x1)
+        let inFlightKey = WordPair(first: UInt(key), second: time & Self.timestampMask)
+        /// For committed requests set bit 0 to one; a new payload starts with zero accesses
+        let committedKey = WordPair(first: UInt(key), second: (time & Self.timestampMask) | 0x1)
         /// The maximum number of slots to check for an empty space. Afterwards overwrite LRU value
         let lookAheadCount: UInt64 = 1024
         let blockCount = blockCount
@@ -164,7 +175,7 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                 let (slot, entry) = (0..<lookAheadCount).reduce((0, WordPair(first: 0, second: UInt.max)), { (compare, lookAhead) in
                     let slot = Int((key &+ lookAhead) % UInt64(blockCount))
                     let entry = entries[slot].load(ordering: .relaxed)
-                    return entry.second < compare.1.second ? (slot,entry) : compare
+                    return (entry.second & Self.timestampMask) < (compare.1.second & Self.timestampMask) ? (slot,entry) : compare
                 })
                 guard entries[slot].compareExchange(expected: entry, desired: inFlightKey, ordering: .relaxed).exchanged else {
                     continue // another thread stole the slot
@@ -225,46 +236,23 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
         }
     }
 
-    /// Find key in cache, updates the LRU timestamp and returns a pointer to the memory region. There is a slight chance, that data is modified while reading, but it should practically never happen
-    func get(key: UInt64, maxAccessedAgeInSeconds: UInt) -> UnsafeRawBufferPointer? {
-        let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
-        let lookAheadCount: UInt64 = 1024
+    /// Snapshot the access counter without refreshing its timestamp or incrementing it.
+    /// Missing, currently modified, and older entries have no usable history.
+    func accessCount(key: UInt64, accessedSince: UInt = 0) -> UInt32 {
         let blockCount = blockCount
         return data.withMutableUnsafeBytes { bytes in
             let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
-            for lookAhead in 0..<lookAheadCount {
-                let slot = Int((key &+ lookAhead) % UInt64(blockCount))
-                while true {
-                    let entry = entries[slot].load(ordering: .acquiring)
-                    // check if keys match
-                    // ignore any entries that are being modified right now
-                    guard entry.first == key && entry.second & 0x1 == 1 else {
-                        break
-                    }
-                    
-                    // Check if cached entry is not older than requested
-                    guard entry.second >= time - maxAccessedAgeInSeconds * 1_000_000_000 else {
-                        return nil
-                    }
-                    
-                    // Update last modified timestamp
-                    let updateTimestamp = WordPair(first: UInt(key), second: time | 0x1)
-                    let updated = entries[slot].compareExchange(expected: entry, desired: updateTimestamp, ordering: .acquiring)
-                    guard updated.exchanged || (updated.original.first == key && updated.original.second & 0x1 == 1 ) else {
-                        // Another thread changed the key or started an update
-                        continue
-                    }
-                    
-                    // Get data pointer and execute closure on data
-                    // There is a slight chance, that data is modified while reading, but it should practically never happen
-                    let dest = bytes.baseAddress?.advanced(by: blockCount * MemoryLayout<WordPair>.size + blockSize * slot)
-                    return UnsafeRawBufferPointer(start: dest, count: blockSize)
+            for lookAhead: UInt64 in 0..<1024 {
+                let entry = entries[Int((key &+ lookAhead) % UInt64(blockCount))].load(ordering: .relaxed)
+                if entry.first == key && entry.second & 1 == 1 {
+                    guard (entry.second & Self.timestampMask) >= (accessedSince & Self.timestampMask) else { return 0 }
+                    return UInt32((entry.second & Self.accessCountMask) >> 1)
                 }
             }
-            return nil
+            return 0
         }
     }
-    
+
     /// Return if all keys are available sequentially in the cache
     func get(key: UInt64, count: UInt64) -> UnsafeRawBufferPointer? {
         let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
@@ -287,11 +275,11 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                         guard entry.first == key && entry.second & 0x1 == 1 else {
                             continue outer
                         }
-                        // Update last modified timestamp
-                        let updateTimestamp = WordPair(first: UInt(key), second: time | 0x1)
+                        // Refresh timestamp and saturating access count atomically
+                        let updateTimestamp = WordPair(first: UInt(key), second: Self.accessed(entry.second, at: time))
                         let updated = entries[slot].compareExchange(expected: entry, desired: updateTimestamp, ordering: .acquiring)
-                        guard updated.exchanged || (updated.original.first == key && updated.original.second & 0x1 == 1 ) else {
-                            // Another thread changed the key or started an update
+                        guard updated.exchanged else {
+                            // Retry concurrent accesses as well, so no counter increments are lost.
                             continue
                         }
                         // Slot ok
@@ -311,7 +299,7 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
     @discardableResult
     func delete(key: UInt64, count: UInt64, olderThanSeconds: UInt) -> Int {
         let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
-        let olderThan = time - (olderThanSeconds * 1_000_000_000)
+        let olderThan = (time - (olderThanSeconds * 1_000_000_000)) & Self.timestampMask
         let lookAheadCount: UInt64 = 1024
         let blockCount = blockCount
         return data.withMutableUnsafeBytes { bytes in
@@ -325,7 +313,7 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                 guard keyDistance >= 0 && keyDistance < count else {
                     continue
                 }
-                guard entry.second <= olderThan else {
+                guard (entry.second & Self.timestampMask) <= olderThan else {
                     continue
                 }
                 // A concurrent writer or reader may have replaced/refreshed this entry since the load.
@@ -347,12 +335,14 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
             accessed_24hours = 0
         
         let now = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
+        let blockCount = blockCount
         
         return data.withMutableUnsafeBytes { bytes in
             let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
             for block in 0..<blockCount {
-                let time = entries[block].load(ordering: .relaxed).second
-                if time == 0 {
+                let metadata = entries[block].load(ordering: .relaxed).second
+                let time = metadata & Self.timestampMask
+                if metadata == 0 {
                     free += blockSize
                     continue
                 }
@@ -390,10 +380,6 @@ public struct AtomicBlockCacheStatistics: Sendable {
     public static let zero = AtomicBlockCacheStatistics(used: 0, free: 0, accessed_15min: 0, accessed_30min: 0, accessed_60min: 0, accessed_3hours: 0, accessed_24hours: 0)
 
     public let used, free, accessed_15min, accessed_30min, accessed_60min, accessed_3hours, accessed_24hours: Int
-    
-    public var prettyPrint: String {
-        return "AtomicBlockCache used \(used.bytesHumanReadable), free \(free.bytesHumanReadable), accessed_15min \(accessed_15min.bytesHumanReadable), accessed_30min \(accessed_30min.bytesHumanReadable), accessed_60min \(accessed_60min.bytesHumanReadable), accessed_3hours \(accessed_3hours.bytesHumanReadable), accessed_24hours \(accessed_24hours.bytesHumanReadable)"
-    }
 }
 
 extension UnsafeRawBufferPointer {

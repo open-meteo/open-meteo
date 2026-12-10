@@ -15,7 +15,7 @@ public enum OmReaderCacheError: Error, Equatable {
 ///
 /// The reader converts bytes to blocks, preserves partial-block boundaries, and clips backend reads
 /// at EOF. It uses the coordinator's super-block size and key calculation so reads, prefetches,
-/// active-block tracking, and deletion agree on cache placement. Contiguous cache hits within one
+/// preloading, and deletion agree on cache placement. Contiguous cache hits within one
 /// super block return directly without an actor hop. Other reads enter the coordinator once, which
 /// registers every range before waiting and handles sharing, merging, deadlines, and concurrency.
 ///
@@ -28,8 +28,8 @@ public enum OmReaderCacheError: Error, Equatable {
 /// Prefetching returns after scheduling; inventory preloading waits for backend deliveries.
 /// Prefetch advises cached pages intersecting the requested bytes; preload skips
 /// cached blocks without page advice. Backend misses fetch whole blocks. Preloading
-/// clips ranges from an older file revision to the current size. Active-block tracking can scale
-/// recently accessed ranges for a replacement file. Retired readers delete their cached entries
+/// clips ranges from an older file revision to the current size. Preload selection can scale
+/// frequently read ranges for a replacement file. Retired readers delete their cached entries
 /// only when their final reference is released.
 public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: AtomicBlockCacheStorable>: OmFileReaderBackend, Sendable {
     public let backend: Backend
@@ -226,22 +226,45 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
         return result.intoData()
     }
     
-    /// Return sorted, coalesced ranges of cached blocks accessed within `maxAgeSeconds`.
-    /// Successful lookups refresh their access timestamps. Optionally scale block positions to
-    /// `scaledToFileSize` bytes, rounding outward and coalescing overlaps, for preloading a replacement.
-    /// Scans every file block; output storage is proportional to the number of active ranges.
-    public func listOfActiveBlocks(maxAgeSeconds: UInt, scaledToFileSize: Int? = nil) -> [Range<Int>] {
-        let totalCount = self.backend.count
-        let blockSize = coordinator.cache.blockSize
-        let blocks = 0..<totalCount.divideRoundedUp(divisor: blockSize)
-        var activeRanges = [Range<Int>]()
-        for block in blocks where coordinator.cache.get(key: coordinator.calculateCacheKey(fileKey: cacheKey, block: block), maxAccessedAgeInSeconds: maxAgeSeconds) != nil {
-            if activeRanges.last?.upperBound == block {
-                activeRanges[activeRanges.count - 1] = activeRanges.last!.lowerBound..<(block + 1)
-            } else {
-                activeRanges.append(block..<(block + 1))
+    /// Select the most-read blocks up to the file percentage cap. Blocks above the
+    /// unconditional threshold bypass the cap. Both thresholds require a recent access.
+    /// A zero maximum age disables preloading.
+    /// Uses cache access counters without incrementing them; eviction discards the history.
+    public func blocksToPreload(minimumReads: UInt32, maximumFilePercent: Int, unconditionalReads: UInt32, maxAgeSeconds: UInt = 900, scaledToFileSize: Int? = nil) -> [Range<Int>] {
+        precondition((0...100).contains(maximumFilePercent))
+        guard maxAgeSeconds > 0 else { return [] }
+        let now = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
+        // Very large ages include all entries without overflowing nanosecond arithmetic.
+        let accessedSince = maxAgeSeconds > now / 1_000_000_000 ? 0 : now - maxAgeSeconds * 1_000_000_000
+        let blockCount = backend.count.divideRoundedUp(divisor: blockSize)
+        let limit = (blockCount / 100) * maximumFilePercent + (blockCount % 100) * maximumFilePercent / 100
+        var selected = [Int]()
+        var candidates = [(block: Int, reads: UInt32)]()
+        for block in 0..<blockCount {
+            let reads = coordinator.cache.accessCount(key: coordinator.calculateCacheKey(fileKey: cacheKey, block: block), accessedSince: accessedSince)
+            if reads > unconditionalReads {
+                selected.append(block)
+            } else if reads > minimumReads {
+                candidates.append((block, reads))
             }
         }
+        candidates.sort { $0.reads == $1.reads ? $0.block < $1.block : $0.reads > $1.reads }
+        selected.append(contentsOf: candidates.prefix(max(0, limit - selected.count)).map(\.block))
+        selected.sort()
+        var ranges = [Range<Int>]()
+        for block in selected {
+            if let last = ranges.last, last.upperBound == block {
+                ranges[ranges.count - 1] = last.lowerBound..<(block + 1)
+            } else {
+                ranges.append(block..<(block + 1))
+            }
+        }
+        return scaleBlockRanges(ranges, scaledToFileSize: scaledToFileSize)
+    }
+
+    private func scaleBlockRanges(_ activeRanges: [Range<Int>], scaledToFileSize: Int?) -> [Range<Int>] {
+        let totalCount = backend.count
+        let blockSize = coordinator.cache.blockSize
         guard let newSize = scaledToFileSize, newSize != totalCount else {
             return activeRanges
         }

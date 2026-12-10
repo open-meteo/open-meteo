@@ -71,7 +71,13 @@ extension OmFileLocalRemoteOmReader: OmFilePayload {
 
         let file = updatedReader.fn
         let logger = reader.fn.backend.server.logger
-        let activeBlocks = reader.fn.listOfActiveBlocks(maxAgeSeconds: OpenMeteo.remoteDataPreloadMaxAgeSeconds, scaledToFileSize: file.count)
+        let activeBlocks = reader.fn.blocksToPreload(
+            minimumReads: OpenMeteo.remoteDataPreloadMinimumReads,
+            maximumFilePercent: OpenMeteo.remoteDataPreloadMaximumFilePercent,
+            unconditionalReads: OpenMeteo.remoteDataPreloadUnconditionalReads,
+            maxAgeSeconds: OpenMeteo.remoteDataPreloadMaxAgeSeconds,
+            scaledToFileSize: file.count
+        )
         // Relative block positions are an estimate when the replacement file's internal layout changes.
         let preloadStart = DispatchTime.now()
         let preloaded = try await file.preloadBlocks(blocks: activeBlocks, allowedWait: .seconds(OpenMeteo.remoteDataPreloadDeadlineSeconds))

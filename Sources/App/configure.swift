@@ -25,11 +25,34 @@ enum OpenMeteo {
         return value
     }()
 
-    /// Preload replacement-file blocks accessed within this many seconds. Defaults to 15 minutes.
-    /// Zero disables inventory preloading.
+    /// Only preload blocks accessed within this many seconds. Zero disables preloading.
     static let remoteDataPreloadMaxAgeSeconds: UInt = {
         guard let value = UInt(Environment.get("REMOTE_DATA_PRELOAD_MAX_AGE_SECONDS") ?? "900") else {
             fatalError("REMOTE_DATA_PRELOAD_MAX_AGE_SECONDS must be a non-negative integer")
+        }
+        return value
+    }()
+
+    /// Preload blocks accessed strictly more often than this threshold, subject to the file cap.
+    static let remoteDataPreloadMinimumReads: UInt32 = {
+        guard let value = UInt32(Environment.get("REMOTE_DATA_PRELOAD_MINIMUM_READS") ?? "50") else {
+            fatalError("REMOTE_DATA_PRELOAD_MINIMUM_READS must be an integer between 0 and 4294967295")
+        }
+        return value
+    }()
+
+    /// Maximum percentage of file blocks to preload, choosing the most-read blocks first.
+    static let remoteDataPreloadMaximumFilePercent: Int = {
+        guard let value = Int(Environment.get("REMOTE_DATA_PRELOAD_MAXIMUM_FILE_PERCENT") ?? "70"), (0...100).contains(value) else {
+            fatalError("REMOTE_DATA_PRELOAD_MAXIMUM_FILE_PERCENT must be an integer between 0 and 100")
+        }
+        return value
+    }()
+
+    /// Blocks accessed strictly more often than this threshold bypass the file percentage cap.
+    static let remoteDataPreloadUnconditionalReads: UInt32 = {
+        guard let value = UInt32(Environment.get("REMOTE_DATA_PRELOAD_UNCONDITIONAL_READS") ?? "10000") else {
+            fatalError("REMOTE_DATA_PRELOAD_UNCONDITIONAL_READS must be an integer between 0 and 4294967295")
         }
         return value
     }()
@@ -98,15 +121,6 @@ enum OpenMeteo {
         dataBlockCacheInitialized.store(true, ordering: .relaxed)
         return cache
     }()
-    
-    /// Cache remote file meta data if `REMOTE_DATA_DIRECTORY` is set. 1 MB => 12k files
-    /*static let fileMetaCache: AtomicBlockCache<MmapFile> = { () -> AtomicBlockCache<MmapFile> in
-        let cacheFile = Environment.get("CACHE_META_FILE") ?? "\(dataDirectory)/cache_file_meta.bin"
-        let cacheSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("CACHE_META_SIZE") ?? "1MB")
-        let blockSize = MemoryLayout<HttpMetaCache.Entry>.stride
-        let blockCount = cacheSize / (blockSize + 2 * MemoryLayout<Int64>.size)
-        return try! AtomicBlockCache(file: cacheFile, blockSize: blockSize, blockCount: blockCount)
-    }()*/
     
     /// Data directory with trailing slash
     static let dataSpatialDirectory: String? = {
