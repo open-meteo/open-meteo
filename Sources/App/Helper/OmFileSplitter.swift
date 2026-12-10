@@ -123,6 +123,7 @@ struct OmFileSplitter {
         }
 
         if !directory.yearRange.isEmpty {
+            var yearFiles = [(Int, (file: CountableRange<Int>, array: CountableRange<Int>))]()
             let startYear = time.range.lowerBound.toComponents().year
             /// end year is included in itteration range
             let endYear = time.range.upperBound.add(-1 * time.dtSeconds).toComponents().year
@@ -133,9 +134,15 @@ struct OmFileSplitter {
                 guard let offsets = indexTime.intersect(fileTime: fileTime) else {
                     continue
                 }
+                guard directory.local?.index.years[year] != nil || directory.remote?.index.years[year] != nil else {
+                    continue
+                }
+                yearFiles.append((year, offsets))
+                start = fileTime.upperBound
+            }
+            try await PrefetchConcurrency.forEach(yearFiles) { year, offsets in
                 try await directory.withYear(year: year, payloadType: OmFileType.self) { omFile in
                     try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
-                    start = fileTime.upperBound
                 }
             }
         }
@@ -160,11 +167,15 @@ struct OmFileSplitter {
         }
         
         let subring = start ..< indexTime.upperBound
+        var chunkFiles = [(Int, (file: CountableRange<Int>, array: CountableRange<Int>))]()
         for timeChunk in subring.divideRoundedUp(divisor: nTimePerFile).clamped(to: directory.chunkRange) {
             let fileTime = timeChunk * nTimePerFile ..< (timeChunk + 1) * nTimePerFile
             guard let offsets = subring.intersect(fileTime: fileTime) else {
                 continue
             }
+            chunkFiles.append((timeChunk, offsets))
+        }
+        try await PrefetchConcurrency.forEach(chunkFiles) { timeChunk, offsets in
             try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile in
                 try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
             }
