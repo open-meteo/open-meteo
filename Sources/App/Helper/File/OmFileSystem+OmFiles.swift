@@ -73,8 +73,6 @@ extension OmFileLocalRemoteOmReader: OmFilePayload {
         let logger = reader.fn.backend.server.logger
         let activeBlocks = reader.fn.blocksToPreload(
             minimumReads: OpenMeteo.remoteDataPreloadMinimumReads,
-            maximumFilePercent: OpenMeteo.remoteDataPreloadMaximumFilePercent,
-            unconditionalReads: OpenMeteo.remoteDataPreloadUnconditionalReads,
             maxAgeSeconds: OpenMeteo.remoteDataPreloadMaxAgeSeconds,
             scaledToFileSize: file.count
         )

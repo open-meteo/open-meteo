@@ -106,8 +106,8 @@ extension AtomicBlockCache where Backend == MmapFile {
  This risk is accepted to avoid copying or pinning blocks. The production cache is very large, so
  such reuse is not expected under normal real-world load, but is possible under eviction pressure.
  
- Uses Atomics for thread safety. The beginning of the cache contains N key entries. Each key entry is a 64-bit key and a packed 64-bit access word: bits 24...63
- hold the nanosecond timestamp (16.777216 millisecond resolution), bits 1...23 hold a
+ Uses Atomics for thread safety. The beginning of the cache contains N key entries. Each key entry is a 64-bit key and a packed 64-bit access word: bits 16...63
+ hold the nanosecond timestamp (65.536 microsecond resolution), bits 1...15 hold a
  saturating access counter, and bit 0 is 0 while being modified and 1 when committed.
  
  The data block contains than N block of `blockSize` length. Key entries and data blocks are allocated as a file and mmaped
@@ -118,9 +118,10 @@ extension AtomicBlockCache where Backend == MmapFile {
  N * M for data
  */
 public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
-    /// Low 24 bits contain a 23-bit counter and the existing committed flag.
-    static var timestampMask: UInt { ~UInt(0xffffff) }
-    static var accessCountMask: UInt { 0xfffffe }
+    /// Low 16 bits contain a 15-bit counter and the existing committed flag.
+    static var timestampMask: UInt { ~UInt(0xffff) }
+    static var accessCountMask: UInt { 0xfffe }
+    public static var maximumAccessCount: UInt16 { UInt16(accessCountMask >> 1) }
 
     private static func accessed(_ entry: UInt, at time: UInt) -> UInt {
         let counter = min((entry & accessCountMask) + 2, accessCountMask)
@@ -207,17 +208,12 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
             let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
             for lookAhead in 0..<lookAheadCount {
                 let slot = (key &+ lookAhead) % UInt64(blockCount)
-                while true {
-                    let entry = entries[Int(slot)].load(ordering: .acquiring)
-                    // check if keys match
-                    // ignore any entries that are being modified right now
-                    guard entry.first == key && entry.second & 0x1 == 1 else {
-                        break
-                    }
-                    let offset = blockCount * MemoryLayout<WordPair>.size + blockSize * Int(slot)
-                    data.adviseData(offset: offset + byteRange.lowerBound, count: byteRange.count, advice: advice)
-                    return
-                }
+                let entry = entries[Int(slot)].load(ordering: .acquiring)
+                // Ignore entries with another key or an in-progress modification.
+                guard entry.first == key && entry.second & 0x1 == 1 else { continue }
+                let offset = blockCount * MemoryLayout<WordPair>.size + blockSize * Int(slot)
+                data.adviseData(offset: offset + byteRange.lowerBound, count: byteRange.count, advice: advice)
+                return
             }
         }
     }
@@ -238,7 +234,7 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
 
     /// Snapshot the access counter without refreshing its timestamp or incrementing it.
     /// Missing, currently modified, and older entries have no usable history.
-    func accessCount(key: UInt64, accessedSince: UInt = 0) -> UInt32 {
+    func accessCount(key: UInt64, accessedSince: UInt = 0) -> UInt16 {
         let blockCount = blockCount
         return data.withMutableUnsafeBytes { bytes in
             let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
@@ -246,7 +242,7 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                 let entry = entries[Int((key &+ lookAhead) % UInt64(blockCount))].load(ordering: .relaxed)
                 if entry.first == key && entry.second & 1 == 1 {
                     guard (entry.second & Self.timestampMask) >= (accessedSince & Self.timestampMask) else { return 0 }
-                    return UInt32((entry.second & Self.accessCountMask) >> 1)
+                    return UInt16((entry.second & Self.accessCountMask) >> 1)
                 }
             }
             return 0

@@ -13,18 +13,18 @@ import Testing
             let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
             var entry = entries[0].load(ordering: .relaxed)
             let timestamp = entry.second & AtomicBlockCache<DataAsClass>.timestampMask
-            entry.second = timestamp | (8388606 << 1) | 1
+            entry.second = timestamp | (32766 << 1) | 1
             entries[0].store(entry, ordering: .relaxed)
             return timestamp
         }
         #expect(cache.get(key: 0, count: 1)?.data == Data(repeating: 7, count: 64))
-        #expect(cache.accessCount(key: 0) == 8388607)
+        #expect(cache.accessCount(key: 0) == 32767)
         #expect(cache.get(key: 0, count: 1) != nil)
-        #expect(cache.accessCount(key: 0) == 8388607)
+        #expect(cache.accessCount(key: 0) == 32767)
         cache.data.withMutableUnsafeBytes { bytes in
             let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
             var entry = entries[0].load(ordering: .relaxed)
-            #expect(entry.second & 0xffffff == 0xffffff)
+            #expect(entry.second & 0xffff == 0xffff)
             #expect(entry.second & AtomicBlockCache<DataAsClass>.timestampMask >= timestamp)
             entry.second &= ~UInt(1)
             entries[0].store(entry, ordering: .relaxed)
@@ -68,14 +68,14 @@ import Testing
         let oldTime = UInt((Date().timeIntervalSince1970 - 3600) * 1_000_000_000) & AtomicBlockCache<DataAsClass>.timestampMask
         cache.data.withMutableUnsafeBytes { bytes in
             let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
-            entries[0].store(WordPair(first: 0, second: oldTime | 0xffffff), ordering: .relaxed)
+            entries[0].store(WordPair(first: 0, second: oldTime | 0xffff), ordering: .relaxed)
             entries[1].store(WordPair(first: 1, second: oldTime | 1), ordering: .relaxed)
         }
         #expect(cache.statistics().accessed_15min == 0)
         #expect(cache.statistics().used == 128)
         let cutoff = UInt((Date().timeIntervalSince1970 - 60) * 1_000_000_000)
         #expect(cache.accessCount(key: 0, accessedSince: cutoff) == 0)
-        #expect(cache.accessCount(key: 0) == 8388607)
+        #expect(cache.accessCount(key: 0) == 32767)
         // Equal timestamps retain probe order, regardless of their access counts.
         cache.set(key: 2, value: Data(count: 64))
         #expect(!cache.contains(key: 0))

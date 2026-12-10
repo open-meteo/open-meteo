@@ -33,26 +33,11 @@ enum OpenMeteo {
         return value
     }()
 
-    /// Preload blocks accessed strictly more often than this threshold, subject to the file cap.
-    static let remoteDataPreloadMinimumReads: UInt32 = {
-        guard let value = UInt32(Environment.get("REMOTE_DATA_PRELOAD_MINIMUM_READS") ?? "50") else {
-            fatalError("REMOTE_DATA_PRELOAD_MINIMUM_READS must be an integer between 0 and 4294967295")
-        }
-        return value
-    }()
-
-    /// Maximum percentage of file blocks to preload, choosing the most-read blocks first.
-    static let remoteDataPreloadMaximumFilePercent: Int = {
-        guard let value = Int(Environment.get("REMOTE_DATA_PRELOAD_MAXIMUM_FILE_PERCENT") ?? "70"), (0...100).contains(value) else {
-            fatalError("REMOTE_DATA_PRELOAD_MAXIMUM_FILE_PERCENT must be an integer between 0 and 100")
-        }
-        return value
-    }()
-
-    /// Blocks accessed strictly more often than this threshold bypass the file percentage cap.
-    static let remoteDataPreloadUnconditionalReads: UInt32 = {
-        guard let value = UInt32(Environment.get("REMOTE_DATA_PRELOAD_UNCONDITIONAL_READS") ?? "10000") else {
-            fatalError("REMOTE_DATA_PRELOAD_UNCONDITIONAL_READS must be an integer between 0 and 4294967295")
+    /// Preload blocks accessed at least this many times within the maximum age.
+    static let remoteDataPreloadMinimumReads: UInt16 = {
+        let maximum = AtomicBlockCache<MmapFile>.maximumAccessCount
+        guard let value = UInt16(Environment.get("REMOTE_DATA_PRELOAD_MINIMUM_READS") ?? "16"), value <= maximum else {
+            fatalError("REMOTE_DATA_PRELOAD_MINIMUM_READS must be an integer between 0 and \(maximum)")
         }
         return value
     }()

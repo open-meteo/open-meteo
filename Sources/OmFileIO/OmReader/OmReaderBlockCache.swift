@@ -226,73 +226,40 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
         return result.intoData()
     }
     
-    /// Select the most-read blocks up to the file percentage cap. Blocks above the
-    /// unconditional threshold bypass the cap. Both thresholds require a recent access.
-    /// A zero maximum age disables preloading.
-    /// Uses cache access counters without incrementing them; eviction discards the history.
-    public func blocksToPreload(minimumReads: UInt32, maximumFilePercent: Int, unconditionalReads: UInt32, maxAgeSeconds: UInt = 900, scaledToFileSize: Int? = nil) -> [Range<Int>] {
-        precondition((0...100).contains(maximumFilePercent))
-        guard maxAgeSeconds > 0 else { return [] }
+    /// Select recently accessed blocks, optionally scale to a replacement file, and coalesce ranges.
+    /// A zero maximum age disables preloading. Selection does not refresh cache history.
+    public func blocksToPreload(minimumReads: UInt16, maxAgeSeconds: UInt = 900, scaledToFileSize: Int? = nil) -> [Range<Int>] {
+        let fileSize = backend.count
+        let newSize = scaledToFileSize ?? fileSize
+        guard maxAgeSeconds > 0, fileSize > 0, newSize > 0 else { return [] }
         let now = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
         // Very large ages include all entries without overflowing nanosecond arithmetic.
         let accessedSince = maxAgeSeconds > now / 1_000_000_000 ? 0 : now - maxAgeSeconds * 1_000_000_000
-        let blockCount = backend.count.divideRoundedUp(divisor: blockSize)
-        let limit = (blockCount / 100) * maximumFilePercent + (blockCount % 100) * maximumFilePercent / 100
-        var selected = [Int]()
-        var candidates = [(block: Int, reads: UInt32)]()
+        let blockCount = fileSize.divideRoundedUp(divisor: blockSize)
+        let newBlockCount = newSize.divideRoundedUp(divisor: blockSize)
+        // Zero also represents missing, stale, or currently modified entries.
+        let minimumAccessCount = max(1, minimumReads)
+
+        var ranges = [Range<Int>]()
         for block in 0..<blockCount {
             let reads = coordinator.cache.accessCount(key: coordinator.calculateCacheKey(fileKey: cacheKey, block: block), accessedSince: accessedSince)
-            if reads > unconditionalReads {
-                selected.append(block)
-            } else if reads > minimumReads {
-                candidates.append((block, reads))
-            }
-        }
-        candidates.sort { $0.reads == $1.reads ? $0.block < $1.block : $0.reads > $1.reads }
-        selected.append(contentsOf: candidates.prefix(max(0, limit - selected.count)).map(\.block))
-        selected.sort()
-        var ranges = [Range<Int>]()
-        for block in selected {
-            if let last = ranges.last, last.upperBound == block {
-                ranges[ranges.count - 1] = last.lowerBound..<(block + 1)
+            guard reads >= minimumAccessCount else { continue }
+            // Round outward and clip to the replacement's block count without overflowing.
+            let lowerProduct = UInt(block).multipliedFullWidth(by: UInt(newSize))
+            let upperProduct = UInt(block + 1).multipliedFullWidth(by: UInt(newSize))
+            let (lower, _) = UInt(fileSize).dividingFullWidth(lowerProduct)
+            let (upper, remainder) = UInt(fileSize).dividingFullWidth(upperProduct)
+            let range = Int(min(lower, UInt(newBlockCount)))..<Int(min(upper + (remainder != 0 ? 1 : 0), UInt(newBlockCount)))
+            guard !range.isEmpty else { continue }
+            if let last = ranges.last, last.upperBound >= range.lowerBound {
+                ranges[ranges.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
             } else {
-                ranges.append(block..<(block + 1))
+                ranges.append(range)
             }
         }
-        return scaleBlockRanges(ranges, scaledToFileSize: scaledToFileSize)
+        return ranges
     }
 
-    private func scaleBlockRanges(_ activeRanges: [Range<Int>], scaledToFileSize: Int?) -> [Range<Int>] {
-        let totalCount = backend.count
-        let blockSize = coordinator.cache.blockSize
-        guard let newSize = scaledToFileSize, newSize != totalCount else {
-            return activeRanges
-        }
-        guard totalCount > 0, newSize > 0 else {
-            return []
-        }
-        let newBlockCount = newSize.divideRoundedUp(divisor: blockSize)
-        /// Scale a block boundary by the new-to-old file-size ratio, clamped to the new block count.
-        /// Full-width multiplication preserves exact rounding without overflowing. O(1).
-        func scale(_ block: Int, roundUp: Bool) -> Int {
-            let product = UInt(block).multipliedFullWidth(by: UInt(newSize))
-            let (quotient, remainder) = UInt(totalCount).dividingFullWidth(product)
-            let rounded = quotient + (roundUp && remainder != 0 ? 1 : 0)
-            return Int(min(rounded, UInt(newBlockCount)))
-        }
-        var scaledRanges = [Range<Int>]()
-        for range in activeRanges {
-            let scaled = scale(range.lowerBound, roundUp: false)..<scale(range.upperBound, roundUp: true)
-            guard !scaled.isEmpty else { continue }
-            if let last = scaledRanges.last, last.upperBound >= scaled.lowerBound {
-                scaledRanges[scaledRanges.count - 1] = last.lowerBound..<max(last.upperBound, scaled.upperBound)
-            } else {
-                scaledRanges.append(scaled)
-            }
-        }
-        return scaledRanges
-    }
-    
     /// Storage size in bytes of each cached block, including a partially filled final block.
     public var blockSize: Int { coordinator.cache.blockSize }
 

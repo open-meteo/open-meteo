@@ -11,7 +11,7 @@ import OmFileFormat
         }
     }
 
-    @Test func preloadAgeFiltersBothThresholdsWithoutRefreshingHistory() throws {
+    @Test func preloadAgeFiltersAccessCountsWithoutRefreshingHistory() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         defer { try? FileManager.default.removeItem(atPath: path) }
         let cache = try AtomicBlockCache(file: path, blockSize: 64, blockCount: 16)
@@ -32,9 +32,9 @@ import OmFileFormat
             }
             return (0..<16).map { entries[$0].load(ordering: .relaxed).second }
         }
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 70, unconditionalReads: 10000) == [2..<4])
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 100, unconditionalReads: 10000, maxAgeSeconds: .max) == [0..<4])
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 70, unconditionalReads: 10000, maxAgeSeconds: 0).isEmpty)
+        #expect(reader.blocksToPreload(minimumReads: 50) == [2..<4])
+        #expect(reader.blocksToPreload(minimumReads: 50, maxAgeSeconds: .max) == [0..<4])
+        #expect(reader.blocksToPreload(minimumReads: 50, maxAgeSeconds: 0).isEmpty)
         let after = cache.data.withMutableUnsafeBytes { bytes in
             let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
             return (0..<16).map { entries[$0].load(ordering: .relaxed).second }
@@ -55,34 +55,32 @@ import OmFileFormat
         _ = try await reader.getData(offset: 0, count: 1)
         _ = try reader.cachedOnly().getData(offset: 0, count: 1)
         #expect(coordinator.cache.accessCount(key: coordinator.calculateCacheKey(fileKey: 123, block: 0)) == 2)
-        #expect(reader.blocksToPreload(minimumReads: 1, maximumFilePercent: 70, unconditionalReads: 10000) == [0..<1])
-        #expect(reader.blocksToPreload(minimumReads: 1, maximumFilePercent: 70, unconditionalReads: 10000) == [0..<1])
+        #expect(reader.blocksToPreload(minimumReads: 1) == [0..<1])
+        #expect(reader.blocksToPreload(minimumReads: 1) == [0..<1])
         #expect(coordinator.cache.accessCount(key: coordinator.calculateCacheKey(fileKey: 123, block: 0)) == 2)
         #expect(reader.deleteCachedBlocks(olderThanSeconds: 0) == 3)
-        #expect(reader.blocksToPreload(minimumReads: 0, maximumFilePercent: 100, unconditionalReads: 10000).isEmpty)
+        #expect(reader.blocksToPreload(minimumReads: 0).isEmpty)
     }
 
-    @Test func preloadStatisticsThresholdsAndCap() throws {
+    @Test func preloadMinimumAccessCount() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         defer { try? FileManager.default.removeItem(atPath: path) }
         let coordinator = AtomicCacheCoordinator(cache: try AtomicBlockCache(file: path, blockSize: 64, blockCount: 16))
         let reader = OmReaderBlockCache(backend: DataAsClass(data: Data(count: 640)), cache: coordinator, cacheKey: 123)
         for block in 0..<10 {
-            coordinator.cache.set(key: coordinator.calculateCacheKey(fileKey: 123, block: block), value: Data(count: 64))
-            for _ in 0..<(block == 0 ? 50 : 51 + block) {
-                _ = coordinator.cache.get(key: coordinator.calculateCacheKey(fileKey: 123, block: block), count: 1)
+            let key = coordinator.calculateCacheKey(fileKey: 123, block: block)
+            coordinator.cache.set(key: key, value: Data(count: 64))
+            for _ in 0..<(block == 0 ? 15 : 16) {
+                _ = coordinator.cache.get(key: key, count: 1)
             }
         }
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 70, unconditionalReads: 10000) == [3..<10])
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 100, unconditionalReads: 10000) == [1..<10])
-        for _ in 50..<10000 { _ = coordinator.cache.get(key: coordinator.calculateCacheKey(fileKey: 123, block: 0), count: 1) }
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 0, unconditionalReads: 10000).isEmpty)
+        // Exactly 16 qualifies, 15 does not; all eligible blocks are selected (90% here).
+        #expect(reader.blocksToPreload(minimumReads: 16) == [1..<10])
+        #expect(reader.blocksToPreload(minimumReads: 17).isEmpty)
         _ = coordinator.cache.get(key: coordinator.calculateCacheKey(fileKey: 123, block: 0), count: 1)
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 0, unconditionalReads: 10000) == [0..<1])
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 70, unconditionalReads: 10000) == [0..<1, 4..<10])
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 0, unconditionalReads: 10000, scaledToFileSize: 1280) == [0..<2])
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 0, unconditionalReads: 10000, scaledToFileSize: 0).isEmpty)
-        #expect(reader.blocksToPreload(minimumReads: 50, maximumFilePercent: 10, unconditionalReads: 55) == [0..<1, 5..<10])
+        #expect(reader.blocksToPreload(minimumReads: 16) == [0..<10])
+        #expect(reader.blocksToPreload(minimumReads: 16, scaledToFileSize: 1280) == [0..<20])
+        #expect(reader.blocksToPreload(minimumReads: 16, scaledToFileSize: 0).isEmpty)
     }
 
     @Test func rejectsInvalidRangesBeforeReadingOrScheduling() async throws {
@@ -160,8 +158,8 @@ import OmFileFormat
             let offset = range.lowerBound * blockSize
             _ = try await old.getData(offset: offset, count: min(range.upperBound * blockSize, oldSize) - offset)
         }
-        #expect(old.blocksToPreload(minimumReads: 0, maximumFilePercent: 100, unconditionalReads: .max) == active)
-        let scaled = old.blocksToPreload(minimumReads: 0, maximumFilePercent: 100, unconditionalReads: .max, scaledToFileSize: newSize)
+        #expect(old.blocksToPreload(minimumReads: 0) == active)
+        let scaled = old.blocksToPreload(minimumReads: 0, scaledToFileSize: newSize)
         #expect(scaled == expected)
 
         let replacement = OmReaderBlockCache(backend: DataAsClass(data: Data(repeating: 2, count: newSize)), cache: cache, cacheKey: 456)
@@ -356,7 +354,7 @@ import OmFileFormat
         #expect(cache.blockCount == 50)
 
         // Make the two old entries distinctly older than the replacements. Writes can
-        // otherwise share a timestamp at the packed format's 16.777216 ms resolution.
+        // otherwise share a timestamp at the packed format's 65.536 µs resolution.
         let oldTime = UInt((Date().timeIntervalSince1970 - 1) * 1_000_000_000) & AtomicBlockCache<DataAsClass>.timestampMask
         let blockCount = cache.blockCount
         data.withMutableUnsafeBytes { bytes in
@@ -364,7 +362,7 @@ import OmFileFormat
             for slot in 0..<blockCount {
                 var entry = entries[slot].load(ordering: .relaxed)
                 if entry.second != 0 {
-                    entry.second = oldTime | (entry.second & 0xffffff)
+                    entry.second = oldTime | (entry.second & 0xffff)
                     entries[slot].store(entry, ordering: .relaxed)
                 }
             }
