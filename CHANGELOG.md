@@ -1,5 +1,69 @@
 # Changelog
 
+## [1.9.0](https://github.com/open-meteo/open-meteo/compare/1.8.0...1.9.0) (2026-12-10)
+
+
+### Features
+
+* add ifs01 deterministic and ensemble domains with buffered downloading for grib streams ([#2256](https://github.com/open-meteo/open-meteo/issues/2256)) ([136e196](https://github.com/open-meteo/open-meteo/commit/136e19679af2393a0106e04f201510aad910e33c))
+* GOES-19 satellite shortwave radiation integration ([#2298](https://github.com/open-meteo/open-meteo/issues/2298)) ([c0d2f3e](https://github.com/open-meteo/open-meteo/commit/c0d2f3eac3650203a1bf4dc515d903642852afb0))
+* open files on first read with the pread backend ([#2393](https://github.com/open-meteo/open-meteo/issues/2393)) ([8e990d1](https://github.com/open-meteo/open-meteo/commit/8e990d13dec24fe75010f8b74db8ec1a084ef571))
+* optional support for a data directory on a network drive ([#2305](https://github.com/open-meteo/open-meteo/issues/2305)) ([7695bb5](https://github.com/open-meteo/open-meteo/commit/7695bb5c2fbcfa0824e2d1c05928852aad5f0fc7))
+* **remote-data:** Keep access counts for block cache and limit preloading to a minimum access count ([#2421](https://github.com/open-meteo/open-meteo/issues/2421)) ([72b2d43](https://github.com/open-meteo/open-meteo/commit/72b2d43c31659aace30aeebefa9dbeffbbfa72e6))
+* store forecast_reference_time and forecast_last_valid_time in om-files ([#2357](https://github.com/open-meteo/open-meteo/issues/2357)) ([2518fbf](https://github.com/open-meteo/open-meteo/commit/2518fbfb5eb15d97d59cc6559c4c3618ccc8338e))
+* **sync-command:** Add pseudo domain "best_match" to simplify sync setups ([#2392](https://github.com/open-meteo/open-meteo/issues/2392)) ([93a5b66](https://github.com/open-meteo/open-meteo/commit/93a5b66c4f73fd498ebed72cdd1f9d68aece4127))
+* **sync-command:** Sync command allows sharded S3 pools ([#2390](https://github.com/open-meteo/open-meteo/issues/2390)) ([74776ef](https://github.com/open-meteo/open-meteo/commit/74776ef8a5eabf1e5ab15efea3efd4b48b413a66))
+* weathernext 3 ([#2310](https://github.com/open-meteo/open-meteo/issues/2310)) ([2e7e6a1](https://github.com/open-meteo/open-meteo/commit/2e7e6a121ffb5b253f3a9fd4b7c73e90eb13f94b))
+
+
+### Bug Fixes
+
+* add graupel to icon d2 snow and store hail for icon d2 ruc ([#2323](https://github.com/open-meteo/open-meteo/issues/2323)) ([be287f3](https://github.com/open-meteo/open-meteo/commit/be287f33a93152846f2ec58c5974d8f1bc205c80))
+* Add metric om_file_remote_directory_update_running ([#2327](https://github.com/open-meteo/open-meteo/issues/2327)) ([b485547](https://github.com/open-meteo/open-meteo/commit/b485547236a73d528b721f448d5d19a1b6bd15c5))
+* adjust RRFS download timing ([6c9a1bf](https://github.com/open-meteo/open-meteo/commit/6c9a1bfae064854b1640a70be6429f81e5ef0bff))
+* allow libdispatch worker priority in API services ([#2340](https://github.com/open-meteo/open-meteo/issues/2340)) ([b6babd8](https://github.com/open-meteo/open-meteo/commit/b6babd831ee78456635cc2bec1e936af66d88184))
+* Allow preload deadline of 10 minutes, allow 50% queue depth and make it configurable. ([#2325](https://github.com/open-meteo/open-meteo/issues/2325)) ([5ecf8d8](https://github.com/open-meteo/open-meteo/commit/5ecf8d8856efadd85dc1eb292d030ba6b862ba63))
+* always allow HEAD / ([b4c2896](https://github.com/open-meteo/open-meteo/commit/b4c28960092caee3a1a45e9398f049262376f537))
+* Always enable meta.json metadata api ([#2334](https://github.com/open-meteo/open-meteo/issues/2334)) ([cff3b2f](https://github.com/open-meteo/open-meteo/commit/cff3b2fa9a03bc7a442017410843f945864a7d21))
+* avoid directory rescans after S3 uploads ([#2396](https://github.com/open-meteo/open-meteo/issues/2396)) ([f562334](https://github.com/open-meteo/open-meteo/commit/f562334e28342a9e923c1b619b274c24bede1cf6))
+* bump aws-actions/configure-aws-credentials from 6.3.0 to 6.3.2 ([#2406](https://github.com/open-meteo/open-meteo/issues/2406)) ([2c76d17](https://github.com/open-meteo/open-meteo/commit/2c76d171ea5480af9d14dabf3c29ef454f763be5))
+* bump the swift-dependencies group across 1 directory with 15 updates ([#2311](https://github.com/open-meteo/open-meteo/issues/2311)) ([d9b5a06](https://github.com/open-meteo/open-meteo/commit/d9b5a067edbe6a48af51f859c72035475e44308f))
+* bump the swift-dependencies group across 1 directory with 6 updates ([#2356](https://github.com/open-meteo/open-meteo/issues/2356)) ([130e2b9](https://github.com/open-meteo/open-meteo/commit/130e2b967ab8fc32176e305a94964faf721ded96))
+* cds api retry for cams global greenhouse gases ([#2373](https://github.com/open-meteo/open-meteo/issues/2373)) ([f1f0528](https://github.com/open-meteo/open-meteo/commit/f1f0528cae60a0d72eeebdfa5195fc059e5e1a9a))
+* **cmip6:** correct daily ET₀ longwave radiation and support rebuilding bias weights ([#2379](https://github.com/open-meteo/open-meteo/issues/2379)) ([df6fbd5](https://github.com/open-meteo/open-meteo/commit/df6fbd5a337e9482d9c5d3ddf099db540fb2f8d1))
+* correct KNMI HARMONIE Europe wind direction ([#2362](https://github.com/open-meteo/open-meteo/issues/2362)) ([7e8b503](https://github.com/open-meteo/open-meteo/commit/7e8b503de7c68c1a3ab1573470dc5a8363d25542))
+* ECMWF ECDPS downloader allow multiple short cut offs ([81125ba](https://github.com/open-meteo/open-meteo/commit/81125ba9d97c6ec5a05f4a0ecb28560530330883))
+* fail incomplete forecast streams on data errors ([#2359](https://github.com/open-meteo/open-meteo/issues/2359)) ([236b8fd](https://github.com/open-meteo/open-meteo/commit/236b8fd9f761eb20a0435cec677248d7726c80a0))
+* force http1 for remote data requests ([#2322](https://github.com/open-meteo/open-meteo/issues/2322)) ([4110a30](https://github.com/open-meteo/open-meteo/commit/4110a301101edac1959c1f5f6cab4a5e4be3a935))
+* gem_hrdps_west snowfall reads SDWE (snowpack) instead of WEASN ([#2295](https://github.com/open-meteo/open-meteo/issues/2295)) ([396cdd4](https://github.com/open-meteo/open-meteo/commit/396cdd4e60ee023a441ea30cca38a83c18da57e3))
+* IFS01 downloader out of order processing ([#2352](https://github.com/open-meteo/open-meteo/issues/2352)) ([170ebbd](https://github.com/open-meteo/open-meteo/commit/170ebbd61c0fb059576d454b1373822830e1ece3))
+* Optimise S3 server performance ([#2412](https://github.com/open-meteo/open-meteo/issues/2412)) ([0e56cc8](https://github.com/open-meteo/open-meteo/commit/0e56cc80e4178e79f51265a50c9f6ac78e71be16))
+* preserve fractional precipitation during interpolation ([#2361](https://github.com/open-meteo/open-meteo/issues/2361)) ([b6f42f9](https://github.com/open-meteo/open-meteo/commit/b6f42f95173e28b3ad2d153b5ccdc456d55ced3f))
+* record streaming error counts by category in OmMetrics ([#2389](https://github.com/open-meteo/open-meteo/issues/2389)) ([16435b2](https://github.com/open-meteo/open-meteo/commit/16435b252235aad9241bfeed73a1646ebb1cbf21))
+* Redirect ICON metadata json files ([5e2715d](https://github.com/open-meteo/open-meteo/commit/5e2715d915e5123b02a3abdff1a47b6bb43c85db))
+* reject invalid prefetch ranges before scheduling downloads ([#2384](https://github.com/open-meteo/open-meteo/issues/2384)) ([8213d77](https://github.com/open-meteo/open-meteo/commit/8213d77fffc0f8b537804b76e42a17d576c47dcc))
+* reject start and end dates with a day that does not exist in the month ([#2296](https://github.com/open-meteo/open-meteo/issues/2296)) ([cdbb18d](https://github.com/open-meteo/open-meteo/commit/cdbb18d054a0be0c5bf20f0e86857eec3b77a348))
+* Remove GeoSphere AROME Austria from `geosphere_seamless` ([#2313](https://github.com/open-meteo/open-meteo/issues/2313)) ([e7b08a4](https://github.com/open-meteo/open-meteo/commit/e7b08a43faa1de470ffdad8577b402f6f517357d))
+* remove icon visibility and prefer native dwd icon grids ([#2371](https://github.com/open-meteo/open-meteo/issues/2371)) ([fee8be5](https://github.com/open-meteo/open-meteo/commit/fee8be5a2f33334f9b41e4a7cd11b19f462578e5))
+* request writeback after each superblock ([#2320](https://github.com/open-meteo/open-meteo/issues/2320)) ([c82ef3a](https://github.com/open-meteo/open-meteo/commit/c82ef3abf193a00a87164ee17fa7558b54f97519))
+* retry replication ([#2341](https://github.com/open-meteo/open-meteo/issues/2341)) ([d46beaf](https://github.com/open-meteo/open-meteo/commit/d46beaf363a43b67e975ef5510f2c09388f00c4e))
+* return 400 for requests without coordinates ([#2380](https://github.com/open-meteo/open-meteo/issues/2380)) ([2f6cf39](https://github.com/open-meteo/open-meteo/commit/2f6cf395ea5baf85f4640c9b366275ac301fcba3))
+* return failure for CLI argument errors ([#2350](https://github.com/open-meteo/open-meteo/issues/2350)) ([345c016](https://github.com/open-meteo/open-meteo/commit/345c01630e02815b52e5672e5e725727512f634d))
+* reuse current S3 readers and preserve shared cache blocks ([#2385](https://github.com/open-meteo/open-meteo/issues/2385)) ([ce30111](https://github.com/open-meteo/open-meteo/commit/ce30111954e18f7210e8979e06853e535b160350))
+* s3list was not applying the deadline correctly ([5af7b1f](https://github.com/open-meteo/open-meteo/commit/5af7b1f03b896a7aafa0781c1d0b89fd84d66282))
+* **sarah-3:** Use forward timestamps similar to DWD SIS ([#2301](https://github.com/open-meteo/open-meteo/issues/2301)) ([4e602cc](https://github.com/open-meteo/open-meteo/commit/4e602ccddf8e4e519855aac02ed402261800512a))
+* send the correct content length for empty S3 412 responses ([#2411](https://github.com/open-meteo/open-meteo/issues/2411)) ([3f0e504](https://github.com/open-meteo/open-meteo/commit/3f0e50402da0c1af3218d40b646636d57d8cec73))
+* skip HRRR 15 minutely shortwave radiation at timestep 0 ([9d467a6](https://github.com/open-meteo/open-meteo/commit/9d467a61822f07d6c2b9d211c29885c928900103))
+* support aifs025 precipitation probability ([#2360](https://github.com/open-meteo/open-meteo/issues/2360)) ([c495db1](https://github.com/open-meteo/open-meteo/commit/c495db178d8999da5b70157ef5da246a413f176b))
+* sync command calls handle.synchronize() after each file ([93b5e6b](https://github.com/open-meteo/open-meteo/commit/93b5e6bef0196520edcd6ffc7d902f99c4091b31))
+* Unblock background file preloads, use deadline scheduling and limit concurrency ([#2308](https://github.com/open-meteo/open-meteo/issues/2308)) ([a358d6c](https://github.com/open-meteo/open-meteo/commit/a358d6c591f21f3adbdcfa10517f761d688b527d))
+* use http/1 for dwd icon downloads ([#2416](https://github.com/open-meteo/open-meteo/issues/2416)) ([8bda800](https://github.com/open-meteo/open-meteo/commit/8bda800aa15d4e6fd7f0878d5bc60b85c191d2c9))
+* use madv random for atomic block cache ([#2303](https://github.com/open-meteo/open-meteo/issues/2303)) ([97132c5](https://github.com/open-meteo/open-meteo/commit/97132c51bbb138c0041ebbbe6570e4140943eb03))
+* Use N+3 lookahead prefetch for multi location queries ([#2307](https://github.com/open-meteo/open-meteo/issues/2307)) ([e0e7fd5](https://github.com/open-meteo/open-meteo/commit/e0e7fd5c706e4a5d1df71b6ce15d0f60e3ddcc96))
+* use separate pool for health checks again ([#2343](https://github.com/open-meteo/open-meteo/issues/2343)) ([7cc41ff](https://github.com/open-meteo/open-meteo/commit/7cc41ffa9a79c2e4c7ad4e18f13b51ab8df610aa))
+* use stored timestamps and the correct row stride for run reads ([#2414](https://github.com/open-meteo/open-meteo/issues/2414)) ([1b19a38](https://github.com/open-meteo/open-meteo/commit/1b19a38b311bd67b739a69a042a7d518865d6bad))
+* While preloading use new file if cached ([#2326](https://github.com/open-meteo/open-meteo/issues/2326)) ([f182671](https://github.com/open-meteo/open-meteo/commit/f1826714bb5abd4bf6d03ffb6b36bf18dea7365b))
+
 ## [1.8.0](https://github.com/open-meteo/open-meteo/compare/1.7.0...1.8.0) (2026-11-03)
 
 
