@@ -21,6 +21,27 @@ import Synchronization
         }
     }
 
+    @Test func deterministicIconAddsStaticEpsCompanions() throws {
+        let variables = ["really_download_all_variables", "static"]
+        let selections = try SyncCommand.modelSelections("dwd_icon,dwd_icon_eu_native,dwd_icon_d2", variables: variables)
+        let byModel = Dictionary(uniqueKeysWithValues: selections.map { ($0.model, $0.variables) })
+
+        #expect(byModel[.dwd_icon_global_native] == variables)
+        #expect(byModel[.dwd_icon_eu_native] == variables)
+        #expect(byModel[.dwd_icon_global_eps_native] == ["static"])
+        #expect(byModel[.dwd_icon_eu_eps_native] == ["static"])
+        #expect(byModel[.dwd_icon_d2_eps_native] == nil)
+    }
+
+    @Test(arguments: ["dwd_icon_eps", "dwd_icon_global_eps_native", "best_match"])
+    func existingEpsSelectionKeepsItsVariables(selection: String) throws {
+        let variables = ["temperature_2m", "static"]
+        let selections = try SyncCommand.modelSelections("dwd_icon," + selection, variables: variables)
+        let eps = selections.filter { $0.model == .dwd_icon_global_eps_native }
+
+        #expect(eps.map(\.variables) == [selection == "best_match" ? ["precipitation_probability", "static"] : variables])
+    }
+
     @Test func s3PoolAndIndependentHttpServer() async throws {
         let eu1 = "s3://access:secret@data-eu01.open-meteo.com/openmeteo/"
         let eu2 = "s3://access:secret@data-eu02.open-meteo.com/openmeteo/"

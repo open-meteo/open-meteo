@@ -163,6 +163,38 @@ struct SyncCommand: AsyncCommand {
         return models
     }
 
+    static func modelSelections(_ value: String, variables: [String]) throws -> [(model: DomainRegistry, variables: [String])] {
+        var models = try parseModels(value)
+        // ICON readers also use variables stored on the native grid.
+        for (model, native) in [
+            (DomainRegistry.dwd_icon_d2, DomainRegistry.dwd_icon_d2_native),
+            (.dwd_icon_eu, .dwd_icon_eu_native),
+            (.dwd_icon, .dwd_icon_global_native),
+            (.dwd_icon_d2_eps, .dwd_icon_d2_eps_native),
+            (.dwd_icon_eu_eps, .dwd_icon_eu_eps_native),
+            (.dwd_icon_eps, .dwd_icon_global_eps_native),
+            (.dwd_icon_d2_eps_ensemble_mean, .dwd_icon_d2_eps_native_ensemble_mean),
+            (.dwd_icon_eu_eps_ensemble_mean, .dwd_icon_eu_eps_native_ensemble_mean),
+            (.dwd_icon_eps_ensemble_mean, .dwd_icon_global_eps_native_ensemble_mean)
+        ] {
+            if models.contains(model) && !models.contains(native) {
+                models.append(native)
+            }
+        }
+        let bestMatch = value.split(separator: ",").contains("best_match")
+        var selections = models.map { model in
+            (model: model, variables: variablesForModel(model, bestMatch: bestMatch, variables: variables))
+        }
+        // The global and European probability readers use separate meshes. D2-EPS shares the D2 mesh.
+        for (deterministic, ensemble) in [
+            (DomainRegistry.dwd_icon_global_native, DomainRegistry.dwd_icon_global_eps_native),
+            (.dwd_icon_eu_native, .dwd_icon_eu_eps_native)
+        ] where models.contains(deterministic) && !models.contains(ensemble) {
+            selections.append((ensemble, ["static"]))
+        }
+        return selections
+    }
+
     /// Semicolons separate model sources; commas shard requests across replicated S3 endpoints.
     static func parseServerGroups(_ value: String) throws -> [[S3BucketEndpoint]] {
         try value.split(separator: ";", omittingEmptySubsequences: false).map { group in
@@ -192,31 +224,11 @@ struct SyncCommand: AsyncCommand {
 
         let serverSet = try Self.parseServerGroups(signature.server ?? "https://openmeteo.s3.amazonaws.com/")
         let modelGroups = signature.models.split(separator: ";")
-        let modelsSet = try modelGroups.map({
-            var models = try Self.parseModels(String($0))
-            // ICON readers also use variables stored on the native grid.
-            for (model, native) in [
-                (DomainRegistry.dwd_icon_d2, DomainRegistry.dwd_icon_d2_native),
-                (.dwd_icon_eu, .dwd_icon_eu_native),
-                (.dwd_icon, .dwd_icon_global_native),
-                (.dwd_icon_d2_eps, .dwd_icon_d2_eps_native),
-                (.dwd_icon_eu_eps, .dwd_icon_eu_eps_native),
-                (.dwd_icon_eps, .dwd_icon_global_eps_native),
-                (.dwd_icon_d2_eps_ensemble_mean, .dwd_icon_d2_eps_native_ensemble_mean),
-                (.dwd_icon_eu_eps_ensemble_mean, .dwd_icon_eu_eps_native_ensemble_mean),
-                (.dwd_icon_eps_ensemble_mean, .dwd_icon_global_eps_native_ensemble_mean)
-            ] {
-                if models.contains(model) && !models.contains(native) {
-                    models.append(native)
-                }
-            }
-            return models
-        })
         guard Curl.cacheDirectory == nil else {
             fatalError("HTTP_CACHE enabled")
         }
 
-        guard serverSet.count == modelsSet.count else {
+        guard serverSet.count == modelGroups.count else {
            fatalError("Number of servers and models sets must be the same")
         }
 
@@ -276,15 +288,12 @@ struct SyncCommand: AsyncCommand {
             logger.info("Checking for files with more than \(pastDays) past days data")
         }
         
-        let serverModelVariable: [(server: Int, model: DomainRegistry, variables: [String])] = zip(serverSet.indices, zip(modelsSet, variablesSet)).flatMap { server, arg1 -> [(server: Int, model: DomainRegistry, variables: [String])] in
-            let (models, variablesSig) = arg1
-            
-            return models.map { model in
-                let variables = Self.variablesForModel(model, bestMatch: modelGroups[server].split(separator: ",").contains("best_match"), variables: variablesSig)
-                return (server, model, variables)
+        let serverModelVariable = try zip(modelGroups, variablesSet).enumerated().flatMap { server, group in
+            try Self.modelSelections(String(group.0), variables: group.1).map {
+                (server, $0.model, $0.variables)
             }
         }
-        
+
         let endpoints = serverSet.map { servers in
             S3ServerHealth(client: .sharedRemoteData, logger: logger, servers: servers,
                            checksHealth: servers.allSatisfy { $0.uploadServer.hasPrefix("s3://") })
@@ -339,9 +348,9 @@ struct SyncCommand: AsyncCommand {
     func syncModel(application: Application, concurrent: Int, endpoint: S3ServerHealth, model: DomainRegistry, variablesSig: [String], yearRange: Range<Timestamp>?, pastDays: Int, apikey: String?, downloadPressureNow: Bool, region: (any GeographicRegion)?, maxMergeGapBytes: Int = SyncBoundingBox.defaultMaxMergeGapBytes, maxConcurrentReads: Int = SyncBoundingBox.defaultMaxConcurrentReads) async throws {
         let logger = application.logger
         
-        /// The digital elevation model has no grid and only static files, which are copied whole
+        // Static files are copied whole, including when syncing a missing native mesh.
         let keep: SyncBoundingBox?
-        if let region, model != .copernicus_dem90 {
+        if let region, model != .copernicus_dem90, variablesSig.contains(where: { $0 != "static" }) {
             guard let grid = try await model.getDomain()?.grid else {
                 throw ForecastApiError.generic(message: "regional sync is not supported for this grid")
             }
@@ -349,7 +358,7 @@ struct SyncCommand: AsyncCommand {
         } else {
             keep = nil
         }
-        
+
         /// Undocumented switch to download all weather variables. This can generate immense traffic!
         let downloadAllVariables = variablesSig.contains("really_download_all_variables")
         let downloadAllButPressureOncePerDay = variablesSig.contains("really_download_all_but_pressure_once_per_day")
@@ -391,7 +400,8 @@ struct SyncCommand: AsyncCommand {
             }
             let server = try await endpoint.getServerFor(hash: remoteDirectory.fnv1aHash64)
             let remote = try await S3List.s3list(server: server.uploadServer, client: client, logger: logger, prefix: remoteDirectory, apikey: apikey, deadLineHours: 0.1)
-            let filtered = remote.files.includeFiles(timeRange: timeRange, domain: model).includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
+            let filtered = remote.files.includeFiles(timeRange: timeRange, domain: model)
+                .includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
             toDownload.append(contentsOf: filtered)
         }
         
