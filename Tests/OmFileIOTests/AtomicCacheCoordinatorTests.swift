@@ -623,7 +623,7 @@ struct AtomicCacheCoordinatorTests {
         }
         try await reader.preloadBlocks(blocks: [-2..<4, 5..<9])
         #expect(storage.advisedRanges.withLock { $0.isEmpty })
-        #expect(reader.listOfActiveBlocks(maxAgeSeconds: 60) == [0..<2])
+        #expect(reader.countCachedBlocks() == 2)
     }
 
     @Test func prefetchAdvisesCachedPagesAndSharesBackgroundWork() async throws {

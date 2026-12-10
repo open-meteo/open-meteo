@@ -35,13 +35,20 @@ struct RemotePayloadRetirementTests {
                 try await new.preloadBackground(from: old)
                 return
             }
+            // Make the old block eligible under the configured access threshold so
+            // this exercises preload failure rather than skipping an infrequently read block.
+            for _ in 0..<max(1, OpenMeteo.remoteDataPreloadMinimumReads) {
+                _ = try oldReader.cachedOnly().getData(offset: 0, count: 1)
+            }
             #expect(newReader.deleteCachedBlocks(olderThanSeconds: 0) == 1)
             newBackend.markModified()
             do {
                 try await new.preloadBackground(from: old)
-                Issue.record("Expected preloading the modified replacement to fail")
+                if OpenMeteo.remoteDataPreloadMaxAgeSeconds > 0 {
+                    Issue.record("Expected preloading the modified replacement to fail")
+                }
             } catch CurlErrorNonRetry.fileModifiedOrPrevalidationFailed {}
-            // Failure marks retirement but must not remove blocks from a still-live reader.
+            // Failed or disabled preloading must not remove blocks from a still-live reader.
             #expect(oldReader.countCachedBlocks() == 1)
         }
         try await replace()
