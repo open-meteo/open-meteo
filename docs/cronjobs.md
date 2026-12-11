@@ -56,6 +56,11 @@ This document lists all required cronjobs to download data. However, downloading
 # ItaliaMeteoArpae
 0 2,14 * * * /usr/local/bin/openmeteo-api download-italia-meteo-arpae icon_2i --concurrent 4 > ~/log/icon_2i.log 2>&1 || cat ~/log/icon_2i.log
 
+# ARSO Slovenia ALADIN & INCA Nowcast
+15 3,9,15,21 * * * /usr/local/bin/openmeteo-api download-arso aladin_slovenia_4km > ~/log/arso_aladin.log 2>&1 || cat ~/log/arso_aladin.log
+20 * * * * /usr/local/bin/openmeteo-api download-arso inca_slovenia_1km > ~/log/arso_inca.log 2>&1 || cat ~/log/arso_inca.log
+20,50 * * * * /usr/local/bin/openmeteo-api download-arso inca_slovenia_1km_30min > ~/log/arso_inca_30min.log 2>&1 || cat ~/log/arso_inca_30min.log
+
 # MeteoFrance
 15 3,9,15,21 * * * bash -c "source ~/mfkey.env; /usr/local/bin/openmeteo-api download-meteofrance arpege_world > ~/log/arpege_world.log 2>&1 || cat ~/log/arpege_world.log"
 15 2,5,8,11,14,17,20,23 * * * bash -c "source ~/mfkey.env; /usr/local/bin/openmeteo-api download-meteofrance arome_france > ~/log/arome_france.log 2>&1 || cat ~/log/arome_france.log"
