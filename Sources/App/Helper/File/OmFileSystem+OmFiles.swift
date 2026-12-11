@@ -21,17 +21,18 @@ extension OmFileLocalRemoteOmReader: OmFilePayload {
     init(fd: FileHandle) async throws {
         // On a network file system, a mapped file that another machine replaces raises SIGBUS on the next page fault and ends the process. pread only fails the read
         if OpenMeteo.dataReadBackendPread {
-            // Prefetching 64 KB blocks asks the kernel to read ahead, so nearby locations can share a read. The first and last block hold the header and trailer that opening the file reads
-            let file = try FileHandleWithCount(fd, prefetchBlock: 65536)
-            try await file.prefetchData(offset: 0, count: 1)
-            try await file.prefetchData(offset: max(0, file.count - 1), count: 1)
-            try await self.init(localFile: file)
+            try await self.init(localFile: FileHandleWithCount(fd, prefetchBlock: OpenMeteo.dataReadAheadBytes))
         } else {
-            try await self.init(localFile: MmapFile(fn: fd, advice: .random))
+            try await self.init(localFile: MmapFile(fn: fd, advice: .random, prefetchBlock: OpenMeteo.dataReadAheadBytes))
         }
     }
 
     private init<Backend: OmFileReaderBackend>(localFile: Backend) async throws {
+        // With read-ahead, the first and last block hold the header and trailer that opening the file reads
+        if OpenMeteo.dataReadAheadBytes > 0 {
+            try await localFile.prefetchData(offset: 0, count: 1)
+            try await localFile.prefetchData(offset: max(0, localFile.count - 1), count: 1)
+        }
         let readerRaw = try await OmFileReader(fn: localFile)
         self.reader = try readerRaw.expectArray(of: Float.self)
         self.timestamps = try await readerRaw.getChild(name: "time")?.asArray(of: Int.self)?.read().map(Timestamp.init)

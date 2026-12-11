@@ -64,6 +64,9 @@ enum OpenMeteo {
     /// Set `DATA_READ_BACKEND=pread` (default mmap) when the data directory is on a network file system (NFS)
     static let dataReadBackendPread = Environment.get("DATA_READ_BACKEND") == "pread"
     
+    /// Set `DATA_READ_AHEAD_KB=128` (default 0) to prefetch whole blocks of that many kilobytes instead of the exact range read
+    static let dataReadAheadBytes = max(0, Environment.get("DATA_READ_AHEAD_KB").flatMap(Int.init) ?? 0) * 1024
+
     /// Remote data directory like `https://openmeteo.s3.amazonaws.com/data/`. If multiple servers separated by coma are given, requests are hashed between them
     static let remoteDataDirectory: [S3BucketEndpoint]? = {
         return Environment.get("REMOTE_DATA_DIRECTORY")?.split(separator: ",").map { dir in
