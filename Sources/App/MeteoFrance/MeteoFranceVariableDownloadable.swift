@@ -23,9 +23,9 @@ extension MeteoFranceSurfaceVariable: MeteoFranceVariableDownloadable {
         case .cloud_cover_low:
             return ("LOW_CLOUD_COVER__GROUND_OR_WATER_SURFACE", nil, nil, nil)
         case .cloud_cover_mid:
-            return ("HIGH_CLOUD_COVER__GROUND_OR_WATER_SURFACE", nil, nil, nil)
-        case .cloud_cover_high:
             return ("MEDIUM_CLOUD_COVER__GROUND_OR_WATER_SURFACE", nil, nil, nil)
+        case .cloud_cover_high:
+            return ("HIGH_CLOUD_COVER__GROUND_OR_WATER_SURFACE", nil, nil, nil)
         case .pressure_msl:
             return ("PRESSURE__MEAN_SEA_LEVEL", nil, nil, nil)
             // TODO arome 0.01 has surface pressure
