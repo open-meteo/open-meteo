@@ -168,6 +168,7 @@ struct SyncCommand: AsyncCommand {
         .dwd_icon: .dwd_icon_global_native,
         .dwd_icon_eu: .dwd_icon_eu_native,
         .dwd_icon_d2: .dwd_icon_d2_native,
+        .dwd_icon_d2_15min: .dwd_icon_d2_native_15min,
         .dwd_icon_eps: .dwd_icon_global_eps_native,
         .dwd_icon_eu_eps: .dwd_icon_eu_eps_native,
         .dwd_icon_d2_eps: .dwd_icon_d2_eps_native,
