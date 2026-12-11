@@ -423,6 +423,14 @@ struct SyncCommand: AsyncCommand {
             let filtered = files.includeFiles(timeRange: timeRange, domain: model).includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
             toDownload.append(contentsOf: filtered)
         }
+
+        for path in variablesSig where path.hasPrefix("static/") {
+            if !toDownload.contains(where: { $0.name == modelPrefix + path }),
+               (try? URL(fileURLWithPath: model.directory + path).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) != true {
+                logger.warning("Required sync file \(modelPrefix + path) is missing from the source and local storage")
+                exitStatus.markFailure()
+            }
+        }
         
         guard toDownload.count > 0 else {
             return
