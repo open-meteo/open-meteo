@@ -21,42 +21,24 @@ import Synchronization
         }
     }
 
-    @Test func deterministicIconAddsOnlyEpsMeshFiles() throws {
-        let variables = ["really_download_all_variables", "static"]
-        let selections = try SyncCommand.modelSelections([("dwd_icon,dwd_icon_eu_native,dwd_icon_d2", variables)])
-        let byModel = Dictionary(uniqueKeysWithValues: selections.map { ($0.model, $0.variables) })
-
-        #expect(byModel[.dwd_icon_global_native] == variables)
-        #expect(byModel[.dwd_icon_eu_native] == variables)
-        #expect(byModel[.dwd_icon_global_eps_native] == ["static/grid.bin"])
-        #expect(byModel[.dwd_icon_eu_eps_native] == ["static/grid.bin"])
-        #expect(byModel[.dwd_icon_d2_eps_native] == nil)
+    @Test func deterministicIconAddsOnlyCompanionGridSources() {
+        let selected: [(server: Int, model: DomainRegistry)] = [
+            (0, .dwd_icon_global_native), (0, .dwd_icon_eu_native), (0, .dwd_icon_d2_native)
+        ]
+        let grids = SyncCommand.gridSources(selected)
+        #expect(grids.map(\.model) == selected.map(\.model) + [.dwd_icon_global_eps_native, .dwd_icon_eu_eps_native])
+        #expect(grids.allSatisfy { $0.server == 0 })
     }
 
-    @Test(arguments: ["dwd_icon_eps", "dwd_icon_global_eps_native", "best_match"])
-    func existingEpsSelectionKeepsItsVariables(selection: String) throws {
-        let variables = ["temperature_2m", "static"]
-        let selections = try SyncCommand.modelSelections([("dwd_icon," + selection, variables)])
-        let eps = selections.filter { $0.model == .dwd_icon_global_eps_native }
+    @Test(arguments: [false, true])
+    func explicitEpsSourceSuppliesMesh(epsFirst: Bool) {
+        let deterministic = (server: 0, model: DomainRegistry.dwd_icon_global_native)
+        let eps = (server: 1, model: DomainRegistry.dwd_icon_global_eps_native)
+        let selected = epsFirst ? [eps, deterministic] : [deterministic, eps]
+        let grids = SyncCommand.gridSources(selected)
 
-        #expect(eps.map(\.variables) == [selection == "best_match" ? ["precipitation_probability", "static"] : variables])
-    }
-
-    @Test(arguments: ["dwd_icon_global_eps_native", "dwd_icon_eps", "best_match"], [false, true])
-    func explicitEpsSourceSuppliesMesh(selection: String, epsFirst: Bool) throws {
-        let deterministic = ("dwd_icon,dwd_icon_eu", ["temperature_2m", "static"])
-        let eps = (selection, ["precipitation_probability", "static"])
-        let selections = try SyncCommand.modelSelections(epsFirst ? [eps, deterministic] : [deterministic, eps])
-        let global = selections.filter { $0.model == .dwd_icon_global_eps_native }
-        let european = selections.filter { $0.model == .dwd_icon_eu_eps_native }
-
-        let epsServer = epsFirst ? 0 : 1
-        let deterministicServer = epsFirst ? 1 : 0
-        #expect(global.map(\.server) == [epsServer])
-        #expect(global.map(\.variables) == [eps.1])
-        let europeSelected = selection == "best_match"
-        #expect(european.map(\.server) == [europeSelected ? epsServer : deterministicServer])
-        #expect(european.map(\.variables) == [europeSelected ? eps.1 : ["static/grid.bin"]])
+        #expect(grids.count == selected.count)
+        #expect(grids.filter { $0.model == .dwd_icon_global_eps_native }.map(\.server) == [1])
     }
 
     @Test func s3PoolAndIndependentHttpServer() async throws {
@@ -123,7 +105,7 @@ import Synchronization
             health = pool
             try await SyncCommand().syncModel(application: app, concurrent: 2, endpoint: pool,
                                               model: .ecmwf_ifs025, variablesSig: ["really_download_all_variables"],
-                                              phase: .data, yearRange: nil, pastDays: 7, apikey: nil, downloadPressureNow: true, region: nil)
+                                              yearRange: nil, pastDays: 7, apikey: nil, downloadPressureNow: true, region: nil)
             #expect(probes.withLock { $0 } == Set([0, 1]))
             let listed = requests.withLock { $0 }
             #expect(Set(listed.map(\.prefix)) == Set([modelPrefix] + directories))
@@ -184,7 +166,7 @@ struct SyncDownloadTests {
         }
     }
 
-    @Test func allServerGroupsSyncStaticFilesBeforeDataWithIfsFirst() async throws {
+    @Test func allServerGroupsSyncGridsBeforeDataWithIfsFirst() async throws {
         let observed = Mutex((active: 0, maximum: 0, prefixes: [String]()))
         try await withApp { app in
             app.lifecycle.use(ShutdownServer())
@@ -197,7 +179,8 @@ struct SyncDownloadTests {
                 }
                 defer { observed.withLock { $0.active -= 1 } }
                 try await Task.sleep(for: .milliseconds(20))
-                return Response(status: .ok, body: .init(string: "<ListBucketResult></ListBucketResult>"))
+                let contents = prefix.hasSuffix("/static/") ? "" : "<CommonPrefixes><Prefix>\(prefix)static/</Prefix></CommonPrefixes>"
+                return Response(status: .ok, body: .init(string: "<ListBucketResult>\(contents)</ListBucketResult>"))
             }
             try await app.server.start(address: .hostname("127.0.0.1", port: 0))
             let port = try #require(app.http.server.shared.localAddress?.port)
@@ -211,7 +194,8 @@ struct SyncDownloadTests {
             let result = observed.withLock { $0 }
             #expect(result.maximum == 1)
             let models = ["data/ecmwf_ifs/", "data/ncep_gfs013/", "data/ncep_hrrr_conus/"]
-            #expect(result.prefixes == models.map { $0 + "static/" } + models)
+            let pass = models.flatMap { [$0, $0 + "static/"] }
+            #expect(result.prefixes == pass + pass)
         }
     }
 

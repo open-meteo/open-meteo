@@ -160,49 +160,24 @@ struct SyncCommand: AsyncCommand {
         if let index = models.firstIndex(of: .ecmwf_ifs) {
             models.insert(models.remove(at: index), at: 0)
         }
-        // ICON readers also use variables stored on the native grid.
-        for (model, native) in [
-            (DomainRegistry.dwd_icon_d2, DomainRegistry.dwd_icon_d2_native),
-            (.dwd_icon_eu, .dwd_icon_eu_native),
-            (.dwd_icon, .dwd_icon_global_native),
-            (.dwd_icon_d2_eps, .dwd_icon_d2_eps_native),
-            (.dwd_icon_eu_eps, .dwd_icon_eu_eps_native),
-            (.dwd_icon_eps, .dwd_icon_global_eps_native),
-            (.dwd_icon_d2_eps_ensemble_mean, .dwd_icon_d2_eps_native_ensemble_mean),
-            (.dwd_icon_eu_eps_ensemble_mean, .dwd_icon_eu_eps_native_ensemble_mean),
-            (.dwd_icon_eps_ensemble_mean, .dwd_icon_global_eps_native_ensemble_mean)
-        ] {
-            if models.contains(model) && !models.contains(native) {
-                models.append(native)
-            }
-        }
         return models
     }
 
-    static let iconMeshFile = "static/grid.bin"
-
-    typealias ModelSelection = (server: Int, model: DomainRegistry, variables: [String])
-
-    static func modelSelections(_ groups: [(models: String, variables: [String])]) throws -> [ModelSelection] {
-        let modelGroups = try groups.map { try parseModels($0.models) }
-        let selectedModels = Set(modelGroups.joined())
-        var selections = [ModelSelection]()
-        for (server, models) in modelGroups.enumerated() {
-            let group = groups[server]
-            let bestMatch = group.models.split(separator: ",").contains("best_match")
-            for model in models {
-                selections.append((server, model, variablesForModel(model, bestMatch: bestMatch, variables: group.variables)))
-            }
+    static func gridSources(_ selections: [(server: Int, model: DomainRegistry)]) -> [(server: Int, model: DomainRegistry)] {
+        var sources = selections
+        for selection in selections {
             // A selected EPS domain supplies its own mesh, even from another server group.
             // D2-EPS shares the D2 mesh.
             for (deterministic, ensemble) in [
                 (DomainRegistry.dwd_icon_global_native, DomainRegistry.dwd_icon_global_eps_native),
                 (.dwd_icon_eu_native, .dwd_icon_eu_eps_native)
-            ] where models.contains(deterministic) && !selectedModels.contains(ensemble) {
-                selections.append((server, ensemble, [Self.iconMeshFile]))
+            ] where selection.model == deterministic {
+                if !sources.contains(where: { $0.model == ensemble }) {
+                    sources.append((selection.server, ensemble))
+                }
             }
         }
-        return selections
+        return sources
     }
 
     /// Semicolons separate model sources; commas shard requests across replicated S3 endpoints.
@@ -234,11 +209,31 @@ struct SyncCommand: AsyncCommand {
 
         let serverSet = try Self.parseServerGroups(signature.server ?? "https://openmeteo.s3.amazonaws.com/")
         let modelGroups = signature.models.split(separator: ";")
+        let modelsSet = try modelGroups.map({
+            var models = try Self.parseModels(String($0))
+            // ICON readers also use variables stored on the native grid.
+            for (model, native) in [
+                (DomainRegistry.dwd_icon_d2, DomainRegistry.dwd_icon_d2_native),
+                (.dwd_icon_eu, .dwd_icon_eu_native),
+                (.dwd_icon, .dwd_icon_global_native),
+                (.dwd_icon_d2_eps, .dwd_icon_d2_eps_native),
+                (.dwd_icon_eu_eps, .dwd_icon_eu_eps_native),
+                (.dwd_icon_eps, .dwd_icon_global_eps_native),
+                (.dwd_icon_d2_eps_ensemble_mean, .dwd_icon_d2_eps_native_ensemble_mean),
+                (.dwd_icon_eu_eps_ensemble_mean, .dwd_icon_eu_eps_native_ensemble_mean),
+                (.dwd_icon_eps_ensemble_mean, .dwd_icon_global_eps_native_ensemble_mean)
+            ] {
+                if models.contains(model) && !models.contains(native) {
+                    models.append(native)
+                }
+            }
+            return models
+        })
         guard Curl.cacheDirectory == nil else {
             fatalError("HTTP_CACHE enabled")
         }
 
-        guard serverSet.count == modelGroups.count else {
+        guard serverSet.count == modelsSet.count else {
            fatalError("Number of servers and models sets must be the same")
         }
 
@@ -298,7 +293,16 @@ struct SyncCommand: AsyncCommand {
             logger.info("Checking for files with more than \(pastDays) past days data")
         }
         
-        let selections = try Self.modelSelections(Array(zip(modelGroups.map(String.init), variablesSet)))
+        let serverModelVariable: [(server: Int, model: DomainRegistry, variables: [String])] = zip(serverSet.indices, zip(modelsSet, variablesSet)).flatMap { server, arg1 -> [(server: Int, model: DomainRegistry, variables: [String])] in
+            let (models, variablesSig) = arg1
+            
+            return models.map { model in
+                let variables = Self.variablesForModel(model, bestMatch: modelGroups[server].split(separator: ",").contains("best_match"), variables: variablesSig)
+                return (server, model, variables)
+            }
+        }
+        
+        let gridSources = Self.gridSources(serverModelVariable.map { ($0.server, $0.model) })
 
         let endpoints = serverSet.map { servers in
             S3ServerHealth(client: .sharedRemoteData, logger: logger, servers: servers,
@@ -309,35 +313,43 @@ struct SyncCommand: AsyncCommand {
             while true {
                 let today = Timestamp.now().with(hour: 0)
                 let downloadPressureNow = lastPressureDownloadDate != today
-                var dataSelections = [ModelSelection]()
-                for phase in [SyncPhase.staticFiles, .data] {
-                    for selection in phase == .staticFiles ? selections : dataSelections {
-                        try Task.checkCancellation()
-                        do {
-                            try await syncModel(
-                                application: context.application,
-                                concurrent: concurrent,
-                                endpoint: endpoints[selection.server],
-                                model: selection.model,
-                                variablesSig: selection.variables,
-                                phase: phase,
-                                yearRange: yearRange,
-                                pastDays: pastDays,
-                                apikey: signature.apikey,
-                                downloadPressureNow: downloadPressureNow,
-                                region: region,
-                                maxMergeGapBytes: maxMergeGapBytes,
-                                maxConcurrentReads: maxConcurrentReads
-                            )
-                            if phase == .staticFiles && selection.variables != [Self.iconMeshFile] {
-                                dataSelections.append(selection)
-                            }
-                        } catch is CancellationError {
-                            throw CancellationError()
-                        } catch {
-                            logger.critical("Error during sync \(error)")
-                            exitStatus.markFailure()
-                        }
+                for (server, model) in gridSources {
+                    try Task.checkCancellation()
+                    do {
+                        try await syncModel(
+                            application: context.application, concurrent: concurrent, endpoint: endpoints[server],
+                            model: model, variablesSig: ["static"], yearRange: nil, pastDays: pastDays,
+                            apikey: signature.apikey, downloadPressureNow: false, region: nil, onlyFile: "grid.bin"
+                        )
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        logger.critical("Error syncing grid for \(model.rawValue): \(error)")
+                        exitStatus.markFailure()
+                    }
+                }
+                for (server, model, variablesSig) in serverModelVariable {
+                    try Task.checkCancellation()
+                    do {
+                        try await syncModel(
+                            application: context.application,
+                            concurrent: concurrent,
+                            endpoint: endpoints[server],
+                            model: model,
+                            variablesSig: variablesSig,
+                            yearRange: yearRange,
+                            pastDays: pastDays,
+                            apikey: signature.apikey,
+                            downloadPressureNow: downloadPressureNow,
+                            region: region,
+                            maxMergeGapBytes: maxMergeGapBytes,
+                            maxConcurrentReads: maxConcurrentReads
+                        )
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        logger.critical("Error during sync \(error)")
+                        exitStatus.markFailure()
                     }
                 }
                 if downloadPressureNow {
@@ -357,17 +369,13 @@ struct SyncCommand: AsyncCommand {
             await endpoint.stopMonitoring()
         }
     }
-    
-    enum SyncPhase {
-        case staticFiles, data
-    }
 
-    func syncModel(application: Application, concurrent: Int, endpoint: S3ServerHealth, model: DomainRegistry, variablesSig: [String], phase: SyncPhase, yearRange: Range<Timestamp>?, pastDays: Int, apikey: String?, downloadPressureNow: Bool, region: (any GeographicRegion)?, maxMergeGapBytes: Int = SyncBoundingBox.defaultMaxMergeGapBytes, maxConcurrentReads: Int = SyncBoundingBox.defaultMaxConcurrentReads) async throws {
+    func syncModel(application: Application, concurrent: Int, endpoint: S3ServerHealth, model: DomainRegistry, variablesSig: [String], yearRange: Range<Timestamp>?, pastDays: Int, apikey: String?, downloadPressureNow: Bool, region: (any GeographicRegion)?, maxMergeGapBytes: Int = SyncBoundingBox.defaultMaxMergeGapBytes, maxConcurrentReads: Int = SyncBoundingBox.defaultMaxConcurrentReads, onlyFile: String? = nil) async throws {
         let logger = application.logger
         
-        // Static files are copied whole, including when syncing a missing native mesh.
+        /// The digital elevation model has no grid and only static files, which are copied whole
         let keep: SyncBoundingBox?
-        if phase == .data, let region, model != .copernicus_dem90, variablesSig.contains(where: { $0 != "static" }) {
+        if let region, model != .copernicus_dem90 {
             guard let grid = try await model.getDomain()?.grid else {
                 throw ForecastApiError.generic(message: "regional sync is not supported for this grid")
             }
@@ -375,61 +383,54 @@ struct SyncCommand: AsyncCommand {
         } else {
             keep = nil
         }
-
+        
+        /// Undocumented switch to download all weather variables. This can generate immense traffic!
+        let downloadAllVariables = variablesSig.contains("really_download_all_variables")
+        let downloadAllButPressureOncePerDay = variablesSig.contains("really_download_all_but_pressure_once_per_day")
+        let downloadAllPreviousDay = variablesSig.contains("really_download_all_previous_day")
+        let downloadAllPressureLevel = variablesSig.contains("really_download_all_pressure_levels")
+        let downloadAllSurface = variablesSig.contains("really_download_all_surface_levels")
+        let variables = downloadAllPreviousDay ? Self.previousDayVariables : variablesSig.flatMap {
+            $0 == "really_download_only_primary_variables" ? Self.primaryVariables : [$0]
+        }
+        
+        // Use HTTP/1.1 for every sync endpoint, including S3-compatible servers.
         let client = application.http1Client
+        
+        let timeRange = yearRange ?? Timestamp.now().add(-24 * 3600 * pastDays) ..< Timestamp(2200, 1, 1)
+        
+        /// Get a list of all variables from all models
         let modelPrefix = "data/\(model.rawValue)/"
-        let staticDirectory = modelPrefix + "static/"
-        let metadataPath = staticDirectory + "meta.json"
-
-        func list(_ prefix: String) async throws -> (files: [S3List.ListV2File], directories: [String]) {
-            let server = try await endpoint.getServerFor(hash: prefix.fnv1aHash64)
-            return try await S3List.s3list(server: server.uploadServer, client: client, logger: logger, prefix: prefix, apikey: apikey, deadLineHours: 0.1)
-        }
-
-        func needsDownload(_ files: [S3List.ListV2File]) -> [S3List.ListV2File] {
-            files.includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
-        }
-
+        let modelServer = try await endpoint.getServerFor(hash: modelPrefix.fnv1aHash64)
+        let remoteDirectories = try await S3List.s3list(server: modelServer.uploadServer, client: client, logger: logger, prefix: modelPrefix, apikey: apikey, deadLineHours: 0.1).directories
+        
+        /// Filter variables to download
         var toDownload = [S3List.ListV2File]()
-        switch phase {
-        case .staticFiles:
-            let meshOnly = variablesSig == [Self.iconMeshFile]
-            let files = try await list(staticDirectory).files.filter {
-                meshOnly ? $0.name == modelPrefix + Self.iconMeshFile : $0.name != metadataPath
+        for remoteDirectory in remoteDirectories {
+            try Task.checkCancellation()
+            guard let variablePos = remoteDirectory.dropLast().lastIndex(of: "/") else {
+                fatalError("could not get variable from string")
             }
-            toDownload = needsDownload(files)
-        case .data:
-            /// Undocumented switch to download all weather variables. This can generate immense traffic!
-            let downloadAllVariables = variablesSig.contains("really_download_all_variables")
-            let downloadAllButPressureOncePerDay = variablesSig.contains("really_download_all_but_pressure_once_per_day")
-            let downloadAllPreviousDay = variablesSig.contains("really_download_all_previous_day")
-            let downloadAllPressureLevel = variablesSig.contains("really_download_all_pressure_levels")
-            let downloadAllSurface = variablesSig.contains("really_download_all_surface_levels")
-            let variables = downloadAllPreviousDay ? Self.previousDayVariables : variablesSig.flatMap {
-                $0 == "really_download_only_primary_variables" ? Self.primaryVariables : [$0]
+            let variable = remoteDirectory[remoteDirectory.index(after: variablePos)..<remoteDirectory.index(before: remoteDirectory.endIndex)]
+            let isPreviousDay = variable.contains("_previous_day")
+            let isPressureLevel = variable.contains("hPa")
+            let isSurface = !isPressureLevel && !variable.contains("_previous_day")
+            guard downloadAllVariables ||
+                    (downloadAllButPressureOncePerDay && (!isPressureLevel || downloadPressureNow)) ||
+                    (downloadAllPressureLevel && isPressureLevel) ||
+                    (downloadAllSurface && isSurface) ||
+                    (downloadAllPreviousDay && isPreviousDay) ||
+                    variables.contains(where: { $0 == variable }) else {
+                continue
             }
-            let timeRange = yearRange ?? Timestamp.now().add(-24 * 3600 * pastDays) ..< Timestamp(2200, 1, 1)
-            for directory in try await list(modelPrefix).directories {
-                try Task.checkCancellation()
-                let variable = directory.dropFirst(modelPrefix.count).dropLast()
-                let isPreviousDay = variable.contains("_previous_day")
-                let isPressureLevel = variable.contains("hPa")
-                guard downloadAllVariables ||
-                        (downloadAllButPressureOncePerDay && (!isPressureLevel || downloadPressureNow)) ||
-                        (downloadAllPressureLevel && isPressureLevel) ||
-                        (downloadAllSurface && !isPressureLevel && !isPreviousDay) ||
-                        (downloadAllPreviousDay && isPreviousDay) ||
-                        variables.contains(where: { $0 == variable }) else { continue }
-
-                let remote = try await list(directory).files
-                // Refresh run metadata in the data pass, after all models have synced static files.
-                let files = directory == staticDirectory
-                    ? remote.filter { $0.name == metadataPath }
-                    : remote.includeFiles(timeRange: timeRange, domain: model)
-                toDownload += needsDownload(files)
-            }
+            let server = try await endpoint.getServerFor(hash: remoteDirectory.fnv1aHash64)
+            let remote = try await S3List.s3list(server: server.uploadServer, client: client, logger: logger, prefix: remoteDirectory, apikey: apikey, deadLineHours: 0.1)
+            let files = remote.files.filter { file in onlyFile.map { file.name == remoteDirectory + $0 } ?? true }
+            let filtered = files.includeFiles(timeRange: timeRange, domain: model).includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
+            toDownload.append(contentsOf: filtered)
         }
-        guard !toDownload.isEmpty else {
+        
+        guard toDownload.count > 0 else {
             return
         }
         
