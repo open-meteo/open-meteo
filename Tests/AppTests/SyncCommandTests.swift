@@ -21,24 +21,18 @@ import Synchronization
         }
     }
 
-    @Test func deterministicIconAddsOnlyCompanionGridSources() {
-        let selected: [(server: Int, model: DomainRegistry)] = [
-            (0, .dwd_icon_global_native), (0, .dwd_icon_eu_native), (0, .dwd_icon_d2_native)
-        ]
-        let grids = SyncCommand.gridSources(selected)
-        #expect(grids.map(\.model) == selected.map(\.model) + [.dwd_icon_global_eps_native, .dwd_icon_eu_eps_native])
-        #expect(grids.allSatisfy { $0.server == 0 })
-    }
-
-    @Test(arguments: [false, true])
-    func explicitEpsSourceSuppliesMesh(epsFirst: Bool) {
-        let deterministic = (server: 0, model: DomainRegistry.dwd_icon_global_native)
-        let eps = (server: 1, model: DomainRegistry.dwd_icon_global_eps_native)
-        let selected = epsFirst ? [eps, deterministic] : [deterministic, eps]
-        let grids = SyncCommand.gridSources(selected)
-
-        #expect(grids.count == selected.count)
-        #expect(grids.filter { $0.model == .dwd_icon_global_eps_native }.map(\.server) == [1])
+    @Test func explicitCompanionsSyncTheirOwnGrids() {
+        let selections = SyncCommand.addingGridDependencies(to: [
+            (0, .dwd_icon, ["temperature_2m", "static"]),
+            (0, .dwd_icon_global_native, ["temperature_2m", "static"]),
+            (1, .dwd_icon_global_eps_native, ["precipitation_probability", "static"]),
+            (0, .ncep_gfs013, ["temperature_2m", "static"])
+        ])
+        #expect(selections.map(\.model) == [.dwd_icon, .dwd_icon_global_native, .dwd_icon_global_native, .dwd_icon_global_eps_native, .dwd_icon_global_eps_native, .ncep_gfs013])
+        #expect(selections.map(\.server) == [0, 0, 0, 1, 1, 0])
+        #expect(selections[1].variables == ["static/grid.bin"])
+        #expect(selections[3].variables == ["static/grid.bin"])
+        #expect(selections[0].variables == ["temperature_2m", "static"])
     }
 
     @Test func s3PoolAndIndependentHttpServer() async throws {
@@ -166,7 +160,7 @@ struct SyncDownloadTests {
         }
     }
 
-    @Test func allServerGroupsSyncGridsBeforeDataWithIfsFirst() async throws {
+    @Test func modelsSyncSequentiallyWithIfsFirst() async throws {
         let observed = Mutex((active: 0, maximum: 0, prefixes: [String]()))
         try await withApp { app in
             app.lifecycle.use(ShutdownServer())
@@ -179,8 +173,7 @@ struct SyncDownloadTests {
                 }
                 defer { observed.withLock { $0.active -= 1 } }
                 try await Task.sleep(for: .milliseconds(20))
-                let contents = prefix.hasSuffix("/static/") ? "" : "<CommonPrefixes><Prefix>\(prefix)static/</Prefix></CommonPrefixes>"
-                return Response(status: .ok, body: .init(string: "<ListBucketResult>\(contents)</ListBucketResult>"))
+                return Response(status: .ok, body: .init(string: "<ListBucketResult></ListBucketResult>"))
             }
             try await app.server.start(address: .hostname("127.0.0.1", port: 0))
             let port = try #require(app.http.server.shared.localAddress?.port)
@@ -193,9 +186,7 @@ struct SyncDownloadTests {
             try await SyncCommand().run(using: &context)
             let result = observed.withLock { $0 }
             #expect(result.maximum == 1)
-            let models = ["data/ecmwf_ifs/", "data/ncep_gfs013/", "data/ncep_hrrr_conus/"]
-            let pass = models.flatMap { [$0, $0 + "static/"] }
-            #expect(result.prefixes == pass + pass)
+            #expect(result.prefixes == ["data/ecmwf_ifs/", "data/ncep_gfs013/", "data/ncep_hrrr_conus/"])
         }
     }
 

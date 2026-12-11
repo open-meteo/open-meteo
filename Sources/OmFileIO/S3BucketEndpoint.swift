@@ -113,3 +113,11 @@ extension String {
         return self[queryStart...]
     }
 }
+
+public extension String {
+    /// Append the sync API key to a URL or relative object path.
+    func appendingApiKey(_ apikey: String?) -> String {
+        guard let apikey else { return self }
+        return self + (contains("?") ? "&" : "?") + "apikey=" + apikey.awsPercentEncoded
+    }
+}
