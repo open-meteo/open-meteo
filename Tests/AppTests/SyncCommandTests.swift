@@ -27,7 +27,7 @@ import Synchronization
             (0, .dwd_icon_global_native, ["temperature_2m", "static"]),
             (1, .dwd_icon_global_eps_native, ["precipitation_probability", "static"]),
             (0, .ncep_gfs013, ["temperature_2m", "static"])
-        ])
+        ], regional: false)
         #expect(selections.map(\.model) == [.dwd_icon, .dwd_icon_global_native, .dwd_icon_global_native, .dwd_icon_global_eps_native, .dwd_icon_global_eps_native, .ncep_gfs013])
         #expect(selections.map(\.server) == [0, 0, 0, 1, 1, 0])
         #expect(selections[1].variables == ["static/grid.bin"])

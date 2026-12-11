@@ -183,15 +183,16 @@ struct SyncCommand: AsyncCommand {
     ]
 
     static func addingGridDependencies(
-        to selections: [(server: Int, model: DomainRegistry, variables: [String])]
+        to selections: [(server: Int, model: DomainRegistry, variables: [String])], regional: Bool
     ) -> [(server: Int, model: DomainRegistry, variables: [String])] {
-        let selected = Set(selections.map(\.model))
+        let sources = Dictionary(selections.map { ($0.model, $0.server) }, uniquingKeysWith: { first, _ in first })
         return selections.flatMap { selection in
             let domain = domainFallbacks[selection.model] ?? selection.model
             guard let gridOwner = domain.nativeDefinition?.nativeGridFile.registry else { return [selection] }
             let dependencies = [gridOwner] + (probabilityGridCompanions[domain].map { [$0] } ?? [])
-            let grids = dependencies.filter { $0 == selection.model || !selected.contains($0) }
-                .map { (selection.server, $0, ["static/grid.bin"]) }
+            // Regional sync opens the shared grid before downloading forecast data.
+            let grids = dependencies.filter { $0 == selection.model || sources[$0] == nil || (regional && $0 == gridOwner) }
+                .map { ($0 == selection.model ? selection.server : sources[$0] ?? selection.server, $0, ["static/grid.bin"]) }
             return grids + [selection]
         }
     }
@@ -311,7 +312,7 @@ struct SyncCommand: AsyncCommand {
             S3ServerHealth(client: .sharedRemoteData, logger: logger, servers: servers,
                            checksHealth: servers.allSatisfy { $0.uploadServer.hasPrefix("s3://") })
         }
-        let selections = Self.addingGridDependencies(to: serverModelVariable)
+        let selections = Self.addingGridDependencies(to: serverModelVariable, regional: region != nil)
         var lastPressureDownloadDate = Timestamp.now().with(hour: 0).add(days: -1)
         do {
             while true {
