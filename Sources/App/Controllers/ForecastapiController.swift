@@ -1260,16 +1260,6 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
 
     /// Generic domains with hourly data that can use the generic deriver controller.
     /// IFS daily temperature extrema use hourly temperatures: stored interval extrema can cross local midnight.
-    private static func nativeIconProbabilitySources(
-        _ domain: IconNativeDomains
-    ) async throws -> [DomainReaderMapping.Source] {
-        do {
-            return [.domain(try await domain.load(), ProbabilityVariable.self)]
-        } catch IconNativeDomainError.missingGridArtifact {
-            return []
-        }
-    }
-
     func getDomainAndVariable(include15Min: Bool = false) async throws -> DomainReaderMapping? {
         switch self {
         case .ncep_rrfs_north_america:
@@ -1442,7 +1432,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return .init(primary: [
                 .domain(domain, IconVariable.self),
                 .domain(try await IconNativeDomains.iconNativeModelLevel.load(), IconModelLevelVariable.self)
-            ], secondary: try await Self.nativeIconProbabilitySources(.iconEpsNative), gridForBoundingBoxRequests: domain)
+            ], secondary: [.domain(try await IconNativeDomains.iconEpsNative.load(), ProbabilityVariable.self)], gridForBoundingBoxRequests: domain)
         case .dwd_icon_d2_ruc_native:
             let domain = try await IconNativeDomains.iconD2RucNative.load()
             return .init(
@@ -1463,7 +1453,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 .domain(domain, IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2NativeModelLevel.load(), IconModelLevelVariable.self),
                 .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self)
-            ], secondary: try await Self.nativeIconProbabilitySources(.iconD2EpsNative), gridForBoundingBoxRequests: domain)
+            ], secondary: [.domain(try await IconNativeDomains.iconD2EpsNative.load(), ProbabilityVariable.self)], gridForBoundingBoxRequests: domain)
         case .dwd_icon_d2_native_15min:
             return .single(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self)
         case .dwd_icon_eu_native:
@@ -1471,7 +1461,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return .init(primary: [
                 .domain(domain, IconVariable.self),
                 .domain(try await IconNativeDomains.iconEuNativeModelLevel.load(), IconModelLevelVariable.self)
-            ], secondary: try await Self.nativeIconProbabilitySources(.iconEuEpsNative), gridForBoundingBoxRequests: domain)
+            ], secondary: [.domain(try await IconNativeDomains.iconEuEpsNative.load(), ProbabilityVariable.self)], gridForBoundingBoxRequests: domain)
         case .dwd_icon_global_native_model_level:
             return .single(try await IconNativeDomains.iconNativeModelLevel.load(), IconModelLevelVariable.self)
         case .dwd_icon_eu_native_model_level:
@@ -1608,18 +1598,20 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 .domain(IconDomains.iconD2_15min, IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self)
             ] + (try await Self.dwd_icon_d2_ruc_native.getDomainAndVariable()?.primary ?? []), secondary: [
-                .domain(IconDomains.iconEps, ProbabilityVariable.self)
-            ] + (try await Self.nativeIconProbabilitySources(.iconEpsNative)) + [
-                .domain(IconDomains.iconEuEps, ProbabilityVariable.self)
-            ] + (try await Self.nativeIconProbabilitySources(.iconEuEpsNative)))
+                .domain(IconDomains.iconEps, ProbabilityVariable.self),
+                .domain(try await IconNativeDomains.iconEpsNative.load(), ProbabilityVariable.self),
+                .domain(IconDomains.iconEuEps, ProbabilityVariable.self),
+                .domain(try await IconNativeDomains.iconEuEpsNative.load(), ProbabilityVariable.self)
+            ])
         case .icon_global, .dwd_icon_global, .dwd_icon:
             return .init(primary: [
                 .domain(IconDomains.icon, IconVariable.self),
                 .domain(try await IconNativeDomains.iconNative.load(), IconVariable.self),
                 .domain(try await IconNativeDomains.iconNativeModelLevel.load(), IconModelLevelVariable.self)
             ], secondary: [
-                .domain(IconDomains.iconEps, ProbabilityVariable.self)
-            ] + (try await Self.nativeIconProbabilitySources(.iconEpsNative)), gridForBoundingBoxRequests: IconDomains.icon,
+                .domain(IconDomains.iconEps, ProbabilityVariable.self),
+                .domain(try await IconNativeDomains.iconEpsNative.load(), ProbabilityVariable.self)
+            ], gridForBoundingBoxRequests: IconDomains.icon,
                 prefetchAllReaders: true, smoothTransitions: false)
         case .icon_eu, .dwd_icon_eu:
             return .init(primary: [
@@ -1627,8 +1619,9 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 .domain(try await IconNativeDomains.iconEuNative.load(), IconVariable.self),
                 .domain(try await IconNativeDomains.iconEuNativeModelLevel.load(), IconModelLevelVariable.self)
             ], secondary: [
-                .domain(IconDomains.iconEuEps, ProbabilityVariable.self)
-            ] + (try await Self.nativeIconProbabilitySources(.iconEuEpsNative)), gridForBoundingBoxRequests: IconDomains.iconEu,
+                .domain(IconDomains.iconEuEps, ProbabilityVariable.self),
+                .domain(try await IconNativeDomains.iconEuEpsNative.load(), ProbabilityVariable.self)
+            ], gridForBoundingBoxRequests: IconDomains.iconEu,
                 prefetchAllReaders: true, smoothTransitions: false)
         case .icon_d2, .dwd_icon_d2:
             return .init(primary: [
@@ -1638,8 +1631,9 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 .domain(IconDomains.iconD2_15min, IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self)
             ] + (try await Self.dwd_icon_d2_ruc_native.getDomainAndVariable()?.primary ?? []), secondary: [
-                .domain(IconDomains.iconD2Eps, ProbabilityVariable.self)
-            ] + (try await Self.nativeIconProbabilitySources(.iconD2EpsNative)), gridForBoundingBoxRequests: IconDomains.iconD2,
+                .domain(IconDomains.iconD2Eps, ProbabilityVariable.self),
+                .domain(try await IconNativeDomains.iconD2EpsNative.load(), ProbabilityVariable.self)
+            ], gridForBoundingBoxRequests: IconDomains.iconD2,
                 prefetchAllReaders: true, smoothTransitions: false)
         case .dwd_icon_d2_15min:
             return .init(primary: [

@@ -30,6 +30,8 @@ curl "http://127.0.0.1:8080/v1/forecast?latitude=47.1&longitude=8.4&models=gfs_g
 Note: If built from source, the image name is just `open-meteo` instead of `ghcr.io/open-meteo/open-meteo`
 
 
+For local ICON forecasts, finish syncing the native grids before serving requests. Global and European ICON use separate EPS grids for precipitation probability. If a forecast request encounters a missing grid, the API caches the load error until restart. Finish syncing the missing grid and restart the API to clear the error.
+
 ## Development
 If you want to interactively develop on the Open-Meteo source code and rapidly test changes, you can build in debug mode.
 

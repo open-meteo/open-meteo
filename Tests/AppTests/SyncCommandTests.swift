@@ -123,7 +123,7 @@ import Synchronization
             health = pool
             try await SyncCommand().syncModel(application: app, concurrent: 2, endpoint: pool,
                                               model: .ecmwf_ifs025, variablesSig: ["really_download_all_variables"],
-                                              yearRange: nil, pastDays: 7, apikey: nil, downloadPressureNow: true, region: nil)
+                                              phase: .data, yearRange: nil, pastDays: 7, apikey: nil, downloadPressureNow: true, region: nil)
             #expect(probes.withLock { $0 } == Set([0, 1]))
             let listed = requests.withLock { $0 }
             #expect(Set(listed.map(\.prefix)) == Set([modelPrefix] + directories))
@@ -184,7 +184,7 @@ struct SyncDownloadTests {
         }
     }
 
-    @Test func modelsAndServerGroupsRunSequentiallyWithIfsFirst() async throws {
+    @Test func allServerGroupsSyncStaticFilesBeforeDataWithIfsFirst() async throws {
         let observed = Mutex((active: 0, maximum: 0, prefixes: [String]()))
         try await withApp { app in
             app.lifecycle.use(ShutdownServer())
@@ -210,7 +210,8 @@ struct SyncDownloadTests {
             try await SyncCommand().run(using: &context)
             let result = observed.withLock { $0 }
             #expect(result.maximum == 1)
-            #expect(result.prefixes == ["data/ecmwf_ifs/", "data/ncep_gfs013/", "data/ncep_hrrr_conus/"])
+            let models = ["data/ecmwf_ifs/", "data/ncep_gfs013/", "data/ncep_hrrr_conus/"]
+            #expect(result.prefixes == models.map { $0 + "static/" } + models)
         }
     }
 
