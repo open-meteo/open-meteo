@@ -46,9 +46,7 @@ public enum S3List {
             if let continuation {
                 url += "&continuation-token=\(continuation.awsPercentEncoded)"
             }
-            if let apikey {
-                url += "&apikey=\(apikey.awsPercentEncoded)"
-            }
+            url = url.appendingApiKey(apikey)
             let request = HTTPClientRequest(url: url)
 
             var response = try await client.executeRetryAndCollect(request, logger: logger, upTo: 50 * 1024 * 1024, deadline: deadline, timeoutPerRequest: timeoutPerRequest)

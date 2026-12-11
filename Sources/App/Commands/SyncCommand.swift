@@ -163,6 +163,41 @@ struct SyncCommand: AsyncCommand {
         return models
     }
 
+    /// Newer domains to also sync when their older counterparts are selected.
+    static let domainFallbacks: [DomainRegistry: DomainRegistry] = [
+        .dwd_icon: .dwd_icon_global_native,
+        .dwd_icon_eu: .dwd_icon_eu_native,
+        .dwd_icon_d2: .dwd_icon_d2_native,
+        .dwd_icon_d2_15min: .dwd_icon_d2_native_15min,
+        .dwd_icon_eps: .dwd_icon_global_eps_native,
+        .dwd_icon_eu_eps: .dwd_icon_eu_eps_native,
+        .dwd_icon_d2_eps: .dwd_icon_d2_eps_native,
+        .dwd_icon_eps_ensemble_mean: .dwd_icon_global_eps_native_ensemble_mean,
+        .dwd_icon_eu_eps_ensemble_mean: .dwd_icon_eu_eps_native_ensemble_mean,
+        .dwd_icon_d2_eps_ensemble_mean: .dwd_icon_d2_eps_native_ensemble_mean
+    ]
+
+    /// Additional grids used by probability readers. D2-EPS shares the deterministic D2 mesh.
+    static let probabilityGridCompanions: [DomainRegistry: DomainRegistry] = [
+        .dwd_icon_global_native: .dwd_icon_global_eps_native,
+        .dwd_icon_eu_native: .dwd_icon_eu_eps_native
+    ]
+
+    static func addingGridDependencies(
+        to selections: [(server: Int, model: DomainRegistry, variables: [String])], regional: Bool
+    ) -> [(server: Int, model: DomainRegistry, variables: [String])] {
+        let sources = Dictionary(selections.map { ($0.model, $0.server) }, uniquingKeysWith: { first, _ in first })
+        return selections.flatMap { selection in
+            let domain = domainFallbacks[selection.model] ?? selection.model
+            guard let gridOwner = domain.nativeDefinition?.nativeGridFile.registry else { return [selection] }
+            let dependencies = [gridOwner] + (probabilityGridCompanions[domain].map { [$0] } ?? [])
+            // Regional sync opens the shared grid before downloading forecast data.
+            let grids = dependencies.filter { $0 == selection.model || sources[$0] == nil || (regional && $0 == gridOwner) }
+                .map { ($0 == selection.model ? selection.server : sources[$0] ?? selection.server, $0, ["static/grid.bin"]) }
+            return grids + [selection]
+        }
+    }
+
     /// Semicolons separate model sources; commas shard requests across replicated S3 endpoints.
     static func parseServerGroups(_ value: String) throws -> [[S3BucketEndpoint]] {
         try value.split(separator: ";", omittingEmptySubsequences: false).map { group in
@@ -194,20 +229,9 @@ struct SyncCommand: AsyncCommand {
         let modelGroups = signature.models.split(separator: ";")
         let modelsSet = try modelGroups.map({
             var models = try Self.parseModels(String($0))
-            // ICON readers also use variables stored on the native grid.
-            for (model, native) in [
-                (DomainRegistry.dwd_icon_d2, DomainRegistry.dwd_icon_d2_native),
-                (.dwd_icon_eu, .dwd_icon_eu_native),
-                (.dwd_icon, .dwd_icon_global_native),
-                (.dwd_icon_d2_eps, .dwd_icon_d2_eps_native),
-                (.dwd_icon_eu_eps, .dwd_icon_eu_eps_native),
-                (.dwd_icon_eps, .dwd_icon_global_eps_native),
-                (.dwd_icon_d2_eps_ensemble_mean, .dwd_icon_d2_eps_native_ensemble_mean),
-                (.dwd_icon_eu_eps_ensemble_mean, .dwd_icon_eu_eps_native_ensemble_mean),
-                (.dwd_icon_eps_ensemble_mean, .dwd_icon_global_eps_native_ensemble_mean)
-            ] {
-                if models.contains(model) && !models.contains(native) {
-                    models.append(native)
+            for model in models {
+                if let fallback = Self.domainFallbacks[model], !models.contains(fallback) {
+                    models.append(fallback)
                 }
             }
             return models
@@ -289,12 +313,13 @@ struct SyncCommand: AsyncCommand {
             S3ServerHealth(client: .sharedRemoteData, logger: logger, servers: servers,
                            checksHealth: servers.allSatisfy { $0.uploadServer.hasPrefix("s3://") })
         }
+        let selections = Self.addingGridDependencies(to: serverModelVariable, regional: region != nil)
         var lastPressureDownloadDate = Timestamp.now().with(hour: 0).add(days: -1)
         do {
             while true {
                 let today = Timestamp.now().with(hour: 0)
                 let downloadPressureNow = lastPressureDownloadDate != today
-                for (server, model, variablesSig) in serverModelVariable {
+                for (server, model, variablesSig) in selections {
                     try Task.checkCancellation()
                     do {
                         try await syncModel(
@@ -335,13 +360,13 @@ struct SyncCommand: AsyncCommand {
             await endpoint.stopMonitoring()
         }
     }
-    
+
     func syncModel(application: Application, concurrent: Int, endpoint: S3ServerHealth, model: DomainRegistry, variablesSig: [String], yearRange: Range<Timestamp>?, pastDays: Int, apikey: String?, downloadPressureNow: Bool, region: (any GeographicRegion)?, maxMergeGapBytes: Int = SyncBoundingBox.defaultMaxMergeGapBytes, maxConcurrentReads: Int = SyncBoundingBox.defaultMaxConcurrentReads) async throws {
         let logger = application.logger
-        
-        /// The digital elevation model has no grid and only static files, which are copied whole
+
+        // Static-only selections are copied whole and can install grids before regional sync.
         let keep: SyncBoundingBox?
-        if let region, model != .copernicus_dem90 {
+        if let region, model != .copernicus_dem90, variablesSig.contains(where: { $0 != "static" && !$0.hasPrefix("static/") }) {
             guard let grid = try await model.getDomain()?.grid else {
                 throw ForecastApiError.generic(message: "regional sync is not supported for this grid")
             }
@@ -381,18 +406,30 @@ struct SyncCommand: AsyncCommand {
             let isPreviousDay = variable.contains("_previous_day")
             let isPressureLevel = variable.contains("hPa")
             let isSurface = !isPressureLevel && !variable.contains("_previous_day")
-            guard downloadAllVariables ||
+            let wholeDirectory = downloadAllVariables ||
                     (downloadAllButPressureOncePerDay && (!isPressureLevel || downloadPressureNow)) ||
                     (downloadAllPressureLevel && isPressureLevel) ||
                     (downloadAllSurface && isSurface) ||
                     (downloadAllPreviousDay && isPreviousDay) ||
-                    variables.contains(where: { $0 == variable }) else {
+                    variables.contains(String(variable))
+            guard wholeDirectory || variables.contains(where: { $0.hasPrefix(variable + "/") }) else {
                 continue
             }
             let server = try await endpoint.getServerFor(hash: remoteDirectory.fnv1aHash64)
             let remote = try await S3List.s3list(server: server.uploadServer, client: client, logger: logger, prefix: remoteDirectory, apikey: apikey, deadLineHours: 0.1)
-            let filtered = remote.files.includeFiles(timeRange: timeRange, domain: model).includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
+            let files = wholeDirectory ? remote.files : remote.files.filter { file in
+                variables.contains(String(file.name.dropFirst(modelPrefix.count)))
+            }
+            let filtered = files.includeFiles(timeRange: timeRange, domain: model).includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
             toDownload.append(contentsOf: filtered)
+        }
+
+        for path in variablesSig where path.hasPrefix("static/") {
+            if !toDownload.contains(where: { $0.name == modelPrefix + path }),
+               (try? URL(fileURLWithPath: model.directory + path).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) != true {
+                logger.warning("Required sync file \(modelPrefix + path) is missing from the source and local storage")
+                exitStatus.markFailure()
+            }
         }
         
         guard toDownload.count > 0 else {
@@ -404,13 +441,12 @@ struct SyncCommand: AsyncCommand {
         let progress = TransferAmountTracker(logger: logger, totalSize: totalBytes, name: "\(model.rawValue) \(toDownload.count) files")
         var wholeFiles = [SyncFileDownload]()
         var metadataFiles = [(url: String, path: String)]()
-        let query = apikey.map { "?apikey=\($0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0)" } ?? ""
         for download in toDownload {
             try Task.checkCancellation()
             let nameStart = download.name.lastIndex(of: "/").map { download.name.index(after: $0) } ?? download.name.startIndex
             let directory = String(download.name[..<nameStart])
             let server = try await endpoint.getServerFor(hash: directory.fnv1aHash64)
-            let url = server.uploadURL(remotePath: download.name) + query
+            let url = server.uploadURL(remotePath: download.name).appendingApiKey(apikey)
             let pathNoData = download.name[download.name.index(download.name.startIndex, offsetBy: 5)..<download.name.endIndex]
             let localFile = "\(OpenMeteo.dataDirectory)/\(pathNoData)"
             let localDir = String(localFile[localFile.startIndex ..< localFile.lastIndex(of: "/")!])
@@ -423,7 +459,7 @@ struct SyncCommand: AsyncCommand {
                 // Static files are copied whole and skip the remote metadata reads.
                 if let keep, download.name.hasSuffix(".om"), !download.name.contains("/static/") {
                     // The server reads the API key from the URL query.
-                    let objectName = String(download.name[nameStart...]) + query
+                    let objectName = String(download.name[nameStart...]).appendingApiKey(apikey)
                     if try await downloadBoundingBox(keep: keep, url: url, endpoint: endpoint, directory: directory, objectName: objectName, download: download, localFile: localFile, logger: logger) != nil {
                         await progress.add(download.fileSize)
                         continue

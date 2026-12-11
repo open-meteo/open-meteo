@@ -21,6 +21,20 @@ import Synchronization
         }
     }
 
+    @Test func explicitCompanionsSyncTheirOwnGrids() {
+        let selections = SyncCommand.addingGridDependencies(to: [
+            (0, .dwd_icon, ["temperature_2m", "static"]),
+            (0, .dwd_icon_global_native, ["temperature_2m", "static"]),
+            (1, .dwd_icon_global_eps_native, ["precipitation_probability", "static"]),
+            (0, .ncep_gfs013, ["temperature_2m", "static"])
+        ], regional: false)
+        #expect(selections.map(\.model) == [.dwd_icon, .dwd_icon_global_native, .dwd_icon_global_native, .dwd_icon_global_eps_native, .dwd_icon_global_eps_native, .ncep_gfs013])
+        #expect(selections.map(\.server) == [0, 0, 0, 1, 1, 0])
+        #expect(selections[1].variables == ["static/grid.bin"])
+        #expect(selections[3].variables == ["static/grid.bin"])
+        #expect(selections[0].variables == ["temperature_2m", "static"])
+    }
+
     @Test func s3PoolAndIndependentHttpServer() async throws {
         let eu1 = "s3://access:secret@data-eu01.open-meteo.com/openmeteo/"
         let eu2 = "s3://access:secret@data-eu02.open-meteo.com/openmeteo/"
@@ -146,7 +160,7 @@ struct SyncDownloadTests {
         }
     }
 
-    @Test func modelsAndServerGroupsRunSequentiallyWithIfsFirst() async throws {
+    @Test func modelsSyncSequentiallyWithIfsFirst() async throws {
         let observed = Mutex((active: 0, maximum: 0, prefixes: [String]()))
         try await withApp { app in
             app.lifecycle.use(ShutdownServer())
