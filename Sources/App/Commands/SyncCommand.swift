@@ -163,8 +163,8 @@ struct SyncCommand: AsyncCommand {
         return models
     }
 
-    /// Native companions supply the selected forecast variables.
-    static let nativeCompanions: [DomainRegistry: DomainRegistry] = [
+    /// Newer domains to also sync when their older counterparts are selected.
+    static let domainFallbacks: [DomainRegistry: DomainRegistry] = [
         .dwd_icon: .dwd_icon_global_native,
         .dwd_icon_eu: .dwd_icon_eu_native,
         .dwd_icon_d2: .dwd_icon_d2_native,
@@ -187,9 +187,9 @@ struct SyncCommand: AsyncCommand {
     ) -> [(server: Int, model: DomainRegistry, variables: [String])] {
         let selected = Set(selections.map(\.model))
         return selections.flatMap { selection in
-            let native = nativeCompanions[selection.model] ?? selection.model
-            guard native.nativeDefinition != nil else { return [selection] }
-            let dependencies = [native] + (probabilityGridCompanions[native].map { [$0] } ?? [])
+            let domain = domainFallbacks[selection.model] ?? selection.model
+            guard let gridOwner = domain.nativeDefinition?.nativeGridFile.registry else { return [selection] }
+            let dependencies = [gridOwner] + (probabilityGridCompanions[domain].map { [$0] } ?? [])
             let grids = dependencies.filter { $0 == selection.model || !selected.contains($0) }
                 .map { (selection.server, $0, ["static/grid.bin"]) }
             return grids + [selection]
@@ -228,8 +228,8 @@ struct SyncCommand: AsyncCommand {
         let modelsSet = try modelGroups.map({
             var models = try Self.parseModels(String($0))
             for model in models {
-                if let companion = Self.nativeCompanions[model], !models.contains(companion) {
-                    models.append(companion)
+                if let fallback = Self.domainFallbacks[model], !models.contains(fallback) {
+                    models.append(fallback)
                 }
             }
             return models
@@ -415,8 +415,8 @@ struct SyncCommand: AsyncCommand {
             }
             let server = try await endpoint.getServerFor(hash: remoteDirectory.fnv1aHash64)
             let remote = try await S3List.s3list(server: server.uploadServer, client: client, logger: logger, prefix: remoteDirectory, apikey: apikey, deadLineHours: 0.1)
-            let files = remote.files.filter { file in
-                wholeDirectory || variables.contains(String(file.name.dropFirst(modelPrefix.count)))
+            let files = wholeDirectory ? remote.files : remote.files.filter { file in
+                variables.contains(String(file.name.dropFirst(modelPrefix.count)))
             }
             let filtered = files.includeFiles(timeRange: timeRange, domain: model).includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
             toDownload.append(contentsOf: filtered)
