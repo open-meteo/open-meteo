@@ -21,7 +21,11 @@ extension OmFileLocalRemoteOmReader: OmFilePayload {
     init(fd: FileHandle) async throws {
         // On a network file system, a mapped file that another machine replaces raises SIGBUS on the next page fault and ends the process. pread only fails the read
         if OpenMeteo.dataReadBackendPread {
-            try await self.init(localFile: FileHandleWithCount(fd))
+            // Prefetching 64 KB blocks asks the kernel to read ahead, so nearby locations can share a read. The first and last block hold the header and trailer that opening the file reads
+            let file = try FileHandleWithCount(fd, prefetchBlock: 65536)
+            try await file.prefetchData(offset: 0, count: 1)
+            try await file.prefetchData(offset: max(0, file.count - 1), count: 1)
+            try await self.init(localFile: file)
         } else {
             try await self.init(localFile: MmapFile(fn: fd, advice: .random))
         }
