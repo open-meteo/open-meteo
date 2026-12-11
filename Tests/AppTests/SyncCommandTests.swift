@@ -23,7 +23,7 @@ import Synchronization
 
     @Test func deterministicIconAddsOnlyEpsMeshFiles() throws {
         let variables = ["really_download_all_variables", "static"]
-        let selections = try SyncCommand.modelSelections("dwd_icon,dwd_icon_eu_native,dwd_icon_d2", variables: variables)
+        let selections = try SyncCommand.modelSelections([("dwd_icon,dwd_icon_eu_native,dwd_icon_d2", variables)])
         let byModel = Dictionary(uniqueKeysWithValues: selections.map { ($0.model, $0.variables) })
 
         #expect(byModel[.dwd_icon_global_native] == variables)
@@ -36,10 +36,27 @@ import Synchronization
     @Test(arguments: ["dwd_icon_eps", "dwd_icon_global_eps_native", "best_match"])
     func existingEpsSelectionKeepsItsVariables(selection: String) throws {
         let variables = ["temperature_2m", "static"]
-        let selections = try SyncCommand.modelSelections("dwd_icon," + selection, variables: variables)
+        let selections = try SyncCommand.modelSelections([("dwd_icon," + selection, variables)])
         let eps = selections.filter { $0.model == .dwd_icon_global_eps_native }
 
         #expect(eps.map(\.variables) == [selection == "best_match" ? ["precipitation_probability", "static"] : variables])
+    }
+
+    @Test(arguments: ["dwd_icon_global_eps_native", "dwd_icon_eps", "best_match"], [false, true])
+    func explicitEpsSourceSuppliesMesh(selection: String, epsFirst: Bool) throws {
+        let deterministic = ("dwd_icon,dwd_icon_eu", ["temperature_2m", "static"])
+        let eps = (selection, ["precipitation_probability", "static"])
+        let selections = try SyncCommand.modelSelections(epsFirst ? [eps, deterministic] : [deterministic, eps])
+        let global = selections.filter { $0.model == .dwd_icon_global_eps_native }
+        let european = selections.filter { $0.model == .dwd_icon_eu_eps_native }
+
+        let epsServer = epsFirst ? 0 : 1
+        let deterministicServer = epsFirst ? 1 : 0
+        #expect(global.map(\.server) == [epsServer])
+        #expect(global.map(\.variables) == [eps.1])
+        let europeSelected = selection == "best_match"
+        #expect(european.map(\.server) == [europeSelected ? epsServer : deterministicServer])
+        #expect(european.map(\.variables) == [europeSelected ? eps.1 : ["static/grid.bin"]])
     }
 
     @Test func s3PoolAndIndependentHttpServer() async throws {

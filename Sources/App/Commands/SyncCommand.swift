@@ -160,13 +160,6 @@ struct SyncCommand: AsyncCommand {
         if let index = models.firstIndex(of: .ecmwf_ifs) {
             models.insert(models.remove(at: index), at: 0)
         }
-        return models
-    }
-
-    static let iconMeshFile = "static/grid.bin"
-
-    static func modelSelections(_ value: String, variables: [String]) throws -> [(model: DomainRegistry, variables: [String])] {
-        var models = try parseModels(value)
         // ICON readers also use variables stored on the native grid.
         for (model, native) in [
             (DomainRegistry.dwd_icon_d2, DomainRegistry.dwd_icon_d2_native),
@@ -183,16 +176,29 @@ struct SyncCommand: AsyncCommand {
                 models.append(native)
             }
         }
-        let bestMatch = value.split(separator: ",").contains("best_match")
-        var selections = models.map { model in
-            (model: model, variables: variablesForModel(model, bestMatch: bestMatch, variables: variables))
-        }
-        // The global and European probability readers use separate meshes. D2-EPS shares the D2 mesh.
-        for (deterministic, ensemble) in [
-            (DomainRegistry.dwd_icon_global_native, DomainRegistry.dwd_icon_global_eps_native),
-            (.dwd_icon_eu_native, .dwd_icon_eu_eps_native)
-        ] where models.contains(deterministic) && !models.contains(ensemble) {
-            selections.append((ensemble, [Self.iconMeshFile]))
+        return models
+    }
+
+    static let iconMeshFile = "static/grid.bin"
+
+    static func modelSelections(_ groups: [(models: String, variables: [String])]) throws -> [(server: Int, model: DomainRegistry, variables: [String])] {
+        let modelGroups = try groups.map { try parseModels($0.models) }
+        let selectedModels = Set(modelGroups.joined())
+        var selections = [(server: Int, model: DomainRegistry, variables: [String])]()
+        for (server, models) in modelGroups.enumerated() {
+            let group = groups[server]
+            let bestMatch = group.models.split(separator: ",").contains("best_match")
+            for model in models {
+                selections.append((server, model, variablesForModel(model, bestMatch: bestMatch, variables: group.variables)))
+            }
+            // A selected EPS domain supplies its own mesh, even from another server group.
+            // D2-EPS shares the D2 mesh.
+            for (deterministic, ensemble) in [
+                (DomainRegistry.dwd_icon_global_native, DomainRegistry.dwd_icon_global_eps_native),
+                (.dwd_icon_eu_native, .dwd_icon_eu_eps_native)
+            ] where models.contains(deterministic) && !selectedModels.contains(ensemble) {
+                selections.append((server, ensemble, [Self.iconMeshFile]))
+            }
         }
         return selections
     }
@@ -290,11 +296,7 @@ struct SyncCommand: AsyncCommand {
             logger.info("Checking for files with more than \(pastDays) past days data")
         }
         
-        let serverModelVariable = try zip(modelGroups, variablesSet).enumerated().flatMap { server, group in
-            try Self.modelSelections(String(group.0), variables: group.1).map {
-                (server, $0.model, $0.variables)
-            }
-        }
+        let serverModelVariable = try Self.modelSelections(Array(zip(modelGroups.map(String.init), variablesSet)))
 
         let endpoints = serverSet.map { servers in
             S3ServerHealth(client: .sharedRemoteData, logger: logger, servers: servers,
