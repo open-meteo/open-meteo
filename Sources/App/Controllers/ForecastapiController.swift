@@ -477,7 +477,7 @@ struct MultiDomainsReader: ModelFlatbufferSerialisable {
         if let hourlyVariables, let readerHourly {
             let hourlyDt = (params.temporal_resolution ?? temporalResolution).dtSeconds ?? readerHourly.modelDtSeconds
             let timeHourlyRead = time.hourlyRead.with(dtSeconds: hourlyDt)
-            for variable in hourlyVariables {
+            try await PrefetchConcurrency.forEach(hourlyVariables) { variable in
                 let members = variable.onlySingleMember ? 0..<1 : 0..<domain.countEnsembleMember
                 let (v, previousDay) = variable.variableAndPreviousDay
                 for member in members {
