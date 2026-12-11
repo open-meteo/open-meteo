@@ -163,6 +163,8 @@ struct SyncCommand: AsyncCommand {
         return models
     }
 
+    static let iconMeshFile = "static/grid.bin"
+
     static func modelSelections(_ value: String, variables: [String]) throws -> [(model: DomainRegistry, variables: [String])] {
         var models = try parseModels(value)
         // ICON readers also use variables stored on the native grid.
@@ -190,7 +192,7 @@ struct SyncCommand: AsyncCommand {
             (DomainRegistry.dwd_icon_global_native, DomainRegistry.dwd_icon_global_eps_native),
             (.dwd_icon_eu_native, .dwd_icon_eu_eps_native)
         ] where models.contains(deterministic) && !models.contains(ensemble) {
-            selections.append((ensemble, ["static"]))
+            selections.append((ensemble, [Self.iconMeshFile]))
         }
         return selections
     }
@@ -350,7 +352,8 @@ struct SyncCommand: AsyncCommand {
         
         // Static files are copied whole, including when syncing a missing native mesh.
         let keep: SyncBoundingBox?
-        if let region, model != .copernicus_dem90, variablesSig.contains(where: { $0 != "static" }) {
+        let meshOnly = variablesSig == [Self.iconMeshFile]
+        if let region, model != .copernicus_dem90, !meshOnly, variablesSig.contains(where: { $0 != "static" }) {
             guard let grid = try await model.getDomain()?.grid else {
                 throw ForecastApiError.generic(message: "regional sync is not supported for this grid")
             }
@@ -390,7 +393,7 @@ struct SyncCommand: AsyncCommand {
             let isPreviousDay = variable.contains("_previous_day")
             let isPressureLevel = variable.contains("hPa")
             let isSurface = !isPressureLevel && !variable.contains("_previous_day")
-            guard downloadAllVariables ||
+            guard (meshOnly && variable == "static") || downloadAllVariables ||
                     (downloadAllButPressureOncePerDay && (!isPressureLevel || downloadPressureNow)) ||
                     (downloadAllPressureLevel && isPressureLevel) ||
                     (downloadAllSurface && isSurface) ||
@@ -400,7 +403,8 @@ struct SyncCommand: AsyncCommand {
             }
             let server = try await endpoint.getServerFor(hash: remoteDirectory.fnv1aHash64)
             let remote = try await S3List.s3list(server: server.uploadServer, client: client, logger: logger, prefix: remoteDirectory, apikey: apikey, deadLineHours: 0.1)
-            let filtered = remote.files.includeFiles(timeRange: timeRange, domain: model)
+            let files = meshOnly ? remote.files.filter { $0.name == modelPrefix + Self.iconMeshFile } : remote.files
+            let filtered = files.includeFiles(timeRange: timeRange, domain: model)
                 .includeFiles(compareLocalDirectory: OpenMeteo.dataDirectory, modificationTimeOnly: keep != nil)
             toDownload.append(contentsOf: filtered)
         }

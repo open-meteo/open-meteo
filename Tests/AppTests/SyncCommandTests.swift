@@ -21,15 +21,15 @@ import Synchronization
         }
     }
 
-    @Test func deterministicIconAddsStaticEpsCompanions() throws {
+    @Test func deterministicIconAddsOnlyEpsMeshFiles() throws {
         let variables = ["really_download_all_variables", "static"]
         let selections = try SyncCommand.modelSelections("dwd_icon,dwd_icon_eu_native,dwd_icon_d2", variables: variables)
         let byModel = Dictionary(uniqueKeysWithValues: selections.map { ($0.model, $0.variables) })
 
         #expect(byModel[.dwd_icon_global_native] == variables)
         #expect(byModel[.dwd_icon_eu_native] == variables)
-        #expect(byModel[.dwd_icon_global_eps_native] == ["static"])
-        #expect(byModel[.dwd_icon_eu_eps_native] == ["static"])
+        #expect(byModel[.dwd_icon_global_eps_native] == ["static/grid.bin"])
+        #expect(byModel[.dwd_icon_eu_eps_native] == ["static/grid.bin"])
         #expect(byModel[.dwd_icon_d2_eps_native] == nil)
     }
 
