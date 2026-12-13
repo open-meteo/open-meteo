@@ -19,7 +19,7 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
         var execute: Bool
     }
 
-    var help: String { "Repair sunrise/sunset NaNs and excessive radiation in timestamp-corrected SARAH-3 files" }
+    var help: String { "Repair sunrise/sunset and nighttime NaNs and excessive radiation in timestamp-corrected SARAH-3 files" }
 
     func run(using context: CommandContext, signature: Signature) async throws {
         let concurrent = signature.concurrent ?? 1
@@ -64,6 +64,7 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
         let temporary: String
         var repaired = 0
         var limited = 0
+        var validation = ValidationSummary()
     }
 
     func repairFiles(files: [String], domain: EumetsatSarahDomain, execute: Bool, logger: Logger) async throws {
@@ -147,8 +148,9 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                             let index = i * readCount + step - lower
                             var value = source[index]
                             let next = step + 1 < expectedCount ? source[index + 1] : .nan
-                            // At the file start there is no previous KT; use zero if the next interval is dark.
-                            if step == 0, value.isNaN, solar[i, step + 1] == 0 {
+                            // Fully dark intervals need no neighbouring observations or KT.
+                            // Retain the file-start fallback when the next interval is dark.
+                            if value.isNaN, Self.isDark(solarFactor: solar[i, step]) || (step == 0 && Self.isDark(solarFactor: solar[i, step + 1])) {
                                 value = 0
                                 states[stateIndex].repaired += 1
                             } else if step > 0, value.isNaN, let replacement = Self.reconstruct(previous: source[index - 1],
@@ -164,6 +166,9 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                             let limited = Self.limitRadiation(value, solarFactor: solar[i, step],
                                 next: next, solarNext: solar[i, step + 1])
                             if limited < value { states[stateIndex].limited += 1 }
+                            states[stateIndex].validation.observe(value: limited,
+                                previous: step > 0 ? source[index - 1] : .nan,
+                                next: next, solarFactor: solar[i, step])
                             output.append(limited)
                         }
                     }
@@ -174,6 +179,15 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
             }
             if blockIndex % 1000 == 0 { logger.info("SARAH sunset repair: block \(blockIndex)/\(blocks.count)") }
         }
+        // Validate both variables before replacing either review file. Unobserved areas
+        // may remain NaN, but holes adjacent to an observation must not be published.
+        for state in states {
+            let check = state.validation
+            logger.info("Validation \(state.file): missing=\(check.missing), missing_with_neighbours=\(check.missingWithNeighbours), above_toa=\(check.aboveToa), invalid=\(check.invalid)")
+        }
+        guard states.allSatisfy({ !$0.validation.hasFailures }) else {
+            throw Abort(.unprocessableEntity, reason: "SARAH validation failed; corrected files were not replaced. See validation counts above.")
+        }
         for state in states {
             if let writer = state.writer, let fileWriter = state.fileWriter, let handle = state.handle {
                 let root = try fileWriter.write(array: try writer.finalise(), name: "", children: [])
@@ -181,15 +195,45 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                 try handle.close()
                 try FileManager.default.moveFileOverwrite(from: state.temporary, to: state.output)
             }
-            logger.info("\(execute ? "Wrote" : "Would write") \(state.output), repairing \(state.repaired) sunrise/sunset NaNs and limiting \(state.limited) radiation peaks from \(state.file)")
+            logger.info("\(execute ? "Wrote" : "Would write") \(state.output), repairing \(state.repaired) radiation NaNs and limiting \(state.limited) radiation peaks from \(state.file)")
+        }
+    }
+
+    /// Ignore cancellation residuals below 0.01 W/m², far below SARAH's 1 W/m² precision.
+    @inline(__always)
+    static func isDark(solarFactor: Float) -> Bool {
+        solarFactor.isFinite && solarFactor * Zensun.solarConstant <= 0.01
+    }
+
+    /// Validate generated values against their original adjacent observations and the
+    /// interval's top-of-atmosphere radiation. Entirely unobserved areas may stay missing.
+    struct ValidationSummary {
+        var missing = 0
+        var missingWithNeighbours = 0
+        var aboveToa = 0
+        var invalid = 0
+
+        var hasFailures: Bool { missingWithNeighbours > 0 || aboveToa > 0 || invalid > 0 }
+
+        mutating func observe(value: Float, previous: Float, next: Float, solarFactor: Float) {
+            if value.isNaN {
+                missing += 1
+                if previous.isFinite || next.isFinite { missingWithNeighbours += 1 }
+                return
+            }
+            guard value.isFinite, value >= 0, solarFactor.isFinite else {
+                invalid += 1
+                return
+            }
+            if value > max(solarFactor, 0) * Zensun.solarConstant { aboveToa += 1 }
         }
     }
 
     /// Replace radiation above 90% of extraterrestrial radiation using the next observed KT.
     /// Missing, dark or excessive next samples fall back to KT = 0.8.
     static func limitRadiation(_ value: Float, solarFactor: Float, next: Float = .nan, solarNext: Float = .nan) -> Float {
-        guard solarFactor.isFinite, solarFactor >= 0 else { return value }
-        let extraterrestrial = solarFactor * Zensun.solarConstant
+        guard solarFactor.isFinite else { return value }
+        let extraterrestrial = max(solarFactor, 0) * Zensun.solarConstant
         guard value > 0.9 * extraterrestrial else { return value }
         if next.isFinite, next >= 0, solarNext.isFinite, solarNext > 0 {
             let kt = next / (solarNext * Zensun.solarConstant)
@@ -226,22 +270,22 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
     /// instantaneous-to-average conversion. Do not bridge outages or daytime gaps.
     static func reconstructSunrise(previous: Float, next: Float, solarPrevious: Float, solarCurrent: Float, solarNext: Float) -> Float? {
         guard previous == 0, next.isFinite, next >= 0,
-              solarPrevious.isFinite, solarPrevious >= 0, solarPrevious * Zensun.solarConstant < 5,
-              solarCurrent.isFinite, solarCurrent >= solarPrevious,
+              solarPrevious.isFinite, solarPrevious * Zensun.solarConstant < 5,
+              solarCurrent.isFinite, solarCurrent >= max(solarPrevious, 0),
               solarNext.isFinite, solarNext > solarCurrent else { return nil }
         let kt = next / (solarNext * Zensun.solarConstant)
         let result = kt * solarCurrent * Zensun.solarConstant
         return result.isFinite ? result : nil
     }
 
-    /// Fill the final sunlit interval or a fully dark interval followed by darkness.
+    /// Fill fully dark intervals unconditionally, or reconstruct the final sunlit interval.
     /// KT uses the immediately preceding observed interval, never a repair.
     static func reconstruct(previous: Float, solarPrevious: Float, solarCurrent: Float, solarNext: Float) -> Float? {
+        // Cancellation near the horizon can leave tiny residuals of either sign.
+        if isDark(solarFactor: solarCurrent) { return 0 }
         guard previous.isFinite, previous >= 0,
               solarPrevious.isFinite, solarCurrent.isFinite, solarNext.isFinite,
-              solarNext <= 0 else { return nil }
-        // A missing interval just after sunset needs no KT: its solar integral is zero.
-        if solarCurrent == 0 { return 0 }
+              isDark(solarFactor: solarNext) else { return nil }
         guard solarPrevious > 0, solarCurrent > 0, solarCurrent < solarPrevious else { return nil }
         let kt = previous / (solarPrevious * Zensun.solarConstant)
         let result = kt * solarCurrent * Zensun.solarConstant

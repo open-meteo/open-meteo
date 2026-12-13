@@ -47,9 +47,83 @@ import Testing
             #expect(EumetsatSarahRepairSunsetCommand.reconstruct(previous: 1,
                 solarPrevious: previousSolar, solarCurrent: 0, solarNext: 0) == 0)
         }
-        // Missing history still must not turn an unobserved location into nighttime zeros.
+        // Missing history does not prevent a zero when the interval is fully dark.
         #expect(EumetsatSarahRepairSunsetCommand.reconstruct(previous: .nan,
-            solarPrevious: 0.001, solarCurrent: 0, solarNext: 0) == nil)
+            solarPrevious: 0.001, solarCurrent: 0, solarNext: 0) == 0)
+    }
+
+    @Test func darkIntervalsDoNotRequireNeighbours() {
+        // Includes consecutive missing observations, file boundaries, and the dark
+        // interval before sunrise (whose following solar integral is positive).
+        for nextSolar: Float in [0, 0.1, .nan] {
+            for currentSolar: Float in [-0.000001, 0, 0.000001] {
+                #expect(EumetsatSarahRepairSunsetCommand.reconstruct(previous: .nan,
+                    solarPrevious: .nan, solarCurrent: currentSolar, solarNext: nextSolar) == 0)
+            }
+        }
+        // Missing solar geometry or a sunlit interval cannot use this zero fallback.
+        for currentSolar: Float in [.nan, 0.01] {
+            #expect(EumetsatSarahRepairSunsetCommand.reconstruct(previous: .nan,
+                solarPrevious: .nan, solarCurrent: currentSolar, solarNext: 0) == nil)
+        }
+    }
+
+    @Test func reportedSunsetNulls() throws {
+        let cases = """
+        50.6 6.0 2023-03-12T18:00 4
+        49.0 9.3 2023-04-09T18:30 8
+        49.8 11.5 2023-04-14T18:30 6
+        54.6 13.7 2023-04-14T18:30 4
+        48.2 11.5 2023-05-07T19:00 4
+        52.2 11.5 2023-06-16T20:00 4
+        50.6 12.6 2023-07-24T19:30 4
+        52.2 9.3 2023-09-29T17:30 2
+        49.0 12.6 2023-11-10T16:00 15
+        49.0 7.1 2023-12-21T16:00 7
+        50.6 9.3 2024-01-08T16:00 5
+        49.8 13.7 2024-01-18T16:00 2
+        53.8 11.5 2024-02-07T16:30 5
+        53.8 7.1 2024-02-28T17:30 3
+        54.6 9.3 2024-03-04T17:30 5
+        53.0 6.0 2024-03-12T18:00 9
+        49.8 6.0 2024-03-30T18:30 4
+        48.2 8.2 2024-04-06T18:30 11
+        49.8 10.4 2024-04-30T19:00 9
+        49.8 11.5 2024-05-25T19:30 8
+        53.0 12.6 2024-07-03T20:00 10
+        49.8 6.0 2024-08-24T19:00 2
+        51.4 11.5 2024-10-22T16:30 11
+        50.6 12.6 2024-11-06T16:00 4
+        52.2 10.4 2024-12-06T15:30 2
+        49.0 14.8 2024-12-22T15:30 4
+        49.0 10.4 2025-01-05T16:00 2
+        52.2 13.7 2025-01-23T16:00 2
+        52.2 7.1 2025-01-25T16:30 1
+        53.0 14.8 2025-02-27T17:00 5
+        54.6 7.1 2025-03-15T18:00 7
+        52.2 8.2 2025-03-17T18:00 8
+        50.6 9.3 2025-04-26T19:00 5
+        51.4 13.7 2025-09-21T17:30 5
+        53.0 8.2 2025-10-13T17:00 12
+        49.0 8.2 2025-10-16T17:00 8
+        """.split(separator: "\n")
+        #expect(cases.count == 36)
+        for entry in cases {
+            let fields = entry.split(separator: " ")
+            let latitude = try #require(Float(fields[0]))
+            let longitude = try #require(Float(fields[1]))
+            let time = try IsoDateTime(fromIsoString: String(fields[2])).toTimestamp()
+            let previous = try #require(Float(fields[3]))
+            let grid = RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: longitude, dx: 1, dy: 1)
+            let interval = TimerangeDt(start: time.add(-1800), nTime: 3, dtSeconds: 1800)
+            let solar = Zensun.calculateRadiationBackwardsAveraged(grid: grid, locationRange: 0..<1, timerange: interval).data
+            #expect(solar[1].isFinite && abs(solar[1] * Zensun.solarConstant) < 0.01, "Expected a dark interval: \(entry)")
+            // The same geometry and zero fallback apply to shortwave and direct radiation.
+            for precedingValue: Float in [previous, .nan] {
+                #expect(EumetsatSarahRepairSunsetCommand.reconstruct(previous: precedingValue,
+                    solarPrevious: solar[0], solarCurrent: solar[1], solarNext: solar[2]) == 0, "\(entry)")
+            }
+        }
     }
 
     @Test func lowSunHistoryRemainsUsable() throws {
@@ -129,8 +203,26 @@ import Testing
                 solarFactor: solar, next: 0.4 * extraterrestrial, solarNext: solar) - 0.4 * extraterrestrial) < 0.0001)
         }
         #expect(EumetsatSarahRepairSunsetCommand.limitRadiation(10, solarFactor: 0) == 0)
+        #expect(EumetsatSarahRepairSunsetCommand.limitRadiation(0, solarFactor: -0.000001) == 0)
         #expect(EumetsatSarahRepairSunsetCommand.limitRadiation(.nan, solarFactor: solar).isNaN)
         #expect(EumetsatSarahRepairSunsetCommand.limitRadiation(10, solarFactor: .nan) == 10)
+    }
+
+    @Test func archiveValidation() {
+        var check = EumetsatSarahRepairSunsetCommand.ValidationSummary()
+        check.observe(value: .nan, previous: .nan, next: .nan, solarFactor: 0.1)
+        check.observe(value: 0, previous: .nan, next: .nan, solarFactor: 0)
+        check.observe(value: 0, previous: 1, next: 0, solarFactor: -0.000001)
+        check.observe(value: 100, previous: 0, next: 100, solarFactor: 0.1)
+        #expect(check.missing == 1 && !check.hasFailures)
+        check.observe(value: .nan, previous: 1, next: .nan, solarFactor: 0.1)
+        check.observe(value: .nan, previous: .nan, next: 0, solarFactor: 0.1)
+        #expect(check.missingWithNeighbours == 2 && check.hasFailures)
+        check.observe(value: 200, previous: 100, next: 100, solarFactor: 0.1)
+        #expect(check.aboveToa == 1)
+        check.observe(value: .infinity, previous: 0, next: 0, solarFactor: 0.1)
+        check.observe(value: -1, previous: 0, next: 0, solarFactor: 0.1)
+        #expect(check.invalid == 2)
     }
 
     @Test func correctedOutputPaths() {
