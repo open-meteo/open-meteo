@@ -226,7 +226,7 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
                     expver: ifsR49Hindcast ? 79 : 1,
                     param: params,
                     step: steps,
-                    stream: run.hour % 12 == 0 ? "oper" : "scda",
+                    stream: run.hour % 12 == 0 || run >= Timestamp(2026, 5, 12, 6) ? "oper" : "scda",
                     time: "\(run.hh)00",
                     type: "fc"
                 )
