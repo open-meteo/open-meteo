@@ -1,8 +1,9 @@
 import Foundation
 
-public enum TimeError: Error {
+public enum TimeError: Error, Equatable {
     case InvalidDateFromat
     case InvalidDate
+    case invalidRunSelection(String)
     case endDateMustBeLargerEqualsThanStartDate
     case startAndEndDateCountMustBeTheSame
     
@@ -12,6 +13,8 @@ public enum TimeError: Error {
             return "Invalid date format. Make sure to use 'YYYY-MM-DD'"
         case .InvalidDate:
             return "Invalid date"
+        case .invalidRunSelection(let reason):
+            return reason
         case .endDateMustBeLargerEqualsThanStartDate:
             return "End-date must be larger or equals than start-date"
         case .startAndEndDateCountMustBeTheSame:

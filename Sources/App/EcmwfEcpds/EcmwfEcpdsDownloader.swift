@@ -18,7 +18,7 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
         @Option(name: "max-forecast-hour", help: "Only download data until this forecast hour")
         var maxForecastHour: Int?
 
-        @Option(name: "timeinterval", short: "t", help: "Timeinterval to download past forecasts. Format 20220101-20220131")
+        @Option(name: "timeinterval", short: "t", help: "Comma-separated days (YYYYMMDD), individual runs (YYYYMMDDHH), or inclusive ranges. E.g. 20250804-20250806,2025090112,2025091818")
         var timeinterval: String?
 
         @Flag(name: "create-netcdf")
@@ -72,7 +72,7 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
             guard let email = signature.email, let key = signature.key else {
                 fatalError("Email and key required")
             }
-            let runs = try Timestamp.parseRange(yyyymmdd: timeinterval).toRange(dt: 86400).with(dtSeconds: 86400 / 4)
+            let runs = try Timestamp.parseRangeOrRuns(timeinterval, modelUpdateDt: domain.updateIntervalSeconds)
             try await downloadMars(application: context.application, domain: domain, runs: runs, concurrent: nConcurrent, key: key, email: email, uploadQueues: resolvedUploadQueues, params: signature.downloadParams)
             return
         }
@@ -153,7 +153,7 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
     }
     
     /// Download multiple runs from ECMWF MARS archives, convert them and upload to S3
-    func downloadMars(application: Application, domain: EcmwfEcpdsDomain, runs: TimerangeDt, concurrent: Int, key: String, email: String, uploadQueues: [S3UploadQueue], params paramsOverwrite: String?) async throws {
+    func downloadMars(application: Application, domain: EcmwfEcpdsDomain, runs: [Timestamp], concurrent: Int, key: String, email: String, uploadQueues: [S3UploadQueue], params paramsOverwrite: String?) async throws {
         let logger = application.logger
         
         struct EcmwfQuery: Encodable {
