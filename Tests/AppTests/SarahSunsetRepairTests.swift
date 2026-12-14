@@ -2,6 +2,41 @@
 import Testing
 
 @Suite struct SarahSunsetRepairTests {
+    @Test func reconstructNegativeObservations() throws {
+        for (value, next, currentSolar, nextSolar, expected): (Float, Float, Float, Float, Float) in [
+            (-29210, 2, 0.70563567, 0.60934234, 2.3160566),
+            (-29205, 9, 0.7054654, 0.60904497, 10.4248273)
+        ] {
+            let result = try #require(EumetsatSarahRepairSunsetCommand.reconstructNegative(value,
+                previous: 0, next: next, solarPrevious: 0.7916,
+                solarCurrent: currentSolar, solarNext: nextSolar))
+            #expect(abs(result - expected) < 0.0001)
+            var validation = EumetsatSarahRepairSunsetCommand.ValidationSummary()
+            validation.observe(value: result, previous: 0, next: next, solarFactor: currentSolar)
+            #expect(!validation.hasFailures)
+        }
+    }
+
+    @Test func negativeObservationFallbacks() throws {
+        for next: Float in [.nan, .infinity, -1, 1000] {
+            let result = try #require(EumetsatSarahRepairSunsetCommand.reconstructNegative(-29210,
+                previous: 100, next: next, solarPrevious: 0.5, solarCurrent: 0.25, solarNext: 0.5))
+            #expect(abs(result - 50) < 0.0001)
+        }
+        #expect(EumetsatSarahRepairSunsetCommand.reconstructNegative(-1,
+            previous: .nan, next: .nan, solarPrevious: 0, solarCurrent: 0, solarNext: 0) == 0)
+        for solar: Float in [0, .nan, .infinity] {
+            #expect(EumetsatSarahRepairSunsetCommand.reconstructNegative(-1,
+                previous: 0, next: 0, solarPrevious: solar, solarCurrent: 0.25, solarNext: solar) == nil)
+        }
+        #expect(EumetsatSarahRepairSunsetCommand.reconstructNegative(-1,
+            previous: -1, next: .nan, solarPrevious: 0.5, solarCurrent: 0.25, solarNext: 0.5) == nil)
+        for value: Float in [0, 100, .nan] {
+            #expect(EumetsatSarahRepairSunsetCommand.reconstructNegative(value,
+                previous: 100, next: 100, solarPrevious: 0.5, solarCurrent: 0.25, solarNext: 0.5) == nil)
+        }
+    }
+
     @Test func reconstructSunset() throws {
         let time = Timestamp(2022, 8, 17, 19)
         let grid = RegularGrid(nx: 1, ny: 1, latMin: 47, lonMin: 8, dx: 1, dy: 1)

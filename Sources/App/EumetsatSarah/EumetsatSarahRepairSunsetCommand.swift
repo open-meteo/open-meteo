@@ -148,6 +148,14 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                             let index = i * readCount + step - lower
                             var value = source[index]
                             let next = step + 1 < expectedCount ? source[index + 1] : .nan
+                            let previous = step > 0 ? source[index - 1] : .nan
+                            if value < 0, let replacement = Self.reconstructNegative(value,
+                                previous: previous, next: next,
+                                solarPrevious: step > 0 ? solar[i, step - 1] : .nan,
+                                solarCurrent: solar[i, step], solarNext: solar[i, step + 1]) {
+                                value = replacement
+                                states[stateIndex].repaired += 1
+                            }
                             // Fully dark intervals need no neighbouring observations or KT.
                             // Retain the file-start fallback when the next interval is dark.
                             if value.isNaN, Self.isDark(solarFactor: solar[i, step]) || (step == 0 && Self.isDark(solarFactor: solar[i, step + 1])) {
@@ -166,7 +174,6 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                             let limited = Self.limitRadiation(value, solarFactor: solar[i, step],
                                 next: next, solarNext: solar[i, step + 1])
                             if limited < value { states[stateIndex].limited += 1 }
-                            let previous = step > 0 ? source[index - 1] : .nan
                             if let failure = states[stateIndex].validation.observe(value: limited,
                                 previous: previous, next: next, solarFactor: solar[i, step]) {
                                 let coordinates = grid.getCoordinates(gridpoint: locations[i])
@@ -251,6 +258,23 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
             }
             return nil
         }
+    }
+
+    /// Negative observations are invalid. Prefer the next original KT, falling back to
+    /// the previous one. Leave unreconstructable observations for validation to reject.
+    static func reconstructNegative(_ value: Float, previous: Float, next: Float,
+                                    solarPrevious: Float, solarCurrent: Float, solarNext: Float) -> Float? {
+        guard value < 0, solarCurrent.isFinite else { return nil }
+        if isDark(solarFactor: solarCurrent) { return 0 }
+        for (observation, solar) in [(next, solarNext), (previous, solarPrevious)] {
+            guard observation.isFinite, observation >= 0, solar.isFinite,
+                  !isDark(solarFactor: solar) else { continue }
+            let kt = observation / (solar * Zensun.solarConstant)
+            guard kt.isFinite, kt <= 0.9 else { continue }
+            let result = kt * solarCurrent * Zensun.solarConstant
+            if result.isFinite { return result }
+        }
+        return nil
     }
 
     /// Replace radiation above 90% of extraterrestrial radiation using the next observed KT.
