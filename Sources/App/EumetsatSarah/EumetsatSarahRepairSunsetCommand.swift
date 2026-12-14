@@ -166,9 +166,15 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                             let limited = Self.limitRadiation(value, solarFactor: solar[i, step],
                                 next: next, solarNext: solar[i, step + 1])
                             if limited < value { states[stateIndex].limited += 1 }
-                            states[stateIndex].validation.observe(value: limited,
-                                previous: step > 0 ? source[index - 1] : .nan,
-                                next: next, solarFactor: solar[i, step])
+                            let previous = step > 0 ? source[index - 1] : .nan
+                            if let failure = states[stateIndex].validation.observe(value: limited,
+                                previous: previous, next: next, solarFactor: solar[i, step]) {
+                                let coordinates = grid.getCoordinates(gridpoint: locations[i])
+                                let timestamp = start.add(step * domain.dtSeconds)
+                                let solarPrevious = step > 0 ? solar[i, step - 1] : .nan
+                                let toa = max(solar[i, step], 0) * Zensun.solarConstant
+                                logger.warning("SARAH validation sample reason=\(failure.rawValue) file=\(state.file) location=\(locations[i]) lat=\(coordinates.latitude) lon=\(coordinates.longitude) time=\(timestamp.iso8601_YYYY_MM_dd_HH_mm)Z step=\(step) previous=\(previous) original=\(source[index]) corrected=\(limited) next=\(next) solar_previous=\(solarPrevious) solar_current=\(solar[i, step]) solar_next=\(solar[i, step + 1]) toa_wm2=\(toa)")
+                            }
                             output.append(limited)
                         }
                     }
@@ -183,7 +189,7 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
         // may remain NaN, but holes adjacent to an observation must not be published.
         for state in states {
             let check = state.validation
-            logger.info("Validation \(state.file): missing=\(check.missing), missing_with_neighbours=\(check.missingWithNeighbours), above_toa=\(check.aboveToa), invalid=\(check.invalid)")
+            logger.info("Validation \(state.file): missing=\(check.missing), missing_with_neighbours=\(check.missingWithNeighbours), above_toa=\(check.aboveToa), invalid=\(check.invalid), diagnostic_limit_per_category=\(ValidationSummary.diagnosticLimit)")
         }
         guard states.allSatisfy({ !$0.validation.hasFailures }) else {
             throw Abort(.unprocessableEntity, reason: "SARAH validation failed; corrected files were not replaced. See validation counts above.")
@@ -208,6 +214,14 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
     /// Validate generated values against their original adjacent observations and the
     /// interval's top-of-atmosphere radiation. Entirely unobserved areas may stay missing.
     struct ValidationSummary {
+        enum Failure: String {
+            case missingWithNeighbours = "missing_with_neighbours"
+            case aboveToa = "above_toa"
+            case invalid
+        }
+
+        // Separate limits ensure frequent missing samples do not hide rare invalid values.
+        static let diagnosticLimit = 20
         var missing = 0
         var missingWithNeighbours = 0
         var aboveToa = 0
@@ -215,17 +229,27 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
 
         var hasFailures: Bool { missingWithNeighbours > 0 || aboveToa > 0 || invalid > 0 }
 
-        mutating func observe(value: Float, previous: Float, next: Float, solarFactor: Float) {
+        /// Count every failure; return a category for the first diagnosticLimit examples
+        /// of each category, per file. Entirely unobserved areas are counted but not logged.
+        @discardableResult
+        mutating func observe(value: Float, previous: Float, next: Float, solarFactor: Float) -> Failure? {
             if value.isNaN {
                 missing += 1
-                if previous.isFinite || next.isFinite { missingWithNeighbours += 1 }
-                return
+                if previous.isFinite || next.isFinite {
+                    missingWithNeighbours += 1
+                    return missingWithNeighbours <= Self.diagnosticLimit ? .missingWithNeighbours : nil
+                }
+                return nil
             }
             guard value.isFinite, value >= 0, solarFactor.isFinite else {
                 invalid += 1
-                return
+                return invalid <= Self.diagnosticLimit ? .invalid : nil
             }
-            if value > max(solarFactor, 0) * Zensun.solarConstant { aboveToa += 1 }
+            if value > max(solarFactor, 0) * Zensun.solarConstant {
+                aboveToa += 1
+                return aboveToa <= Self.diagnosticLimit ? .aboveToa : nil
+            }
+            return nil
         }
     }
 

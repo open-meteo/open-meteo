@@ -225,6 +225,28 @@ import Testing
         #expect(check.invalid == 2)
     }
 
+    @Test func validationDiagnosticsAreBoundedPerCategory() {
+        var check = EumetsatSarahRepairSunsetCommand.ValidationSummary()
+        #expect(check.observe(value: .nan, previous: .nan, next: .nan, solarFactor: 0.1) == nil)
+        #expect(check.observe(value: 0, previous: 0, next: 0, solarFactor: 0) == nil)
+        let limit = EumetsatSarahRepairSunsetCommand.ValidationSummary.diagnosticLimit
+        for index in 0..<(limit + 5) {
+            let failure = check.observe(value: .nan, previous: 0, next: .nan, solarFactor: 0.1)
+            #expect(failure == (index < limit ? .missingWithNeighbours : nil))
+        }
+        // These rare errors must still be logged after the missing-value budget is exhausted.
+        for index in 0..<(limit + 5) {
+            let invalid = check.observe(value: -1, previous: 0, next: 0, solarFactor: 0.1)
+            let aboveToa = check.observe(value: 200, previous: 0, next: 0, solarFactor: 0.1)
+            #expect(invalid == (index < limit ? .invalid : nil))
+            #expect(aboveToa == (index < limit ? .aboveToa : nil))
+        }
+        #expect(check.missing == limit + 6)
+        #expect(check.missingWithNeighbours == limit + 5)
+        #expect(check.invalid == limit + 5 && check.aboveToa == limit + 5)
+        #expect(check.hasFailures)
+    }
+
     @Test func correctedOutputPaths() {
         for variable in ["shortwave_radiation", "direct_radiation"] {
             for name in ["year_2020.om", "chunk_12345.om"] {
