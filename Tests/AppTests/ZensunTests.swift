@@ -541,24 +541,44 @@ import Testing
         #expect(arraysEqual(endpoint, [0, 0], accuracy: 0.01))
     }
 
+    @Test func gTIFiveMinutesOfDaylight() {
+        let end = Timestamp(2026, 3, 20, 6)
+        let longitude = 1.25 - 15 * end.getSunEquationOfTime()
+        let time = TimerangeDt(start: end, nTime: 1, dtSeconds: 3600)
+        let flat = Zensun.calculateTiltedIrradiance(directRadiation: [1], diffuseRadiation: [2], tilt: 0, azimuth: 0, latitude: 0, longitude: longitude, timerange: time, convertBackwardsToInstant: false)
+        #expect(arraysEqual(flat, [3], accuracy: 0.001))
+        let tracker = Zensun.calculateTiltedIrradiance(directRadiation: [1], diffuseRadiation: [0], tilt: .nan, azimuth: .nan, latitude: 0, longitude: longitude, timerange: time, convertBackwardsToInstant: false)
+        // Mean DNI plus ground reflection over the five sunlit minutes.
+        #expect(arraysEqual(tracker, [19.20587], accuracy: 0.001))
+    }
+
+    @Test func gTIInstantOrientation() {
+        let time = TimerangeDt(start: Timestamp(2026, 6, 26, 5), nTime: 1, dtSeconds: 3600)
+        let flat = Zensun.calculateTiltedIrradiance(directRadiation: [73], diffuseRadiation: [0], tilt: 0, azimuth: 0, latitude: 52.528915, longitude: 13.423877, timerange: time, convertBackwardsToInstant: true)
+        #expect(arraysEqual(flat, [114.17601], accuracy: 0.01))
+        let west = Zensun.calculateTiltedIrradiance(directRadiation: [73], diffuseRadiation: [0], tilt: 90, azimuth: 90, latitude: 52.528915, longitude: 13.423877, timerange: time, convertBackwardsToInstant: true)
+        // The west-facing panel receives only ground reflection in the morning.
+        #expect(arraysEqual(west, [11.4176], accuracy: 0.01))
+    }
+
     @Test func gTI() {
         let directRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 680.0, 681.0, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let diffuseRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 130.0, 118.0, 224.0, 315.0, 316.0, 318.0, 280.0, 215.0, 139.0, 40.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let time = TimerangeDt(start: Timestamp(2022, 7, 31), nTime: 24, dtSeconds: 3600)
         let gti = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation, diffuseRadiation: diffuseRadiation, tilt: 45, azimuth: 0, latitude: -22.5, longitude: 17, timerange: time, convertBackwardsToInstant: false)
-        #expect(arraysEqual(gti, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.9707108, 118.167114, 113.10868, 211.9621, 336.0515, 361.00406, 362.58548, 300.82724, 202.34702, 130.68182, 37.861877, 0.9707107, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(gti, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.9707106, 118.167114, 113.10868, 217.39041, 338.0004, 363.4627, 365.03726, 302.6463, 206.48637, 130.68184, 37.86188, 0.9707107, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         let gtiInstant = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation, diffuseRadiation: diffuseRadiation, tilt: 45, azimuth: 0, latitude: -22.5, longitude: 17, timerange: time, convertBackwardsToInstant: true)
-        #expect(arraysEqual(gtiInstant, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.795708, 173.61362, 136.74342, 235.82225, 354.7455, 365.43063, 352.53616, 279.27585, 176.0145, 100.48777, 18.381063, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(gtiInstant, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.31782, 174.72928, 137.58675, 259.9743, 369.8834, 370.89594, 348.25238, 265.66455, 175.45891, 99.738594, 17.770151, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         let gtiTrackHorizontal = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation, diffuseRadiation: diffuseRadiation, tilt: 45, azimuth: .nan, latitude: -22.5, longitude: 17, timerange: time, convertBackwardsToInstant: false)
-        #expect(arraysEqual(gtiTrackHorizontal, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 69.10773, 562.70105, 797.77844, 1038.7473, 1185.6353, 1205.2142, 1210.2856, 1106.8444, 939.80383, 752.5834, 385.76602, 31.77107, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(gtiTrackHorizontal, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 78.795265, 561.9548, 796.83777, 1037.8748, 1185.117, 1205.1359, 1210.1901, 1106.3274, 939.0095, 751.7181, 385.1746, 36.500355, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         let gtiTrackVertical = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation, diffuseRadiation: diffuseRadiation, tilt: .nan, azimuth: 0, latitude: -22.5, longitude: 17, timerange: time, convertBackwardsToInstant: false)
-        #expect(arraysEqual(gtiTrackVertical, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.9056834, 98.515854, 108.27706, 206.66702, 316.56372, 418.15967, 417.75742, 277.57715, 196.47887, 122.20553, 34.23313, 0.90512145, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(gtiTrackVertical, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.9075619, 99.19672, 108.38621, 206.78061, 327.30817, 420.6369, 420.2727, 289.68228, 196.6043, 122.39961, 34.364075, 0.9068162, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         let gtiBiAxialTracking = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation, diffuseRadiation: diffuseRadiation, tilt: .nan, azimuth: .nan, latitude: -22.5, longitude: 17, timerange: time, convertBackwardsToInstant: false)
-        #expect(arraysEqual(gtiBiAxialTracking, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 90.13215, 624.1415, 838.312, 1045.3708, 1184.8297, 1209.3428, 1214.2375, 1106.0839, 945.6867, 787.81964, 448.48267, 41.57647, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(gtiBiAxialTracking, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 96.844925, 624.82227, 838.4215, 1045.484, 1184.8881, 1209.3486, 1214.2448, 1106.1366, 945.81226, 788.01404, 448.6136, 44.57172, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
     }
 
     @Test func diffuseRadiation() {

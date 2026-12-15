@@ -93,50 +93,84 @@ extension Zensun {
             if horizontal.isNaN { return .nan }
             guard horizontal > 0 else { return 0 }
 
-            let dec = Double(timestamp.getSunDeclination()) * radians
-            let a = sin(lat) * sin(dec)
-            let b = cos(lat) * cos(dec)
-            let hour = Double(timestamp.hourWithFraction) - 12 + Double(timestamp.getSunEquationOfTime())
-            let end = ((15 * hour + Double(longitude)) * radians).remainder(dividingBy: 2 * .pi)
-            let start = end - width
-            // A rounded horizontal input can imply an unphysical beam when only
-            // a fraction of the interval is sunlit. Bound the beam before applying
-            // the 87° zenith correction, so the result tends to zero at the horizon.
-            let radius = Double(timestamp.getSunRadius())
-            let maximumBeam = Double(solarConstant) / (radius * radius)
+            let sun = SolarBeamInterval(timestamp: timestamp, latitude: lat, longitude: Double(longitude) * radians, width: width)
             if output != .meanDNI {
-                let mu = a + b * cos(end)
-                guard mu > 0 else { return 0 }
-                let factor = dniInstantFactor(a: a, b: b, start: start, end: end, mu: mu)
-                let beam = min(Double(horizontal) * factor, maximumBeam)
-                // Project the beam once. The low-sun divisor only applies when recovering DNI.
-                let direct = beam * mu
-                return Float(output == .instantHorizontal ? direct : direct / max(mu, cutoff))
+                guard sun.mu > 0 else { return 0 }
+                let direct = sun.instantBeam(horizontal) * sun.mu
+                return Float(output == .instantHorizontal ? direct : direct / max(sun.mu, cutoff))
             }
 
-            let projection = positiveSolarIntegral(a: a, b: b, start: start, end: end)
+            let projection = sun.projection
             guard projection > 0 else { return 0 }
-
             // z / max(z, c) = (z - max(z - c, 0)) / c. Double precision
             // avoids cancellation when subtracting the two nearly equal integrals.
-            let excess = positiveSolarIntegral(a: a - cutoff, b: b, start: start, end: end)
+            let excess = positiveSolarIntegral(a: sun.a - cutoff, b: sun.b, start: sun.start, end: sun.end)
             let normal = (projection - excess) / cutoff
-            let beam = min(Double(horizontal) * width / projection, maximumBeam)
-            return Float(beam * normal / width)
+            return Float(sun.meanBeam(horizontal, projection: projection) * normal / width)
         }
     }
 
-    /// For a direct beam B(h) = k T(h), the input is the mean of mu(h) B(h).
-    /// Eliminate k with the horizontal integral, then evaluate B at the endpoint.
-    private static func dniInstantFactor(a: Double, b: Double, start: Double, end: Double, mu: Double) -> Double {
-        let daylight = a >= b ? Double.pi : acos(-a / b)
-        var integral = directHorizontalIntegral(a: a, b: b, from: max(start, -daylight), to: end)
-        if start < -.pi {
-            integral += directHorizontalIntegral(a: a, b: b, from: max(start + 2 * .pi, -daylight), to: daylight)
+    /// Common geometry and beam normalization for horizontal, normal and tilted irradiance.
+    struct SolarBeamInterval {
+        let declination: Double
+        let a, b, start, end, width, mu, maximumBeam: Double
+
+        init(timestamp: Timestamp, latitude: Double, longitude: Double, width: Double) {
+            let radians = Double.pi / 180
+            declination = Double(timestamp.getSunDeclination()) * radians
+            a = sin(latitude) * sin(declination)
+            b = cos(latitude) * cos(declination)
+            let hour = Double(timestamp.hourWithFraction) - 12 + Double(timestamp.getSunEquationOfTime())
+            end = (15 * hour * radians + longitude).remainder(dividingBy: 2 * .pi)
+            start = end - width
+            self.width = width
+            mu = a + b * cos(end)
+            let radius = Double(timestamp.getSunRadius())
+            maximumBeam = Double(solarConstant) / (radius * radius)
         }
-        guard integral > 0 else { return 0 }
-        let endpoint = directHorizontalProfile(mu) / mu
-        return endpoint * (end - start) / integral
+
+        var projection: Double {
+            positiveSolarIntegral(a: a, b: b, start: start, end: end)
+        }
+
+        // Cap the inferred beam before the low-sun correction. Rounding can imply
+        // an unphysical intensity when only a fraction of the interval is sunlit.
+        func meanBeam(_ horizontal: Float, projection: Double) -> Double {
+            min(Double(horizontal) * width / projection, maximumBeam)
+        }
+
+        /// Normalize the Meinel profile to the horizontal input and evaluate it at the endpoint.
+        func instantBeam(_ horizontal: Float) -> Double {
+            guard mu > 0, horizontal > 0 else { return 0 }
+            let integral = daylightIntegral { angle in
+                directHorizontalProfile(a + b * cos(angle))
+            }
+            guard integral > 0 else { return 0 }
+            let endpoint = directHorizontalProfile(mu) / mu
+            return min(Double(horizontal) * endpoint * width / integral, maximumBeam)
+        }
+
+        /// Include the previous sunset when the interval crosses solar midnight.
+        func daylightIntegral(splitAtCutoff: Bool = false, _ integrand: (Double) -> Double) -> Double {
+            guard a + b > 0 else { return 0 }
+            let limit = a >= b ? Double.pi : acos(-a / b)
+            let current = integrate(from: max(start, -limit), to: min(end, limit), splitAtCutoff: splitAtCutoff, integrand)
+            guard start < -.pi else { return current }
+            return current + integrate(from: max(start + 2 * .pi, -limit), to: limit, splitAtCutoff: splitAtCutoff, integrand)
+        }
+
+        // The low-sun cap changes slope at 3° on a tracking panel. Integrate
+        // each side separately so a short sunrise segment keeps its full weight.
+        private func integrate(from lo: Double, to hi: Double, splitAtCutoff: Bool, _ integrand: (Double) -> Double) -> Double {
+            let cutoff = sin(3 * Double.pi / 180)
+            guard splitAtCutoff, abs(cutoff - a) < b else {
+                return solarQuadrature(from: lo, to: hi, integrand: integrand)
+            }
+            let limit = acos((cutoff - a) / b)
+            return solarQuadrature(from: lo, to: min(hi, -limit), integrand: integrand)
+                + solarQuadrature(from: max(lo, -limit), to: min(hi, limit), integrand: integrand)
+                + solarQuadrature(from: max(lo, limit), to: hi, integrand: integrand)
+        }
     }
 
     /// Meinel & Meinel (1976) direct-beam transmission with relative air mass 1/mu,
@@ -147,14 +181,14 @@ extension Zensun {
     }
 
     /// Three-point Gauss-Legendre quadrature over the sunlit hour angles.
-    private static func directHorizontalIntegral(a: Double, b: Double, from lo: Double, to hi: Double) -> Double {
+    private static func solarQuadrature(from lo: Double, to hi: Double, integrand: (Double) -> Double) -> Double {
         guard hi > lo else { return 0 }
         let center = (lo + hi) * 0.5
         let halfWidth = (hi - lo) * 0.5
         let offset = halfWidth * sqrt(3.0 / 5.0)
-        let left = directHorizontalProfile(a + b * cos(center - offset))
-        let middle = directHorizontalProfile(a + b * cos(center))
-        let right = directHorizontalProfile(a + b * cos(center + offset))
+        let left = integrand(center - offset)
+        let middle = integrand(center)
+        let right = integrand(center + offset)
         return halfWidth * (5 * (left + right) + 8 * middle) / 9
     }
 
