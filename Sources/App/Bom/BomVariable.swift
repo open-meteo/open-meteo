@@ -164,8 +164,10 @@ enum BomVariable: String, CaseIterable, GenericVariableMixable, GenericVariable 
             return .backwards_sum
         case .wind_gusts_10m:
             return .hermite(bounds: 0...10e9)
-        case .shortwave_radiation, .direct_radiation:
+        case .shortwave_radiation:
             return .solar_backwards_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_averaged
         case .visibility:
             return .linear
         case .snowfall_water_equivalent:

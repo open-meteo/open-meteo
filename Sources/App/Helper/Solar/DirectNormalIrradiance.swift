@@ -175,7 +175,7 @@ extension Zensun {
 
     /// Meinel & Meinel (1976) direct-beam transmission with relative air mass 1/mu,
     /// projected onto a horizontal surface. Only the shape within the interval is used.
-    private static func directHorizontalProfile(_ mu: Double) -> Double {
+    static func directHorizontalProfile(_ mu: Double) -> Double {
         guard mu > 0 else { return 0 }
         return mu * pow(0.7, pow(1 / mu, 0.678))
     }

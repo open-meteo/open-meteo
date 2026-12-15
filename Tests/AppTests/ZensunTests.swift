@@ -276,6 +276,45 @@ import Testing
         #expect((e3 * 60).isApproximatelyEqual(to: -3.9086208, absoluteTolerance: 0.02))
     }
 
+    @Test func directSolarInterpolation() {
+        let latitude: Float = 52.528915
+        let longitude: Float = 13.423877
+        let hourly = TimerangeDt(start: Timestamp(2026, 6, 26, 4), nTime: 3, dtSeconds: 3600)
+        let fine = TimerangeDt(start: Timestamp(2026, 6, 26, 3, 15), nTime: 12, dtSeconds: 900)
+        let direct: [Float] = [10, 73, 184]
+        let type = IconSurfaceVariable.direct_radiation.interpolation
+        let values = direct.interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: latitude, longitude: longitude, scalefactor: 1)
+        #expect(arraysEqual(values, [0.7176557, 4.6440487, 12.153393, 22.484903, 44.32474, 62.350586, 82.10246, 103.222206, 143.833, 170.20892, 197.24826, 224.70981], accuracy: 0.01))
+        #expect(arraysEqual(values.aggregate(type: type, timeOld: fine, timeNew: hourly), direct))
+
+        let partial = TimerangeDt(start: Timestamp(2026, 6, 26, 4, 30), nTime: 3, dtSeconds: 900)
+        let subset = direct.interpolate(type: type, timeOld: hourly, timeNew: partial, latitude: latitude, longitude: longitude, scalefactor: 1)
+        #expect(arraysEqual(subset, Array(values[5...7])))
+        let grid = RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: longitude, dx: 1, dy: 1)
+        var model: [Float] = [.nan, .nan, .nan, 10, .nan, .nan, .nan, 73, .nan, .nan, .nan, 184]
+        model.interpolateInplace(type: type, time: fine, grid: grid, locationRange: 0..<1)
+        #expect(arraysEqual(model, [0.6568618, 4.3559294, 11.858592, 23.128616, 42.725273, 60.924503, 82.0329, 106.31732, 140.30963, 169.48643, 198.80766, 227.39627], accuracy: 0.01))
+        #expect(arraysEqual(model.mean(by: 4), direct))
+
+        var weak: [Float] = [.nan, .nan, .nan, 1, .nan, .nan, .nan, 0, .nan, .nan, .nan, 184]
+        weak.interpolateInplace(type: type, time: fine, grid: grid, locationRange: 0..<1)
+        #expect(arraysEqual(weak.mean(by: 4), [1, 0, 184]))
+
+        var satellite: [Float] = [1, 4, 11, 24, .nan, .nan, .nan, 110, 137, 167, 199, 232]
+        satellite.interpolateInplace(type: DwdSisVariable.direct_radiation.interpolation, time: fine, grid: grid, locationRange: 0..<1)
+        #expect(arraysEqual(satellite, [1.0, 4.0, 11.0, 24.0, 47.39931, 67.36781, 90.228676, 110.0, 137.0, 167.0, 199.0, 232.0], accuracy: 0.01))
+    }
+
+    @Test func directInterpolationCrossingHour() {
+        let hourly = TimerangeDt(start: Timestamp(2026, 6, 26, 10), nTime: 2, dtSeconds: 3600)
+        let fine = TimerangeDt(start: Timestamp(2026, 6, 26, 9, 40), nTime: 3, dtSeconds: 2400)
+        let type = IconSurfaceVariable.direct_radiation.interpolation
+        let values = [Float(600), 700].interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 52, longitude: 13, scalefactor: 1)
+        #expect(abs(values.mean() - 650) < 0.001)
+        let missing = [Float.nan, 700].interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 52, longitude: 13, scalefactor: 1)
+        #expect(arraysEqual(missing, [.nan, .nan, values[2]]))
+    }
+
     @Test func solarInterpolation() {
         let samples = 4
         let directRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 680.0, 681.0, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

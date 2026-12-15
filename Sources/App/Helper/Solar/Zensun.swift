@@ -109,6 +109,23 @@ public enum Zensun {
             return integral > 0 ? mean * endpoint * (upper - lower) / integral : 0
         }
 
+        /// Project the same Meinel beam as instantaneous DNI onto each sunlit interval.
+        var directClearSky: Float {
+            let (first, second) = daylight()
+            return directIntegral(first) + directIntegral(second)
+        }
+
+        private func directIntegral(_ interval: Range<Float>?) -> Float {
+            guard let interval else { return 0 }
+            let center = (interval.lowerBound + interval.upperBound) * 0.5 - longitude
+            let halfWidth = (interval.upperBound - interval.lowerBound) * 0.5
+            let offset = halfWidth * 0.77459667
+            let left = directHorizontalProfile(Double(a + b * cos(center - offset)))
+            let middle = directHorizontalProfile(Double(a + b * cos(center)))
+            let right = directHorizontalProfile(Double(a + b * cos(center + offset)))
+            return halfWidth * Float((5 * (left + right) + 8 * middle) / 9)
+        }
+
         var clearSky: Float {
             let (first, second) = daylight()
             return clearSkyIntegral(first) + clearSkyIntegral(second)

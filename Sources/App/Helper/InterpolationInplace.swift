@@ -45,6 +45,10 @@ extension Array where Element == Float {
             interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: locationRange, missingValuesAreBackwardsAveraged: true)
         case .solar_backwards_missing_not_averaged:
             interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: locationRange, missingValuesAreBackwardsAveraged: false)
+        case .solar_direct_backwards_averaged:
+            interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: locationRange, missingValuesAreBackwardsAveraged: true, direct: true)
+        case .solar_direct_backwards_missing_not_averaged:
+            interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: locationRange, missingValuesAreBackwardsAveraged: false, direct: true)
         case .backwards_sum:
             interpolateInplaceBackwards(nTime: time.count, isSummation: true)
         case .backwards, .backwards_max:
@@ -247,7 +251,7 @@ extension Array where Element == Float {
     ///
     /// If `missingValuesAreBackwardsAveraged` is set, it is assumed that values after missing data is properly averaged over the missing time-steps.
     /// `true` for weather model data. `false` for satellite data and other measurements
-    mutating func interpolateInplaceSolarBackwards(time: TimerangeDt, grid: any Gridable, locationRange: some RandomAccessCollection<Int>, missingValuesAreBackwardsAveraged: Bool) {
+    mutating func interpolateInplaceSolarBackwards(time: TimerangeDt, grid: any Gridable, locationRange: some RandomAccessCollection<Int>, missingValuesAreBackwardsAveraged: Bool, direct: Bool = false) {
         let nTime = time.count
         precondition(nTime <= self.count)
         precondition(self.count % nTime == 0)
@@ -344,7 +348,7 @@ extension Array where Element == Float {
             guard needsInterpolation else { continue }
             let (lat, lon) = grid.getCoordinates(gridpoint: gridpoint)
             // Each location owns its lazy cache, shared across its ensemble members.
-            var solar = ClearSkySolarFactorCache(sun: sun, latitude: lat, longitude: lon)
+            var solar = ClearSkySolarFactorCache(sun: sun, latitude: lat, longitude: lon, direct: direct)
 
             for member in 0..<nMembers {
                 let l = location * nMembers + member
@@ -399,6 +403,16 @@ extension Array where Element == Float {
 
                     /// solAvgC is an average of the solar factor from posB until posC
                     let solAvgC = missingValuesAreBackwardsAveraged ? solar.mean(posB + 1 - sLow ..< posC + 1 - sLow) : solC
+
+                    // A weak direct signal cannot reliably constrain a spline. Distribute
+                    // its energy over the sunlit steps without borrowing brighter neighbours.
+                    if direct && missingValuesAreBackwardsAveraged && (C <= 5 || solAvgC <= radMinium) {
+                        for step in t...posC {
+                            let weight = solar.factor(step - sLow)
+                            self[l * nTime + step] = solAvgC > 0 ? (weight / solAvgC) * Swift.max(0, C) : 0
+                        }
+                        continue
+                    }
 
                     /// clearness index at point C. At low radiation levels it is impossible to estimate KT indices, set to NaN
                     let ktC = solAvgC <= radMinium || C <= 0 ? .nan : Swift.min(C / solAvgC, radLimit)
@@ -474,21 +488,22 @@ private struct ClearSkySolarFactorCache {
     typealias Sun = (step: Zensun.SolarIntegral.Step, denominator: Float)
     private let sun: [Sun]
     private let location: Zensun.SolarIntegral.Location
+    private let direct: Bool
     private var cache: [Float]
 
-    init(sun: [Sun], latitude: Float, longitude: Float) {
+    init(sun: [Sun], latitude: Float, longitude: Float, direct: Bool) {
+        self.direct = direct
         self.sun = sun
         self.location = Zensun.SolarIntegral.Location(latitude: latitude, longitude: longitude)
         self.cache = [Float](repeating: .nan, count: sun.count)
     }
 
-    // Haurwitz clear-sky factor integrated over the timestep. Keep the same
-    // sunrise/sunset clipping and quadrature as Zensun's bulk helper.
+    // Normalize the daylight integral by the full step, including any darkness.
     mutating func factor(_ index: Int) -> Float {
         if !cache[index].isNaN { return cache[index] }
         let geometry = sun[index]
         let solar = Zensun.SolarIntegral(location: location, step: geometry.step)
-        let value = solar.clearSky / geometry.denominator
+        let value = (direct ? solar.directClearSky : solar.clearSky) / geometry.denominator
         cache[index] = value
         return value
     }

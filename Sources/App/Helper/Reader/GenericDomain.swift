@@ -156,6 +156,11 @@ enum ReaderInterpolation {
     /// This happens with satellite data and missing time steps
     case solar_backwards_missing_not_averaged
 
+    /// Direct horizontal flux uses the Meinel profile. The two cases preserve
+    /// the same model and satellite gap semantics as the solar modes above.
+    case solar_direct_backwards_averaged
+    case solar_direct_backwards_missing_not_averaged
+
     /// Take the next hour, and devide by `dt` to preserve sums like precipitation
     case backwards_sum
 
@@ -174,6 +179,8 @@ enum ReaderInterpolation {
             return 2
         case .solar_backwards_averaged, .solar_backwards_missing_not_averaged:
             return 2
+        case .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged:
+            return 1
         case .backwards_sum, .backwards_max, .backwards:
             return 1
         }

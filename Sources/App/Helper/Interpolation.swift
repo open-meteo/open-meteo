@@ -12,11 +12,63 @@ extension Array where Element == Float {
             return interpolateHermite(timeOld: timeOld, timeNew: timeNew, scalefactor: scalefactor, bounds: bounds)
         case .solar_backwards_averaged, .solar_backwards_missing_not_averaged:
             return interpolateSolarBackwards(timeOld: timeOld, timeNew: timeNew, latitude: latitude, longitude: longitude, scalefactor: scalefactor)
+        case .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged:
+            return interpolateDirectRadiation(timeOld: timeOld, timeNew: timeNew, latitude: latitude, longitude: longitude)
         case .backwards_sum:
             return backwardsSum(timeOld: timeOld, timeNew: timeNew)
         case .backwards, .backwards_max:
             return backwards(timeOld: timeOld, timeNew: timeNew, scalefactor: scalefactor)
         }
+    }
+
+    /// Distribute each direct horizontal mean according to its sunlit Meinel profile.
+    /// Normalize over the complete source interval even for a partial output request.
+    /// Keep fractional watts so aggregating the shorter steps recovers the input mean.
+    private func interpolateDirectRadiation(timeOld: TimerangeDt, timeNew: TimerangeDt, latitude: Float, longitude: Float) -> [Float] {
+        let location = Zensun.SolarIntegral.Location(latitude: latitude, longitude: longitude)
+        let dt = timeNew.dtSeconds
+        let sourceDt = timeOld.dtSeconds
+        let start = timeNew.range.lowerBound.timeIntervalSince1970 - dt
+        guard timeNew.count > 0 else { return [] }
+        let end = start + timeNew.count * dt
+        var output = [Float](repeating: 0, count: timeNew.count)
+        var weights = [Float]()
+        weights.reserveCapacity(sourceDt / dt + 2)
+        for (mean, timestamp) in zip(self, timeOld) {
+            let hi = timestamp.timeIntervalSince1970
+            let lo = hi - sourceDt
+            guard hi > start, lo < end else { continue }
+
+            // Split at output boundaries, including intervals straddling two input steps.
+            let offset = (lo - start).moduloPositive(dt)
+            let first = (lo - start - offset) / dt
+            if mean.isNaN {
+                let last = (hi - 1 - start) / dt
+                for i in Swift.max(first, 0)...Swift.min(last, output.count - 1) {
+                    output[i] = .nan
+                }
+                continue
+            }
+            guard mean > 0 else { continue }
+            var lower = lo
+            var upper = Swift.min(lo + dt - offset, hi)
+            var sum: Float = 0
+            weights.removeAll(keepingCapacity: true)
+            while lower < hi {
+                let step = Zensun.SolarIntegral.Step(Timestamp(upper), dtSeconds: upper - lower)
+                let weight = Zensun.SolarIntegral(location: location, step: step).directClearSky
+                weights.append(weight)
+                sum += weight
+                lower = upper
+                upper = Swift.min(upper + dt, hi)
+            }
+            guard sum > 0 else { continue }
+            let scale = mean * Float(sourceDt) / Float(dt)
+            for (index, weight) in weights.enumerated() where output.indices.contains(first + index) {
+                output[first + index] += (weight / sum) * scale
+            }
+        }
+        return output
     }
 
     func interpolateSolarBackwards(timeOld timeLow: TimerangeDt, timeNew time: TimerangeDt, latitude: Float, longitude: Float, scalefactor: Float) -> [Float] {
