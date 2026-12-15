@@ -496,6 +496,43 @@ import Testing
         #expect(arraysEqual(dni, [324.3304, 192.23535, 19.107323], accuracy: 0.01))
     }
 
+    @Test func dniFiveMinutesOfDaylight() {
+        // At the equator, 1.25° of hour angle places sunrise at 05:55 or sunset at 18:05.
+        // The same horizontal energy averages 1 W/m² over the hour and 12 W/m² over five minutes.
+        for sunrise in [true, false] {
+            let end = Timestamp(2026, 3, 20, sunrise ? 6 : 19)
+            let longitude = (sunrise ? Float(1.25) : -1.25) - 15 * end.getSunEquationOfTime()
+            let hour = TimerangeDt(start: end, nTime: 1, dtSeconds: 3600)
+            let daylight = TimerangeDt(start: sunrise ? end : end.add(-3300), nTime: 1, dtSeconds: 300)
+            let hourly = Zensun.calculateBackwardsDNI(directRadiation: [1], latitude: 0, longitude: longitude, timerange: hour)
+            let sunlit = Zensun.calculateBackwardsDNI(directRadiation: [12], latitude: 0, longitude: longitude, timerange: daylight)
+            #expect(arraysEqual(hourly, [19.10732], accuracy: 0.001))
+            #expect(arraysEqual(sunlit, [229.28787], accuracy: 0.001))
+            #expect(abs(hourly[0] * 60 - sunlit[0] * 5) < 0.01)
+        }
+    }
+
+    @Test func dniAtHorizon() {
+        // At the equator, place sunrise one minute before 06:00 UTC.
+        // Even 1 W/m² exceeds the possible horizontal mean for that hour.
+        let end = Timestamp(2026, 3, 20, 6)
+        let longitude = 0.25 - 15 * end.getSunEquationOfTime()
+        let time = TimerangeDt(start: end.add(-3600), nTime: 2, dtSeconds: 3600)
+        let dni = Zensun.calculateBackwardsDNI(directRadiation: [1, 1], latitude: 0, longitude: longitude, timerange: time)
+        let instant = Zensun.calculateBackwardsDNI(directRadiation: [1, 1], latitude: 0, longitude: longitude, timerange: time, convertToInstant: true)
+        #expect(arraysEqual(dni, [0, 0.95895], accuracy: 0.01))
+        #expect(arraysEqual(instant, [0, 115.07391], accuracy: 0.01))
+
+        // Mirror the interval with sunset one minute after 18:00 UTC.
+        let evening = Timestamp(2026, 3, 20, 19)
+        let west = -0.25 - 15 * evening.getSunEquationOfTime()
+        let sunset = TimerangeDt(start: evening, nTime: 2, dtSeconds: 3600)
+        let mean = Zensun.calculateBackwardsDNI(directRadiation: [1, 1], latitude: 0, longitude: west, timerange: sunset)
+        let endpoint = Zensun.calculateBackwardsDNI(directRadiation: [1, 1], latitude: 0, longitude: west, timerange: sunset, convertToInstant: true)
+        #expect(arraysEqual(mean, [0.959, 0], accuracy: 0.01))
+        #expect(arraysEqual(endpoint, [0, 0], accuracy: 0.01))
+    }
+
     @Test func gTI() {
         let directRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 680.0, 681.0, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let diffuseRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 130.0, 118.0, 224.0, 315.0, 316.0, 318.0, 280.0, 215.0, 139.0, 40.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

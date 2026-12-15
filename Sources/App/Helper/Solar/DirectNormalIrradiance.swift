@@ -86,14 +86,17 @@ extension Zensun {
             let hour = Double(timestamp.hourWithFraction) - 12 + Double(timestamp.getSunEquationOfTime())
             let end = ((15 * hour + Double(longitude)) * radians).remainder(dividingBy: 2 * .pi)
             let start = end - width
+            // A rounded horizontal input can imply an unphysical beam when only
+            // a fraction of the interval is sunlit. Bound the beam before applying
+            // the 87° zenith correction, so the result tends to zero at the horizon.
+            let radius = Double(timestamp.getSunRadius())
+            let maximumBeam = Double(solarConstant) / (radius * radius)
             if convertToInstant {
-                // Normalize the modelled horizontal profile to the measured interval mean.
-                // A single horizontal value cannot resolve changes in clouds within the step.
-                let factor = dniInstantFactor(a: a, b: b, start: start, end: end, cutoff: cutoff)
-                // Near sunrise a tiny sunlit fraction can amplify input rounding.
-                // Bound the result by extraterrestrial normal irradiance.
-                let radius = timestamp.getSunRadius()
-                return min(Float(Double(horizontal) * factor), solarConstant / (radius * radius))
+                let mu = a + b * cos(end)
+                guard mu > 0 else { return 0 }
+                let factor = dniInstantFactor(a: a, b: b, start: start, end: end, mu: mu)
+                let beam = min(Double(horizontal) * factor, maximumBeam)
+                return Float(beam * mu / max(mu, cutoff))
             }
 
             let projection = positiveSolarIntegral(a: a, b: b, start: start, end: end)
@@ -103,23 +106,21 @@ extension Zensun {
             // avoids cancellation when subtracting the two nearly equal integrals.
             let excess = positiveSolarIntegral(a: a - cutoff, b: b, start: start, end: end)
             let normal = (projection - excess) / cutoff
-            return Float(Double(horizontal) * normal / projection)
+            let beam = min(Double(horizontal) * width / projection, maximumBeam)
+            return Float(beam * normal / width)
         }
     }
 
     /// For a direct beam B(h) = k T(h), the input is the mean of mu(h) B(h).
     /// Eliminate k with the horizontal integral, then evaluate B at the endpoint.
-    private static func dniInstantFactor(a: Double, b: Double, start: Double, end: Double, cutoff: Double) -> Double {
-        let mu = a + b * cos(end)
-        guard mu > 0 else { return 0 }
+    private static func dniInstantFactor(a: Double, b: Double, start: Double, end: Double, mu: Double) -> Double {
         let daylight = a >= b ? Double.pi : acos(-a / b)
         var integral = directHorizontalIntegral(a: a, b: b, from: max(start, -daylight), to: end)
         if start < -.pi {
             integral += directHorizontalIntegral(a: a, b: b, from: max(start + 2 * .pi, -daylight), to: daylight)
         }
         guard integral > 0 else { return 0 }
-        // Match the 87° zenith limit used by calculateInstantDNI.
-        let endpoint = directHorizontalProfile(mu) / max(mu, cutoff)
+        let endpoint = directHorizontalProfile(mu) / mu
         return endpoint * (end - start) / integral
     }
 
