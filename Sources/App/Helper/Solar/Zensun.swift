@@ -16,10 +16,17 @@ public enum Zensun {
         let cosColatitude, cosSun, b, longitude, lower, upper: Float
         var a: Float { cosColatitude * cosSun }
 
-        /// Retain the interpolation limits for both clear-sky profiles.
+        /// Meinel and Haurwitz already include atmospheric attenuation. Their
+        /// scale can exceed the solar constant even for a physically valid flux.
         @inlinable static func clearnessIndex(_ value: Float, factor: Float) -> Float {
             guard factor > 5 / Zensun.solarConstant else { return .nan }
-            return min(value / factor, 0.95 * Zensun.solarConstant)
+            return value / factor
+        }
+
+        /// Extraterrestrial horizontal irradiance averaged over the full interval.
+        /// The denominator includes the squared Earth–Sun distance and step width.
+        @inline(__always) func horizontalLimit(denominator: Float) -> Float {
+            projection().value / denominator * Zensun.solarConstant
         }
 
         /// Build the quadratic Bézier control points once per source interval.

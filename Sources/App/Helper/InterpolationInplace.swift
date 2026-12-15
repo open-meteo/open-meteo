@@ -417,9 +417,34 @@ extension Array where Element == Float {
                         sum += value
                     }
                     // Preserve the original mean only for model averages above 5 W/m².
-                    if missingValuesAreBackwardsAveraged && C > 5 {
-                        let meanPreservationFactor = sum <= 5 ? 0 : C / sum * Float(width)
-                        for step in range { self[l * nTime + step] *= meanPreservationFactor }
+                    let preserveMean = missingValuesAreBackwardsAveraged && C > 5
+                    let scale = preserveMean ? (sum <= 5 ? 0 : C / sum * Float(width)) : 1
+                    // The Bézier curve cannot exceed its largest control point.
+                    let peak = Swift.max(spline.start, spline.control, spline.end)
+                    if peak * scale <= Zensun.solarConstant {
+                        if preserveMean {
+                            for step in range { self[offset + step] *= scale }
+                        }
+                        continue
+                    }
+
+                    var excess: Float = 0
+                    var spare: Float = 0
+                    for step in range {
+                        let value = self[offset + step] * scale
+                        let limit = solar.horizontalLimit(step - sLow)
+                        self[offset + step] = Swift.min(value, limit)
+                        excess += Swift.max(value - limit, 0)
+                        spare += Swift.max(limit - value, 0)
+                    }
+                    // Redistribute clipped energy in proportion to the remaining
+                    // capacity. Satellite gaps have no prescribed interval mean.
+                    if preserveMean && excess > 0 && spare > 0 {
+                        let fraction = Swift.min(excess / spare, 1)
+                        for step in range {
+                            let limit = solar.horizontalLimit(step - sLow)
+                            self[offset + step] += (limit - self[offset + step]) * fraction
+                        }
                     }
                 }
             }
@@ -450,6 +475,11 @@ private struct ClearSkySolarFactorCache {
         let value = solar.clearSkyIntegral(direct: direct) / geometry.denominator
         cache[index] = value
         return value
+    }
+
+    func horizontalLimit(_ index: Int) -> Float {
+        let geometry = sun[index]
+        return Zensun.SolarIntegral(location: location, step: geometry.step).horizontalLimit(denominator: geometry.denominator)
     }
 
     mutating func clearness(_ value: Float, end: Int, count: Int) -> Float {

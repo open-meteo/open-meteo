@@ -43,7 +43,11 @@ extension Array where Element == Float {
                 || (self[indexC].isNaN && t.timeIntervalSince1970 > boundary) {
                 return .nan
             }
-            let solar = location.clearSkyFactor(at: t, dtSeconds: dt, direct: direct)
+            let step = Zensun.SolarIntegral.Step(t, dtSeconds: dt)
+            let geometry = Zensun.SolarIntegral(location: location, step: step)
+            let radius = t.getSunRadius()
+            let denominator = radius * radius * step.width
+            let solar = geometry.clearSkyIntegral(direct: direct) / denominator
             guard solar > 0 else { return 0 }
 
             // Roll the four Hermite samples forward, skipping unused intervals after night.
@@ -79,14 +83,17 @@ extension Array where Element == Float {
                 ktD = !ktC.isNaN ? ktC : !ktB.isNaN ? ktB : ktA
             }
 
-            let h = Interpolations.hermite(A: ktA, B: ktB, C: ktC, D: ktD, fraction: fraction) * solar
-            if h < 0 && self[indexB] >= 0 && self[indexC] >= 0 {
-                /// Derivatives may trigger negative radiation, if values drop to fast. Fallback to linear interpolation
-                let linear = (ktB * (1 - fraction) + ktC * fraction) * solar
-                return roundf(linear * scalefactor) / scalefactor
+            var kt = Interpolations.hermite(A: ktA, B: ktB, C: ktC, D: ktD, fraction: fraction)
+            if kt < 0 && self[indexB] >= 0 && self[indexC] >= 0 {
+                // Fall back to linear interpolation if the cubic undershoots.
+                kt = ktB * (1 - fraction) + ktC * fraction
             }
-            /// adjust it to scalefactor, otherwise interpolated values show more level of detail
-            return roundf(h * scalefactor) / scalefactor
+            var radiation = kt * solar
+            // Both clear-sky profiles are bounded by the geometric projection.
+            if kt > Zensun.solarConstant {
+                radiation = Swift.min(radiation, geometry.horizontalLimit(denominator: denominator))
+            }
+            return roundf(radiation * scalefactor) / scalefactor
         }
     }
 

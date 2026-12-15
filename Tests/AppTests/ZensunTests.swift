@@ -288,13 +288,13 @@ import Testing
             // At 14:00 UTC on Dec 15 the old hourly rescaling produced a
             // 105 W/m² direct drop in one step, followed by only 46 W/m².
             let afternoon: [Float] = isDirect
-                ? [381.0, 377.0, 358.0, 318.0, 258.0, 193.0, 136.0, 93.0, 58.0]
+                ? [404.0, 394.0, 370.0, 326.0, 263.0, 196.0, 136.0, 92.0, 58.0]
                 : [493.0, 482.0, 463.0, 432.0, 391.0, 345.0, 299.0, 258.0, 217.0]
             #expect(arraysEqual(Array(values[55..<64]), afternoon, accuracy: 0.01))
             #expect(values.allSatisfy { $0 >= 0 })
             if isDirect {
                 let dni = Zensun.calculateBackwardsDNI(directRadiation: values, latitude: 36.499405, longitude: -4.8525114, timerange: fine)
-                #expect(arraysEqual(Array(dni[34..<40]), [19.107323, 167.2623, 287.24652, 383.02325, 457.46277, 519.19543], accuracy: 0.01))
+                #expect(arraysEqual(Array(dni[34..<40]), [19.107323, 181.20082, 304.6554, 408.55817, 487.96027, 553.241], accuracy: 0.01))
             }
         }
     }
@@ -361,6 +361,34 @@ import Testing
             #expect(abs(reconstructed.mean() / radiation.mean() - 1) < 0.001)
         }
         return means
+    }
+
+    @Test(arguments: [false, true])
+    func solarInterpolationHorizontalLimit(direct: Bool) {
+        let grid = RegularGrid(nx: 1, ny: 1, latMin: 0, lonMin: 0, dx: 1, dy: 1)
+        let hourly = TimerangeDt(start: Timestamp(2026, 3, 20, 8), nTime: 2, dtSeconds: 3600)
+        let fine = TimerangeDt(start: Timestamp(2026, 3, 20, 7, 15), nTime: 8, dtSeconds: 900)
+        let type: ReaderInterpolation = direct ? .solar_direct_backwards_averaged : .solar_backwards_averaged
+        let limit = Zensun.extraTerrestrialRadiationBackwards(latitude: 0, longitude: 0, timerange: fine)
+        // A constant profile scale above the solar constant can still yield valid horizontal radiation.
+        let source = Zensun.calculateClearSkyRadiationBackwardsAveraged(grid: grid, locationRange: 0..<1, timerange: hourly, direct: direct).data.map { $0 * 1400 }
+        let expected = Zensun.calculateClearSkyRadiationBackwardsAveraged(grid: grid, locationRange: 0..<1, timerange: fine, direct: direct).data.map { $0 * 1400 }
+        #expect(zip(expected, limit).allSatisfy { $0 < $1 })
+        let values = source.interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 0, longitude: 0, scalefactor: 1000)
+        #expect(arraysEqual(values, expected, accuracy: 0.001))
+
+        let excessive: [Float] = [5000, 5000]
+        let capped = excessive.interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 0, longitude: 0, scalefactor: 1000)
+        #expect(arraysEqual(capped, limit, accuracy: 0.001))
+
+        // A near-limit morning mean clips the last quarter and leaves room in
+        // earlier quarters. The second mean exceeds the whole interval's capacity.
+        let feasible = limit[0..<4].mean() * 0.99
+        var model: [Float] = [.nan, .nan, .nan, feasible, .nan, .nan, .nan, 5000]
+        model.interpolateInplace(type: type, time: fine, grid: grid, locationRange: 0..<1)
+        #expect(zip(model, limit).allSatisfy { $0 <= $1 + 0.001 })
+        #expect(abs(model[0..<4].mean() - feasible) < 0.001)
+        #expect(arraysEqual(Array(model[4...]), Array(limit[4...]), accuracy: 0.001))
     }
 
     @Test func directSolarInterpolation() {
@@ -693,11 +721,11 @@ import Testing
         let directRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 680.0, 681.0, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let time = TimerangeDt(start: Timestamp(2022, 7, 31), nTime: 24, dtSeconds: 3600)
         let dni = Zensun.calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time, samples: 4)
-        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 50.99499, 455.20654, 659.20715, 751.0951, 797.30225, 817.06134, 816.58356, 795.72736, 748.8817, 647.75146, 395.42297, 35.123383, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 55.910053, 499.2151, 725.8759, 836.6867, 889.2297, 909.1607, 907.8904, 842.65845, 752.7663, 654.16754, 396.10678, 35.104233, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         // Compare the default one-minute sampling with one-second midpoint integration.
         let minute = Zensun.calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time)
-        #expect(arraysEqual(minute, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 54.3523, 454.2476, 658.94214, 750.9758, 797.22974, 817.00793, 816.5259, 795.65314, 748.7826, 647.2756, 394.7678, 36.9173, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.02))
+        #expect(arraysEqual(minute, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 59.590717, 498.1699, 725.6174, 836.5227, 889.13666, 909.13824, 907.66187, 842.5758, 752.85114, 653.60785, 395.47156, 36.893787, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.02))
 
         // The analytical mean assumes a constant beam during daylight.
         let dni2 = Zensun.calculateBackwardsDNI(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time)
