@@ -35,18 +35,17 @@ extension Zensun {
             for i in (0..<min(count + 1, available)).reversed() {
                 let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
                 let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
-                let total = sun.instantHorizontal(shortwaveRadiation[i], direct: false, next: &nextTotal)
-                let direct = sun.instantHorizontal(directRadiation[i], direct: true, next: &nextDirect)
+                let weight = sun.interpolationWeight
+                let total = sun.instantHorizontal(shortwaveRadiation[i], direct: false, weight: weight, next: &nextTotal)
+                let direct = sun.instantHorizontal(directRadiation[i], direct: true, weight: weight, next: &nextDirect)
                 guard i < count else { continue }
                 guard total.isFinite && direct.isFinite else {
                     result[i] = .nan
                     continue
                 }
                 guard sun.mu > 0, total > 0 else { continue }
-                let horizontal = min(direct, total)
-                // The panel applies the geometric cutoff in irradiance(). Keep
-                // any excess above the clear-sky limit in the diffuse component.
-                let beam = sun.instantBeam(horizontal, at: sun.mu).beam
+                // Keep any excess above the clear-sky limit in the diffuse component.
+                let beam = sun.instantDNI(min(direct, total))
                 let diffuse = max(total - beam * sun.mu, 0)
                 result[i] = Float(panel.irradiance(hourAngle: sun.end, site: site, sun: sun, mu: sun.mu, beam: beam, diffuse: diffuse))
             }
@@ -63,11 +62,13 @@ extension Zensun {
             guard projection > 0 else { return 0 }
             // As for mean DNI, use a constant beam over daylight. Evaluate tracking
             // and panel incidence at each sample and include darkness in the mean.
-            let beam = sun.meanBeam(min(max(direct, 0), total), projection: projection).beam
-            let diffuseScale = max(Double(total) * width / projection - beam, 0)
+            let beam = sun.daylightBeam(min(max(direct, 0), total), projection: projection)
+            let totalScale = Double(total) * width / projection
             let energy = sun.daylightIntegral(splitAtCutoff: true) { angle in
                 let mu = sun.a + sun.b * cos(angle)
-                return panel.irradiance(hourAngle: angle, site: site, sun: sun, mu: mu, beam: beam, diffuse: diffuseScale * mu)
+                let limited = sun.limitedDNI(beam, at: mu)
+                let diffuse = max(totalScale - limited, 0) * mu
+                return panel.irradiance(hourAngle: angle, site: site, sun: sun, mu: mu, beam: limited, diffuse: diffuse)
             }
             return Float(energy / width)
         }
@@ -99,12 +100,9 @@ extension Zensun {
             let across = sinTilt.isNaN ? horizontal : sinTilt
             let incidence = max(0, mu * up + across * alongPanel)
 
-            // Limit low-sun amplification to the same DNI as a two-axis tracker.
-            // A horizontal panel still receives the original horizontal beam.
-            let moduleDirect = beam * min(incidence, mu / dniCutoff)
             let skyView = (1 + up) / 2
             let reflected = (beam * mu + diffuse) * 0.2 * (1 - skyView)
-            return moduleDirect + diffuse * skyView + reflected
+            return beam * incidence + diffuse * skyView + reflected
         }
     }
 }

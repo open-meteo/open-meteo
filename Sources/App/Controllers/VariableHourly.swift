@@ -1837,36 +1837,26 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 let instant = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: sw.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
                 return DataAndUnit(instant, sw.unit)
             }
-        case .direct_normal_irradiance_instant:
-            guard let directRadiation = getDeriverMap(variable: .direct_radiation_instant) else {
+        case .direct_normal_irradiance_instant, .direct_radiation_instant, .diffuse_radiation_instant:
+            guard let direct = getDeriverMap(variable: .direct_radiation) else {
                 return nil
             }
-            return .one(.mapped(directRadiation)) { direct, time in
-                let dni = Zensun.calculateInstantDNI(directRadiation: direct.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
-                return DataAndUnit(dni, direct.unit)
+            let output: Zensun.InstantRadiationOutput
+            switch variable {
+            case .direct_normal_irradiance_instant: output = .dni
+            case .diffuse_radiation_instant: output = .diffuse
+            default: output = .direct
             }
-        case .direct_radiation_instant, .diffuse_radiation_instant:
-            guard let directRadiation = getDeriverMap(variable: .direct_radiation) else {
-                return nil
-            }
-            let directInstant = DerivedMapping<Reader.MixingVar>.one(.mapped(directRadiation), padding: .nextStep) { direct, time in
-                let instant = Zensun.calculateInstantDirectRadiation(directRadiation: direct.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
-                return DataAndUnit(instant, direct.unit)
-            }
-            guard let shortwave = getDeriverMap(variable: .shortwave_radiation_instant) else {
-                return variable == .direct_radiation_instant ? directInstant : nil
-            }
-            // The two profiles can cross at low sun. Bound the beam before taking
-            // the residual so that the horizontal components sum to shortwave.
-            if variable == .direct_radiation_instant {
-                return .two(.mapped(shortwave), .mapped(directInstant)) { total, direct, _ in
-                    let data = zip(total.data, direct.data).map { sw, beam in sw.isNaN ? beam : min(beam, sw) }
+            guard let shortwave = getDeriverMap(variable: .shortwave_radiation) else {
+                guard output != .diffuse else { return nil }
+                return .one(.mapped(direct), padding: .nextStep) { direct, time in
+                    let data = Zensun.calculateInstantRadiation(direct.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, output: output)
                     return DataAndUnit(data, direct.unit)
                 }
             }
-            return .two(.mapped(shortwave), .mapped(directInstant)) { total, direct, _ in
-                let data = zip(total.data, direct.data).map(Zensun.radiationResidual)
-                return DataAndUnit(data, total.unit)
+            return .two(.mapped(shortwave), .mapped(direct), padding: .nextStep) { total, direct, time in
+                let data = Zensun.calculateInstantRadiation(direct.data, shortwave: total.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, output: output)
+                return DataAndUnit(data, output == .diffuse ? total.unit : direct.unit)
             }
         case .wet_bulb_temperature_2m:
             guard

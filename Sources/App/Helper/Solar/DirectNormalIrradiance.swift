@@ -7,7 +7,7 @@ extension Zensun {
         return zip(directRadiation, timerange).map { horizontal, timestamp in
             guard horizontal > 0 else { return horizontal.isNaN ? .nan : 0 }
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: 0)
-            return Float(sun.instantBeam(Double(horizontal), at: sun.mu).dni)
+            return Float(sun.instantDNI(Double(horizontal)))
         }
     }
 
@@ -26,7 +26,7 @@ extension Zensun {
             guard mean > 0 else { return 0 }
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             let mu = sun.midpoint
-            return Float(sun.instantBeam(sun.beam(mean, at: mu) * mu, at: mu).dni)
+            return Float(sun.limitedDNI(sun.beam(mean, at: mu), at: mu))
         }
         return dni.mean(by: samples)
     }
@@ -36,10 +36,8 @@ extension Zensun {
         if convertToInstant {
             return calculateInstantRadiation(directRadiation, latitude: latitude, longitude: longitude, timerange: timerange, output: .dni)
         }
-        // For the backwards mean, assume horizontal irradiance varies with
-        // z = max(cos(zenith), 0). Normalize by its integral to preserve the input mean.
-        // Apply the same 87° zenith limit as calculateInstantDNI at every instant:
-        // mean DNI = mean horizontal * integral(z / max(z, cutoff)) / integral(z).
+        // Normalize the constant daylight beam to the horizontal mean before
+        // applying the Meinel bound at each sample.
         let radians = Double.pi / 180
         let site = BeamSite(latitude: latitude, longitude: longitude)
         let width = Double(timerange.dtSeconds) * radians / 240
@@ -51,7 +49,13 @@ extension Zensun {
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             let projection = sun.projection
             guard projection > 0 else { return 0 }
-            return Float(sun.meanBeam(horizontal, projection: projection).dni)
+            let beam = sun.daylightBeam(horizontal, projection: projection)
+            guard sun.minimumProjection < dniLimitRelease else { return Float(beam) }
+            let energy = sun.daylightIntegral(splitAtCutoff: true) { angle in
+                let mu = sun.a + sun.b * cos(angle)
+                return sun.limitedDNI(beam, at: mu)
+            }
+            return Float(energy / width)
         }
     }
 
@@ -63,42 +67,52 @@ extension Zensun {
         calculateInstantRadiation(shortwaveRadiation, latitude: latitude, longitude: longitude, timerange: timerange, output: .shortwave)
     }
 
-    private enum InstantRadiationOutput {
-        case direct, dni, shortwave
+    enum InstantRadiationOutput {
+        case direct, diffuse, dni, shortwave
     }
 
-    /// Walk backwards to reuse the next interval's clearness without another array.
-    private static func calculateInstantRadiation(_ means: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt, output: InstantRadiationOutput) -> [Float] {
+    /// Walk backwards so the direct and shortwave profiles share one solar position
+    /// per timestamp. Only the next clearness index for each profile is needed.
+    static func calculateInstantRadiation(_ means: [Float], shortwave: [Float]? = nil, latitude: Float, longitude: Float, timerange: TimerangeDt, output: InstantRadiationOutput) -> [Float] {
         let site = BeamSite(latitude: latitude, longitude: longitude)
         let width = Double(timerange.dtSeconds) * (.pi / 180) / 240
-        let count = min(timerange.count, means.count)
+        let count = min(timerange.count, means.count, shortwave?.count ?? means.count)
         var result = [Float](repeating: 0, count: count)
         var next: Clearness?
-        for i in (0..<min(count + 1, means.count)).reversed() {
+        var nextTotal: Clearness?
+        let available = max(means.count, shortwave?.count ?? 0)
+        for i in (0..<min(count + 1, available)).reversed() {
             let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
-            let horizontal = sun.instantHorizontal(means[i], direct: output != .shortwave, next: &next)
+            // Either input may lack the final lookahead sample.
+            let weight = sun.interpolationWeight
+            let mean = i < means.count ? means[i] : .nan
+            let horizontal = sun.instantHorizontal(mean, direct: output != .shortwave, weight: weight, next: &next)
+            guard let shortwave else {
+                if i < count {
+                    result[i] = Float(output == .dni ? sun.instantDNI(horizontal) : horizontal)
+                }
+                continue
+            }
+
+            let sw = i < shortwave.count ? shortwave[i] : .nan
+            let total = Float(sun.instantHorizontal(sw, direct: false, weight: weight, next: &nextTotal))
             guard i < count else { continue }
-            result[i] = Float(output == .dni ? sun.instantBeam(horizontal, at: sun.mu).dni : horizontal)
+            // Match the reader's Float precision before deriving DNI or diffuse.
+            let direct = Float(horizontal)
+            if output == .diffuse {
+                result[i] = radiationResidual(shortwave: total, component: direct)
+            } else {
+                let bounded = total.isNaN ? direct : min(direct, total)
+                result[i] = output == .dni ? Float(sun.instantDNI(Double(bounded))) : bounded
+            }
         }
         return result
     }
 
-    static let dniCutoff = sin(3 * Double.pi / 180)
-
-    /// Apply the pvlib-style 110% clear-sky bound through 10° elevation.
-    /// Release it smoothly by 15° using the endpoint or interval midpoint.
-    private static func dniLimitWeight(_ mu: Double) -> Double {
-        let full = sin(10 * Double.pi / 180)
-        let release = sin(15 * Double.pi / 180)
-        return smoothstep((release - mu) / (release - full))
-    }
-
-    private static func limitedDNI(_ dni: Double, clearSky: Double, weight: Double) -> Double {
-        let limit = 1.1 * clearSky
-        guard dni > limit else { return dni }
-        return limit + (1 - weight) * (dni - limit)
-    }
+    // Apply the 110% clear-sky limit through 10° and release it smoothly by 15°.
+    private static let dniLimitFull = sin(10 * Double.pi / 180)
+    private static let dniLimitRelease = sin(15 * Double.pi / 180)
 
     /// Smoothstep has zero slope at both ends of the transition.
     @inline(__always) static func smoothstep(_ value: Double) -> Double {
@@ -159,46 +173,31 @@ extension Zensun {
             start <= -.pi ? a - b : min(mu, a + b * cos(start))
         }
 
-        /// Keep the geometric cutoff separate from the clear-sky correction.
-        /// A tilted panel applies the cutoff when projecting the beam onto its surface.
-        func instantBeam(_ horizontal: Double, at mu: Double) -> (beam: Double, dni: Double) {
-            if horizontal.isNaN { return (.nan, .nan) }
-            guard mu > 0, horizontal > 0 else { return (0, 0) }
-            let dni = horizontal / max(mu, dniCutoff)
-            let weight = dniLimitWeight(mu)
-            guard weight > 0 else { return (dni, dni) }
-            let limited = limitedDNI(dni, clearSky: maximumBeam * meinelTransmission(mu), weight: weight)
-            return (limited / min(1, mu / dniCutoff), limited)
+        func instantDNI(_ horizontal: Double) -> Double {
+            guard horizontal > 0, mu > 0 else { return horizontal.isNaN ? .nan : 0 }
+            return limitedDNI(horizontal / mu, at: mu)
         }
 
-        /// Panel incidence applies the 3° cutoff separately. Return the constant
-        /// daylight beam for that calculation and its full-interval mean DNI.
-        func meanBeam(_ horizontal: Float, projection: Double) -> (beam: Double, dni: Double) {
-            guard horizontal > 0 else { return (0, 0) }
-            let beam = min(Double(horizontal) * width / projection, maximumBeam)
-            let weight = dniLimitWeight(midpoint)
-            // z / max(z, c) = (z - max(z - c, 0)) / c. Above the cutoff
-            // throughout the interval the integral is simply the step width.
-            var fraction = 1.0
-            if minimumProjection < dniCutoff {
-                let excess = positiveSolarIntegral(a: a - dniCutoff, b: b, start: start, end: end)
-                fraction = (projection - excess) / (dniCutoff * width)
-            }
-            let dni = beam * fraction
-            guard weight > 0, fraction > 0 else { return (beam, dni) }
-            let clearSky = maximumBeam * daylightIntegral { angle in
-                meinelTransmission(a + b * cos(angle))
-            } / width
-            let limited = limitedDNI(dni, clearSky: clearSky, weight: weight)
-            return (limited / fraction, limited)
+        func limitedDNI(_ dni: Double, at mu: Double) -> Double {
+            guard mu < dniLimitRelease, dni > 0 else { return dni }
+            let limit = 1.1 * maximumBeam * meinelTransmission(mu)
+            guard dni > limit else { return dni }
+            guard mu > dniLimitFull else { return limit }
+            let weight = smoothstep((mu - dniLimitFull) / (dniLimitRelease - dniLimitFull))
+            return limit + weight * (dni - limit)
         }
 
-        /// Fade in interpolation from the horizon to the 3° DNI cutoff.
+        /// Rounding near sunrise or sunset can imply a beam above the extraterrestrial flux.
+        func daylightBeam(_ horizontal: Float, projection: Double) -> Double {
+            min(Double(horizontal) * width / projection, maximumBeam)
+        }
+
+        /// Fade in interpolation from the horizon to 3° elevation.
         @inline(__always) var interpolationWeight: Double {
-            smoothstep(minimumProjection / dniCutoff)
+            mu > 0 ? smoothstep(minimumProjection / sin(3 * Double.pi / 180)) : 0
         }
 
-        @inline(__always) func instantHorizontal(_ mean: Float, direct: Bool, next: inout Clearness?) -> Double {
+        @inline(__always) func instantHorizontal(_ mean: Float, direct: Bool, weight: Double, next: inout Clearness?) -> Double {
             let following = next
             next = nil
             guard mean.isFinite else { return .nan }
@@ -208,7 +207,6 @@ extension Zensun {
             let profile = direct ? meanDirectProfile : meanShortwaveProfile
             guard profile > 0 else { return 0 }
             let scale = Double(max(0, mean)) / profile
-            let weight = interpolationWeight
             if weight > 0 {
                 next = Clearness(scale: scale, weight: weight)
             }
@@ -261,17 +259,31 @@ extension Zensun {
             return current + integrate(from: max(start + 2 * .pi, -limit), to: limit, splitAtCutoff: splitAtCutoff, integrand)
         }
 
-        // The low-sun cap changes slope at 3° on a tracking panel. Integrate
-        // each side separately so a short sunrise segment keeps its full weight.
+        // Integrate separately across the 10–15° transition.
+        // Each threshold leaves a smaller central interval around solar noon.
         private func integrate(from lo: Double, to hi: Double, splitAtCutoff: Bool, _ integrand: (Double) -> Double) -> Double {
-            let cutoff = dniCutoff
-            guard splitAtCutoff, abs(cutoff - a) < b else {
+            guard hi > lo else { return 0 }
+            guard splitAtCutoff, minimumProjection < dniLimitRelease else {
                 return solarQuadrature(from: lo, to: hi, integrand: integrand)
             }
-            let limit = acos((cutoff - a) / b)
-            return solarQuadrature(from: lo, to: min(hi, -limit), integrand: integrand)
-                + solarQuadrature(from: max(lo, -limit), to: min(hi, limit), integrand: integrand)
-                + solarQuadrature(from: max(lo, limit), to: hi, integrand: integrand)
+            var left = lo
+            var right = hi
+            var energy = 0.0
+            for threshold in [dniLimitFull, dniLimitRelease] {
+                guard threshold < a + b else { break }
+                guard threshold > a - b else { continue }
+                let limit = acos((threshold - a) / b)
+                if left < -limit {
+                    energy += solarQuadrature(from: left, to: min(right, -limit), integrand: integrand)
+                    left = -limit
+                }
+                if right > limit {
+                    energy += solarQuadrature(from: max(left, limit), to: right, integrand: integrand)
+                    right = limit
+                }
+                if left >= right { return energy }
+            }
+            return energy + solarQuadrature(from: left, to: right, integrand: integrand)
         }
     }
 

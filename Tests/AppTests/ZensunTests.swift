@@ -294,7 +294,7 @@ import Testing
             #expect(values.allSatisfy { $0 >= 0 })
             if isDirect {
                 let dni = Zensun.calculateBackwardsDNI(directRadiation: values, latitude: 36.499405, longitude: -4.8525114, timerange: fine)
-                #expect(arraysEqual(Array(dni[34..<40]), [19.107323, 181.20082, 304.6554, 408.55817, 487.96027, 553.241], accuracy: 0.01))
+                #expect(arraysEqual(Array(dni[34..<40]), [21.595028, 164.3394, 297.38312, 406.9871, 487.96027, 553.241], accuracy: 0.01))
             }
         }
     }
@@ -799,15 +799,15 @@ import Testing
         let directRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 680.0, 681.0, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let time = TimerangeDt(start: Timestamp(2022, 7, 31), nTime: 24, dtSeconds: 3600)
         let dni = Zensun.calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time, samples: 4)
-        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 55.918537, 499.2572, 725.8759, 836.5043, 889.0382, 909.1607, 906.92346, 842.65845, 752.9397, 653.05304, 397.39194, 35.31489, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 58.95119, 499.2572, 725.8759, 836.5043, 889.0382, 909.1607, 906.92346, 842.65845, 752.9397, 653.05304, 397.39194, 36.068676, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         // Compare the default one-minute sampling with one-second midpoint integration.
         let minute = Zensun.calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time)
-        #expect(arraysEqual(minute, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 59.594116, 498.2136, 725.61816, 836.3315, 888.9486, 909.10675, 906.7819, 842.5841, 752.954, 652.62115, 396.6734, 37.119827, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.02))
+        #expect(arraysEqual(minute, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 61.186596, 498.2136, 725.61816, 836.3315, 888.9486, 909.10675, 906.7819, 842.5841, 752.954, 652.62115, 396.6734, 38.41212, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.02))
 
         // The analytical mean assumes a constant beam during daylight.
         let dni2 = Zensun.calculateBackwardsDNI(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time)
-        #expect(arraysEqual(dni2, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 64.893456, 525.62555, 730.0353, 838.7034, 889.7469, 908.0077, 911.1668, 843.0275, 749.208, 665.61444, 414.2495, 43.6649, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(dni2, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 61.547333, 481.01276, 730.0353, 838.7034, 889.7469, 908.0077, 911.1668, 843.0275, 749.208, 665.61444, 397.60724, 36.71444, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
         
         let dniInstant = Zensun.calculateBackwardsDNI(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time, convertToInstant: true)
         #expect(arraysEqual(dniInstant, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 305.96207, 644.1654, 792.3196, 869.2853, 902.7276, 913.0989, 880.58093, 800.1984, 715.4603, 548.7412, 209.68172, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
@@ -831,7 +831,7 @@ import Testing
 //            print("\(t.iso8601_YYYYMMddTHHmm): \(exrad[i]) \(directRadiation[i]) \(dni[i])")
 //        }
         
-        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.163162, 126.14328, 277.3907, 326.68698, 336.19998, 354.3543, 370.3172, 388.22986, 407.64447, 428.3488, 450.2543, 473.3442, 497.64746, 521.5371, 546.9912, 571.0714, 595.7343, 618.49554, 642.5181, 665.4458, 687.6899, 708.4111, 728.0001, 745.64795, 760.5735, 774.20844, 786.77484, 797.3651, 806.139, 813.2069, 819.72675, 825.7433, 831.2797, 835.2089, 838.598, 840.2133, 842.2812, 842.2867, 841.2128, 840.1394, 838.91235, 835.88293, 833.6284, 828.8051, 824.1107, 817.40643, 811.89874, 803.11176, 794.4821, 785.5822, 775.75116, 760.1812, 668.2656, 460.14984, 351.92828, 215.84184, 62.396347, 0.3081376, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.163162, 126.14328, 273.96518, 326.68698, 336.19998, 354.3543, 370.3172, 388.22986, 407.64447, 428.3488, 450.2543, 473.3442, 497.64746, 521.5371, 546.9912, 571.0714, 595.7343, 618.49554, 642.5181, 665.4458, 687.6899, 708.4111, 728.0001, 745.64795, 760.5735, 774.20844, 786.77484, 797.3651, 806.139, 813.2069, 819.72675, 825.7433, 831.2797, 835.2089, 838.598, 840.2133, 842.2812, 842.2867, 841.2128, 840.1394, 838.91235, 835.88293, 833.6284, 828.8051, 824.1107, 817.40643, 811.89874, 803.11176, 794.4821, 785.5822, 775.75116, 759.2817, 661.0797, 469.75775, 351.92828, 215.84184, 62.396347, 0.3081376, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
         
         let instant = Zensun.calculateBackwardsDNI(directRadiation: directRadiation, latitude: 41.581722, longitude: 2.3376625, timerange: time, convertToInstant: true)
         
@@ -930,7 +930,7 @@ import Testing
         let reportedDNI: [Float] = [0, 416, 546, 621, 663, 714]
         let direct: [Float] = [0, 22, 51, 86, 122, 164]
         let dni = Zensun.calculateBackwardsDNI(directRadiation: direct, latitude: 40.35, longitude: -7.65, timerange: time)
-        #expect(arraysEqual(dni, [0, 94.42236, 245.1617, 372.66602, 481.56168, 670.9337], accuracy: 0.01))
+        #expect(arraysEqual(dni, [0, 94.42236, 245.1617, 372.66602, 488.23367, 663.12695], accuracy: 0.01))
         // The low-sun limit fades as the sun rises.
         #expect(zip(dni.dropFirst(), reportedDNI.dropFirst()).allSatisfy { $0 < $1 })
     }
@@ -967,7 +967,7 @@ import Testing
 
         let time = TimerangeDt(start: Timestamp(2026, 6, 26, 4), nTime: hourly.count, dtSeconds: 3600)
         let dni = Zensun.calculateBackwardsDNI(directRadiation: hourly, latitude: latitude, longitude: longitude, timerange: time)
-        #expect(arraysEqual(dni, [111.105316, 332.04736, 503.99167, 627.36475, 712.7386, 767.7806, 807.2465, 828.21796, 835.31287, 827.7785, 805.6036, 770.46484, 718.79755, 627.86755, 477.21436, 253.75397, 15.536337], accuracy: 0.01))
+        #expect(arraysEqual(dni, [97.95638, 332.04736, 503.99167, 627.36475, 712.7386, 767.7806, 807.2465, 828.21796, 835.31287, 827.7785, 805.6036, 770.46484, 718.79755, 627.86755, 477.21436, 230.76369, 14.782422], accuracy: 0.01))
 
         let instant = Zensun.calculateBackwardsDNI(directRadiation: hourly, latitude: latitude, longitude: longitude, timerange: time, convertToInstant: true)
         #expect(arraysEqual(instant, [197.07846, 419.3894, 568.01917, 672.2759, 742.2587, 789.26245, 819.3811, 833.3808, 833.213, 818.50977, 790.1891, 747.4355, 676.9088, 556.7209, 366.34995, 81.15347, 0.0], accuracy: 0.01))
@@ -988,7 +988,47 @@ import Testing
         let directRadiation = [Float(32), 11, 1]
         let time = TimerangeDt(start: Timestamp(2026, 3, 13, 18, 0), nTime: 3, dtSeconds: 900)
         let dni = Zensun.calculateBackwardsDNI(directRadiation: directRadiation, latitude: 36.5, longitude: -4.875, timerange: time)
-        #expect(arraysEqual(dni, [272.381, 90.78779, 0.8272189], accuracy: 0.01))
+        #expect(arraysEqual(dni, [269.20435, 90.78779, 0.8272189], accuracy: 0.01))
+    }
+
+    @Test(arguments: [400.0, 800.0])
+    func dniAcrossClearSkyTransition(beam: Double) {
+        // At the equator near equinox, one hour spans approximately 0° to 15°.
+        // Keep the beam constant before limiting so the same inputs can be
+        // compared at hourly, quarter-hourly and one-second resolution.
+        for sunrise in [true, false] {
+            let end = Timestamp(2026, 3, 20, sunrise ? 7 : 18)
+            let longitude = -15 * end.getSunEquationOfTime()
+            let site = Zensun.BeamSite(latitude: 0, longitude: longitude)
+            let hour = TimerangeDt(start: end, nTime: 1, dtSeconds: 3600)
+            let quarters = TimerangeDt(start: end.add(-2700), nTime: 4, dtSeconds: 900)
+            let sun = Zensun.SolarBeamInterval(timestamp: end, site: site, width: .pi / 12)
+            var reference = 0.0
+            for second in 0..<3600 {
+                let angle = sun.start + (Double(second) + 0.5) * sun.width / 3600
+                let mu = sun.a + sun.b * cos(angle)
+                reference += sun.limitedDNI(beam, at: mu)
+            }
+            reference /= 3600
+            let direct = quarters.map { timestamp in
+                let sample = Zensun.SolarBeamInterval(timestamp: timestamp, site: site, width: .pi / 48)
+                return Float(beam * sample.projection / sample.width)
+            }
+            let hourly = Zensun.calculateBackwardsDNI(directRadiation: [direct.mean()], latitude: 0, longitude: longitude, timerange: hour)
+            let fine = Zensun.calculateBackwardsDNI(directRadiation: direct, latitude: 0, longitude: longitude, timerange: quarters)
+            #expect(abs(Double(hourly[0]) - reference) < 1.5)
+            #expect(abs(Double(fine.mean()) - reference) < 1.5)
+        }
+    }
+
+    @Test func weakBeamBelowThreeDegrees() {
+        // At 2° a weak beam is below the Meinel limit and should project unchanged.
+        let end = Timestamp(2026, 3, 20, 6)
+        let longitude = 2 - 15 * end.getSunEquationOfTime()
+        let time = TimerangeDt(start: end, nTime: 1, dtSeconds: 900)
+        let mu = sin(Float(2).degreesToRadians) * cos(end.getSunDeclination().degreesToRadians)
+        let dni = Zensun.calculateInstantDNI(directRadiation: [10 * mu], latitude: 0, longitude: longitude, timerange: time)
+        #expect(arraysEqual(dni, [10], accuracy: 0.001))
     }
 
     @Test func dniFiveMinutesOfDaylight() {
@@ -1056,7 +1096,7 @@ import Testing
         #expect(arraysEqual(flat, [3], accuracy: 0.001))
         let tracker = Zensun.calculateTiltedIrradiance(directRadiation: [1], diffuseRadiation: [0], tilt: .nan, azimuth: .nan, latitude: 0, longitude: longitude, timerange: time, convertBackwardsToInstant: false)
         // Excess beam contributes to diffuse sky light. The tracker also receives ground reflection.
-        #expect(arraysEqual(tracker, [0.8260921], accuracy: 0.001))
+        #expect(arraysEqual(tracker, [0.82998574], accuracy: 0.001))
     }
 
     @Test(arguments: [900, 1800, 3600, 10800])
@@ -1182,6 +1222,26 @@ import Testing
         try await check(RadiationReader<Gfs013Variable>(), domain: .ncep_gfs013, stored: "diffuse_radiation", derived: "direct_radiation")
     }
 
+    @Test func instantRadiationSharedGeometry() {
+        let time = TimerangeDt(start: Timestamp(2026, 6, 26, 3), nTime: 5, dtSeconds: 3600)
+        let latitude: Float = 52.528915
+        let longitude: Float = 13.423877
+        let direct: [Float] = [1, 10, 73, .nan, 318, 453]
+        let total: [Float] = [1, 10, .nan, 277, 429, 575]
+        // Compare with separate conversions when either input lacks the next hour.
+        for (beam, sw) in [(direct, total), (Array(direct.dropLast()), total), (direct, Array(total.dropLast()))] {
+            let horizontal = Zensun.calculateInstantDirectRadiation(directRadiation: beam, latitude: latitude, longitude: longitude, timerange: time)
+            let shortwave = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: sw, latitude: latitude, longitude: longitude, timerange: time)
+            let bounded = zip(horizontal, shortwave).map { direct, total in total.isNaN ? direct : min(direct, total) }
+            let dni = Zensun.calculateInstantDNI(directRadiation: bounded, latitude: latitude, longitude: longitude, timerange: time)
+            let diffuse = zip(shortwave, horizontal).map(Zensun.radiationResidual)
+            for (output, expected) in [(Zensun.InstantRadiationOutput.direct, bounded), (.dni, dni), (.diffuse, diffuse)] {
+                let values = Zensun.calculateInstantRadiation(beam, shortwave: sw, latitude: latitude, longitude: longitude, timerange: time, output: output)
+                #expect(arraysEqual(values, expected))
+            }
+        }
+    }
+
     @Test func instantRadiationBalance() async throws {
         struct RadiationReader: GenericReaderProtocol {
             let modelLat: Float = 52.528915
@@ -1231,7 +1291,7 @@ import Testing
         #expect(arraysEqual(total, [0.0, 0.11590403, 28.593489, 177.74243, 198.48921, 57.38998, 0.0, .nan], accuracy: 0.01))
         #expect(arraysEqual(direct, [0.0, 0.11590403, 28.593489, 122.55888, 119.271095, 0.0, 0.0, .nan], accuracy: 0.01))
         #expect(arraysEqual(diffuse, [0.0, 0.0, 0.0, 55.183548, 79.21812, 57.38998, 0.0, .nan], accuracy: 0.01))
-        #expect(arraysEqual(dni, [0.0, 2.2146158, 192.43561, 419.38928, 272.6818, 0.0, 0.0, .nan], accuracy: 0.01))
+        #expect(arraysEqual(dni, [0.0, 4.30244, 192.43561, 419.38928, 272.6818, 0.0, 0.0, .nan], accuracy: 0.01))
         #expect(arraysEqual(zip(direct, diffuse).map(+), total, accuracy: 0.001))
         let flat = try await read("global_tilted_irradiance_instant")
         #expect(arraysEqual(flat, total, accuracy: 0.001))
@@ -1268,19 +1328,19 @@ import Testing
         let diffuseRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 130.0, 118.0, 224.0, 315.0, 316.0, 318.0, 280.0, 215.0, 139.0, 40.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let time = TimerangeDt(start: Timestamp(2022, 7, 31), nTime: 24, dtSeconds: 3600)
         let gti = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation, diffuseRadiation: diffuseRadiation, tilt: 45, azimuth: 0, latitude: -22.5, longitude: 17, timerange: time, convertBackwardsToInstant: false)
-        #expect(arraysEqual(gti, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.861521, 118.167114, 113.10868, 217.39041, 338.0004, 363.4627, 365.03726, 302.6463, 206.48637, 130.68184, 37.86188, 0.9707107, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(gti, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.6881535, 123.65063, 113.10868, 217.39041, 338.0004, 363.4627, 365.03726, 302.6463, 206.48637, 130.68184, 39.570065, 1.3809719, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         let gtiInstant = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation, diffuseRadiation: diffuseRadiation, tilt: 45, azimuth: 0, latitude: -22.5, longitude: 17, timerange: time, convertBackwardsToInstant: true)
         #expect(arraysEqual(gtiInstant, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 13.284322, 133.7789, 158.98111, 277.67172, 357.4089, 370.79544, 339.29068, 254.5925, 165.88307, 78.02362, 22.429539, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         let gtiTrackHorizontal = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation, diffuseRadiation: diffuseRadiation, tilt: 45, azimuth: .nan, latitude: -22.5, longitude: 17, timerange: time, convertBackwardsToInstant: false)
-        #expect(arraysEqual(gtiTrackHorizontal, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 56.374153, 561.9548, 796.83777, 1037.8748, 1185.117, 1205.1359, 1210.1901, 1106.3274, 939.0095, 751.7181, 385.1746, 36.500355, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(gtiTrackHorizontal, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 50.58187, 531.68604, 796.83777, 1037.8748, 1185.117, 1205.1359, 1210.1901, 1106.3274, 939.0095, 751.7181, 373.78632, 29.05713, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         let gtiTrackVertical = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation, diffuseRadiation: diffuseRadiation, tilt: .nan, azimuth: 0, latitude: -22.5, longitude: 17, timerange: time, convertBackwardsToInstant: false)
-        #expect(arraysEqual(gtiTrackVertical, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0989294, 99.19672, 108.38621, 206.78061, 327.30817, 420.6369, 420.2727, 289.68228, 196.6043, 122.39961, 34.364075, 0.9068162, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(gtiTrackVertical, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.9612668, 102.881905, 108.38621, 206.78061, 327.30817, 420.6369, 420.2727, 289.68228, 196.6043, 122.39961, 35.486534, 1.1557517, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         let gtiBiAxialTracking = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation, diffuseRadiation: diffuseRadiation, tilt: .nan, azimuth: .nan, latitude: -22.5, longitude: 17, timerange: time, convertBackwardsToInstant: false)
-        #expect(arraysEqual(gtiBiAxialTracking, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 67.992386, 624.82227, 838.4215, 1045.484, 1184.8881, 1209.3486, 1214.2448, 1106.1366, 945.81226, 788.01404, 448.6136, 44.57172, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(gtiBiAxialTracking, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 64.5086, 583.89465, 838.4215, 1045.484, 1184.8881, 1209.3486, 1214.2448, 1106.1366, 945.81226, 788.01404, 433.09378, 37.87019, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
     }
 
     @Test func diffuseRadiation() {
