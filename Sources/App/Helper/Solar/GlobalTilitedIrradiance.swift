@@ -58,13 +58,13 @@ extension Zensun {
             guard total > 0 else { return 0 }
 
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
-            let projection = sun.projection
+            let projection = sun.projection.value
             guard projection > 0 else { return 0 }
             // As for mean DNI, use a constant beam over daylight. Evaluate tracking
             // and panel incidence at each sample and include darkness in the mean.
             let beam = sun.daylightBeam(min(max(direct, 0), total), projection: projection)
             let totalScale = Double(total) * width / projection
-            let energy = sun.daylightIntegral(splitAtCutoff: true) { angle in
+            let energy = sun.daylightIntegral(beam: beam) { angle in
                 let mu = sun.a + sun.b * cos(angle)
                 let limited = sun.limitedDNI(beam, at: mu)
                 let diffuse = max(totalScale - limited, 0) * mu
