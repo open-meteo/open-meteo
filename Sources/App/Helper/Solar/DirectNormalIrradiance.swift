@@ -55,9 +55,9 @@ extension Zensun {
             guard projection > 0 else { return 0 }
             let beam = sun.daylightDNI(horizontal, projection: projection)
             guard sun.minimumCosZenith < dniLimitEnd else { return Float(beam) }
-            let energy = sun.daylightIntegral(beam: beam) { angle in
-                let mu = sun.cosZenith(at: angle)
-                return sun.limitedDNI(beam, at: mu)
+            var energy = 0.0
+            for (angle, weight) in sun.daylightSamples(beam: beam) {
+                energy += weight * sun.limitedDNI(beam, at: sun.cosZenith(at: angle))
             }
             return Float(energy / width)
         }
@@ -262,51 +262,97 @@ extension Zensun {
         }
 
         @inline(__always) func meanProfile(direct: Bool) -> Double {
-            daylightIntegral { angle in
-                horizontalProfile(cosZenith(at: angle), direct: direct)
-            } / width
-        }
-
-        /// Include the previous sunset when the interval crosses solar midnight.
-        func daylightIntegral(beam: Double? = nil, _ integrand: (Double) -> Double) -> Double {
-            guard a + b > 0 else { return 0 }
-            let limit = a >= b ? Double.pi : acos(-a / b)
-            let current = integrate(from: max(start, -limit), to: min(end, limit), beam: beam, integrand)
-            guard start < -.pi else { return current }
-            return current + integrate(from: max(start + 2 * .pi, -limit), to: limit, beam: beam, integrand)
-        }
-
-        // Split at the beam crossing and the ends of the 10–15° transition.
-        // Each threshold leaves a smaller central interval around solar noon.
-        private func integrate(from lo: Double, to hi: Double, beam: Double?, _ integrand: (Double) -> Double) -> Double {
-            guard hi > lo else { return 0 }
-            guard let beam, beam > 0, minimumCosZenith < dniLimitEnd else {
-                return solarQuadrature(from: lo, to: hi, integrand: integrand)
-            }
-            var left = lo
-            var right = hi
             var energy = 0.0
-            // Invert the Meinel transmission to locate where the cap stops binding.
-            let ratio = beam / (dniTolerance * extraterrestrialDNI)
-            let crossingCosZenith = ratio < transmissionAtLimitEnd
-                ? pow(log(meinelBase) / log(ratio), 1 / meinelExponent)
-                : Double.infinity
-            for threshold in [min(crossingCosZenith, dniLimitStart), max(crossingCosZenith, dniLimitStart), dniLimitEnd] {
-                if threshold > dniLimitEnd { continue }
-                guard threshold < a + b else { break }
-                guard threshold > a - b else { continue }
-                let limit = acos((threshold - a) / b)
-                if left < -limit {
-                    energy += solarQuadrature(from: left, to: min(right, -limit), integrand: integrand)
-                    left = -limit
-                }
-                if right > limit {
-                    energy += solarQuadrature(from: max(left, limit), to: right, integrand: integrand)
-                    right = limit
-                }
-                if left >= right { return energy }
+            for (angle, weight) in daylightSamples() {
+                energy += weight * horizontalProfile(cosZenith(at: angle), direct: direct)
             }
-            return energy + solarQuadrature(from: left, to: right, integrand: integrand)
+            return energy / width
+        }
+
+        /// Invert the Meinel limit below the end of its low-sun transition.
+        func cosZenithAtDNILimit(_ dni: Double) -> Double {
+            let ratio = dni / (dniTolerance * extraterrestrialDNI)
+            guard ratio < transmissionAtLimitEnd else { return .infinity }
+            return pow(log(meinelBase) / log(ratio), 1 / meinelExponent)
+        }
+
+        func daylightSamples(beam: Double = 0, minimumProjection: Double = 0, panelCrossings: (Double, Double)? = nil) -> DaylightSamples {
+            let threshold = minimumProjection - a
+            guard threshold < b else { return DaylightSamples() }
+            let limit = threshold <= -b ? Double.pi : acos(threshold / b)
+            var samples = DaylightSamples(lower: max(start, -limit), upper: min(end, limit), panelCrossings: panelCrossings)
+            // Include the previous sunset when the interval crosses solar midnight.
+            if start < -.pi {
+                samples.previous = (max(start + 2 * .pi, -limit), limit)
+            }
+            if beam > 0, minimumCosZenith < dniLimitEnd {
+                // Split at the beam crossing and both ends of the 10–15° transition.
+                samples.beamAngles = (hourAngle(at: cosZenithAtDNILimit(beam)), hourAngle(at: dniLimitStart), hourAngle(at: dniLimitEnd))
+            }
+            return samples
+        }
+
+        private func hourAngle(at projection: Double) -> Double {
+            guard projection > a - b, projection < a + b else { return .infinity }
+            return acos((projection - a) / b)
+        }
+    }
+
+    /// Three-point Gauss-Legendre samples, weighted in radians of hour angle.
+    struct DaylightSamples: Sequence, IteratorProtocol {
+        var lower = 0.0
+        var upper = 0.0
+        var previous: (Double, Double)?
+        var panelCrossings: (Double, Double)?
+        var beamAngles: (Double, Double, Double)?
+
+        private var center = 0.0
+        private var halfWidth = 0.0
+        private var offset = 0.0
+        private var node = 0
+
+        init(lower: Double = 0, upper: Double = 0, panelCrossings: (Double, Double)? = nil) {
+            self.lower = lower
+            self.upper = upper
+            self.panelCrossings = panelCrossings
+        }
+
+        // Each beam threshold can be crossed on either side of solar noon.
+        private func nextCrossing(_ angle: Double) -> Double {
+            if lower < -angle { return -angle }
+            return lower < angle ? angle : .infinity
+        }
+
+        mutating func next() -> (angle: Double, weight: Double)? {
+            if node == 1 {
+                node = 2
+                return (center, halfWidth * 8 / 9)
+            }
+            if node == 2 {
+                node = 0
+                return (center + offset, halfWidth * 5 / 9)
+            }
+            if lower >= upper, let previous {
+                (lower, upper) = previous
+                self.previous = nil
+            }
+            guard lower < upper else { return nil }
+            var end = upper
+            if let (first, second) = panelCrossings {
+                if first > lower { end = Swift.min(end, first) }
+                if second > lower { end = Swift.min(end, second) }
+            }
+            if let (beam, startFade, endFade) = beamAngles {
+                end = Swift.min(end, nextCrossing(beam))
+                end = Swift.min(end, nextCrossing(startFade))
+                end = Swift.min(end, nextCrossing(endFade))
+            }
+            center = (lower + end) * 0.5
+            halfWidth = (end - lower) * 0.5
+            offset = halfWidth * sqrt(3.0 / 5.0)
+            lower = end
+            node = 1
+            return (center - offset, halfWidth * 5 / 9)
         }
     }
 
@@ -320,17 +366,5 @@ extension Zensun {
     private static func meinelTransmission(_ mu: Double) -> Double {
         guard mu > 0 else { return 0 }
         return pow(meinelBase, pow(1 / mu, meinelExponent))
-    }
-
-    /// Three-point Gauss-Legendre quadrature over the sunlit hour angles.
-    private static func solarQuadrature(from lo: Double, to hi: Double, integrand: (Double) -> Double) -> Double {
-        guard hi > lo else { return 0 }
-        let center = (lo + hi) * 0.5
-        let halfWidth = (hi - lo) * 0.5
-        let offset = halfWidth * sqrt(3.0 / 5.0)
-        let left = integrand(center - offset)
-        let middle = integrand(center)
-        let right = integrand(center + offset)
-        return halfWidth * (5 * (left + right) + 8 * middle) / 9
     }
 }

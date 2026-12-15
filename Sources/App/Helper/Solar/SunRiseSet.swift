@@ -131,33 +131,27 @@ extension Zensun {
         })
     }
 
-    /// Approximate daylight duration (DNI > 120 w/m2) in seconds. `directRadiation` must be backwards averaged over dt.
-    /// Assumes a linear distribution over 60-180 watts instead of a hard cut of 120 watts.
-    /// Timeinterval `dt`is adjusted to sunrise and sunset to ensure. Only considering DNI will lead to sunshine greated than daylight duration.
+    /// Integrate the 60–180 W/m² sunshine transition around the 120 W/m² threshold.
     public static func calculateBackwardsSunshineDuration(directRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
-        let dt = Float(timerange.dtSeconds)
-
-        let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
-        return zip(directRadiation, timerange).map { dhi, timestamp in
-            if dhi.isNaN {
-                return .nan
+        let site = SolarSite(latitude: latitude, longitude: longitude)
+        let seconds = Double(timerange.dtSeconds)
+        let width = seconds * (.pi / 180) / 240
+        return zip(directRadiation, timerange).map { horizontal, timestamp in
+            guard horizontal > 0 else { return horizontal.isNaN ? .nan : 0 }
+            let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
+            let projection = sun.daylightProjection.integral
+            guard projection > 0 else { return 0 }
+            // Above 180 W/m² the response saturates. Clipping the beam here
+            // also splits quadrature where the clear-sky limit reaches 180.
+            let beam = min(180, sun.daylightDNI(horizontal, projection: projection))
+            guard beam > 60 else { return 0 }
+            let onset = sun.cosZenithAtDNILimit(60)
+            var sunshine = 0.0
+            for (angle, weight) in sun.daylightSamples(beam: beam, minimumProjection: onset) {
+                let dni = sun.limitedDNI(beam, at: sun.cosZenith(at: angle))
+                sunshine += weight * max(0, dni - 60) / 120
             }
-            if dhi <= 0 {
-                return 0
-            }
-
-            let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
-            let solar = SolarIntegral(location: location, step: step)
-            let daylight = solar.projection()
-            guard daylight.width > 0 else { return 0 }
-            let dtBound = dt * min(1, daylight.width / step.width)
-            let zzDaylight = daylight.value / max(0.001, daylight.width)
-            let dni = dhi / zzDaylight
-            // Prevent possible division by zero
-            // See https://github.com/open-meteo/open-meteo/discussions/395
-            let dniBounded = zzDaylight <= 0.0001 ? dhi : dni
-            // >120 watts would be a "hard-cut" and not realistic as data is averaged over 1 hours. Instead, linearly interpolate between 60 and 180 watts.
-            return min(max(dniBounded - 60, 0) / (180 - 60) * dtBound, dtBound)
+            return Float(seconds * min(1, sunshine / width))
         }
     }
 }

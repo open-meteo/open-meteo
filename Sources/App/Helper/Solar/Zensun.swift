@@ -444,20 +444,18 @@ public enum Zensun {
     /// https://www.ise.fraunhofer.de/content/dam/ise/de/documents/publications/conference-paper/36-eupvsec-2019/Guzman_5CV31.pdf
     /// Engerer model could also be interesting: https://github.com/JamieMBright/Engerer2-separation-model/blob/master/Engerer2Separation.py
     public static func calculateDiffuseRadiationBackwards(shortwaveRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
-        let grid = RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: longitude, dx: 1, dy: 1)
-        let sunElevation = calculateSunElevationBackwards(grid: grid, timerange: timerange).data
-        return zip(shortwaveRadiation, sunElevation).map { ghi, sinAlpha in
+        let site = SolarSite(latitude: latitude, longitude: longitude)
+        let width = Double(timerange.dtSeconds) * (.pi / 180) / 240
+        return zip(shortwaveRadiation, timerange).map { ghi, timestamp in
             guard ghi > 0 else { return max(ghi, 0) }
-            if sinAlpha <= 5 / Zensun.solarConstant {
-                // At low solar angles and at night, assume GHI is diffuse
-                return ghi
-            }
-            let exrad = min(sinAlpha * Self.solarConstant, 0.95 * Self.solarConstant)
-
-            /// clearness index [0;1], must be relative to extraterrestrial radiation NOT cleasky
-            let kt = ghi / exrad
-
-            let aoi = acos(sinAlpha)
+            let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
+            let daylight = sun.daylightProjection
+            // GHI and extraterrestrial irradiance are both full-interval means.
+            // Only the zenith angle is averaged over the sunlit portion.
+            let extraterrestrial = Float(sun.extraterrestrialDNI * daylight.integral / width)
+            guard extraterrestrial > 5 else { return ghi }
+            let kt = ghi / min(extraterrestrial, 0.95 * Self.solarConstant)
+            let aoi = acos(Float(min(1, daylight.integral / daylight.sunlitWidth)))
 
             let c1: Float = 1.58
             let c2: Float = 0.991

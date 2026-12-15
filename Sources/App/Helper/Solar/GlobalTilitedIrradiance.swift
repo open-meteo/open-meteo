@@ -64,11 +64,13 @@ extension Zensun {
             // and panel incidence at each sample and include darkness in the mean.
             let beam = sun.daylightDNI(min(max(direct, 0), total), projection: projection)
             let totalScale = Double(total) * width / projection
-            let energy = sun.daylightIntegral(beam: beam) { angle in
+            let crossings = beam > 0 ? panel.incidenceCrossings(site: site, sun: sun) : nil
+            var energy = 0.0
+            for (angle, weight) in sun.daylightSamples(beam: beam, panelCrossings: crossings) {
                 let mu = sun.cosZenith(at: angle)
                 let limitedDNI = sun.limitedDNI(beam, at: mu)
                 let diffuse = max(totalScale - limitedDNI, 0) * mu
-                return panel.irradiance(hourAngle: angle, site: site, sun: sun, mu: mu, dni: limitedDNI, diffuse: diffuse)
+                energy += weight * panel.irradiance(hourAngle: angle, site: site, sun: sun, mu: mu, dni: limitedDNI, diffuse: diffuse)
             }
             return Float(energy / width)
         }
@@ -84,7 +86,47 @@ extension Zensun {
             cosAzimuth = cos(azimuth)
         }
 
-        func irradiance(hourAngle: Double, site: SolarSite, sun: SolarBeamInterval, mu: Double, dni: Double, diffuse: Double) -> Double {
+        /// Split where the sun moves between the front and back of the panel.
+        func incidenceCrossings(site: SolarSite, sun: SolarBeamInterval) -> (Double, Double)? {
+            guard sinAzimuth.isFinite, sinTilt != 0 else { return nil }
+            if sinTilt.isNaN {
+                // Tilt tracking changes the panel normal throughout the step.
+                let middle = (sun.start + sun.end) * 0.5
+                let first = trackingCrossing(from: sun.start, to: middle, site: site, sun: sun)
+                let second = trackingCrossing(from: middle, to: sun.end, site: site, sun: sun)
+                guard let crossing = first ?? second else { return nil }
+                let other = second ?? crossing
+                return (min(crossing, other), max(crossing, other))
+            }
+            // For fixed tilt the signed incidence is offset + cosine * cos(h) + sine * sin(h).
+            let south = sinTilt * cosAzimuth
+            let offset = sun.sinDeclination * (site.sinLatitude * cosTilt - site.cosLatitude * south)
+            let cosine = sun.cosDeclination * (site.cosLatitude * cosTilt + site.sinLatitude * south)
+            let sine = sun.cosDeclination * sinTilt * sinAzimuth
+            let amplitude = hypot(cosine, sine)
+            guard abs(offset) < amplitude else { return nil }
+            let phase = atan2(sine, cosine)
+            let halfSpan = acos(-offset / amplitude)
+            let first = (phase - halfSpan).remainder(dividingBy: 2 * .pi)
+            let second = (phase + halfSpan).remainder(dividingBy: 2 * .pi)
+            return (min(first, second), max(first, second))
+        }
+
+        private func trackingCrossing(from start: Double, to end: Double, site: SolarSite, sun: SolarBeamInterval) -> Double? {
+            var lo = start
+            var hi = end
+            let front = signedIncidence(hourAngle: lo, site: site, sun: sun, mu: max(0, sun.cosZenith(at: lo))) > 0
+            guard front != (signedIncidence(hourAngle: hi, site: site, sun: sun, mu: max(0, sun.cosZenith(at: hi))) > 0) else { return nil }
+            // Bisect only on a change of sign, down to one second of hour angle.
+            while hi - lo > Double.pi / 43200 {
+                let mid = (lo + hi) * 0.5
+                let incidence = signedIncidence(hourAngle: mid, site: site, sun: sun, mu: max(0, sun.cosZenith(at: mid)))
+                if (incidence > 0) == front { lo = mid } else { hi = mid }
+            }
+            return ((lo + hi) * 0.5).remainder(dividingBy: 2 * .pi)
+        }
+
+        private func signedIncidence(hourAngle: Double, site: SolarSite, sun: SolarBeamInterval, mu: Double) -> Double {
             // Local solar direction in west, south and up coordinates. A missing
             // panel angle tracks the sun along that axis.
             let horizontal = sinAzimuth.isNaN || sinTilt.isNaN ? sqrt(max(0, 1 - mu * mu)) : 0
@@ -98,8 +140,12 @@ extension Zensun {
             }
             let up = cosTilt.isNaN ? mu : cosTilt
             let across = sinTilt.isNaN ? horizontal : sinTilt
-            let incidence = max(0, mu * up + across * alongPanel)
+            return mu * up + across * alongPanel
+        }
 
+        func irradiance(hourAngle: Double, site: SolarSite, sun: SolarBeamInterval, mu: Double, dni: Double, diffuse: Double) -> Double {
+            let incidence = max(0, signedIncidence(hourAngle: hourAngle, site: site, sun: sun, mu: mu))
+            let up = cosTilt.isNaN ? mu : cosTilt
             let skyView = (1 + up) / 2
             let reflected = (dni * mu + diffuse) * 0.2 * (1 - skyView)
             return dni * incidence + diffuse * skyView + reflected
