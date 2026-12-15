@@ -29,18 +29,24 @@ extension Array where Element == Float {
         let tStart = timeLow.range.lowerBound.timeIntervalSince1970
 
         let sourceCount = Swift.min(count, timeLow.count)
+        let lastOffset = (sourceCount - 1) * dtOld
+        let midpointShift = dtOld / 2 - dt / 2
         var nextSource = 0
         var cachedA = Float.nan, cachedB = Float.nan, cachedC = Float.nan, cachedD = Float.nan
         return time.map { t in
-            // Align interval centres with the same shift used for reader padding.
-            let (indexB, fraction) = (t.timeIntervalSince1970 - tStart + dtOld / 2 - dt / 2).moduloFraction(dtOld)
-            guard indexB >= 0, indexB < sourceCount else { return .nan }
+            // The first source interval starts one full step before its timestamp.
+            // Inside the outer half-intervals, hold the nearest clearness index
+            // constant while the target solar factor continues to change.
+            let offset = t.timeIntervalSince1970 - tStart
+            guard offset >= dt - dtOld, offset <= lastOffset else { return .nan }
+            let midpoint = Swift.min(Swift.max(offset + midpointShift, 0), lastOffset)
+            let (indexB, fraction) = midpoint.moduloFraction(dtOld)
             let indexC = Swift.min(indexB + 1, sourceCount - 1)
 
             // A missing neighbour only invalidates output intervals that overlap it.
-            let boundary = tStart + indexB * dtOld
-            if (self[indexB].isNaN && t.timeIntervalSince1970 - dt < boundary)
-                || (self[indexC].isNaN && t.timeIntervalSince1970 > boundary) {
+            let boundary = indexB * dtOld
+            if (self[indexB].isNaN && offset - dt < boundary)
+                || (self[indexC].isNaN && offset > boundary) {
                 return .nan
             }
             let step = Zensun.SolarIntegral.Step(t, dtSeconds: dt)

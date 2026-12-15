@@ -399,8 +399,8 @@ import Testing
         let direct: [Float] = [10, 73, 184]
         let type = IconSurfaceVariable.direct_radiation.interpolation
         let values = direct.interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: latitude, longitude: longitude, scalefactor: 1)
-        #expect(arraysEqual(values, [1.0, 6.0, 12.0, 24.0, 41.0, 61.0, 84.0, 110.0, 139.0, 169.0, 198.0, 227.0], accuracy: 0.01))
-        #expect(arraysEqual(values.aggregate(type: type, timeOld: fine, timeNew: hourly), [10.75, 74, 183.25], accuracy: 0.001))
+        #expect(arraysEqual(values, [1.0, 5.0, 12.0, 24.0, 41.0, 61.0, 84.0, 110.0, 139.0, 169.0, 197.0, 225.0], accuracy: 0.01))
+        #expect(arraysEqual(values.aggregate(type: type, timeOld: fine, timeNew: hourly), [10.5, 74, 182.5], accuracy: 0.001))
 
         let partial = TimerangeDt(start: Timestamp(2026, 6, 26, 4, 30), nTime: 3, dtSeconds: 900)
         let subset = direct.interpolate(type: type, timeOld: hourly, timeNew: partial, latitude: latitude, longitude: longitude, scalefactor: 1)
@@ -456,6 +456,28 @@ import Testing
             #expect(values.allSatisfy { $0 >= 0 })
             for (mean, source) in zip(model.mean(by: width), means) where source > 5 {
                 #expect(abs(mean - source) < 0.001)
+            }
+        }
+    }
+
+    @Test func solarInterpolationBoundary() {
+        let hourly = TimerangeDt(start: Timestamp(2026, 6, 26, 10), nTime: 2, dtSeconds: 3600)
+        let fine = TimerangeDt(start: Timestamp(2026, 6, 26, 9), nTime: 10, dtSeconds: 900)
+        let cases: [(ReaderInterpolation, [Float])] = [
+            (.solar_backwards_averaged, [.nan, 96.790, 99.119, 140.845, 269.090, 423.353, 557.066, 603.303, 606.378, .nan]),
+            (.solar_direct_backwards_averaged, [.nan, 96.173, 98.945, 140.638, 268.403, 422.652, 556.890, 603.923, 607.580, .nan])
+        ]
+        for (type, expected) in cases {
+            let values = [Float(100), 600].interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 52, longitude: 13, scalefactor: 1000)
+            #expect(arraysEqual(values, expected))
+            // The first and last two quarter-hours should match the corresponding
+            // single-hour request, regardless of the neighbouring hour's value.
+            for (index, value) in [Float(100), 600].enumerated() {
+                let single = TimerangeDt(start: hourly.range.lowerBound.add(index * 3600), nTime: 1, dtSeconds: 3600)
+                let start = index == 0 ? 1 : 7
+                let partial = TimerangeDt(start: fine.range.lowerBound.add(start * 900), nTime: 2, dtSeconds: 900)
+                let subset = [value].interpolate(type: type, timeOld: single, timeNew: partial, latitude: 52, longitude: 13, scalefactor: 1000)
+                #expect(arraysEqual(subset, Array(expected[start..<start + 2])))
             }
         }
     }
@@ -534,9 +556,11 @@ import Testing
         let fine = TimerangeDt(start: Timestamp(2026, 6, 26, 9, 40), nTime: 3, dtSeconds: 2400)
         let type = IconSurfaceVariable.direct_radiation.interpolation
         let values = [Float(600), 700].interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 52, longitude: 13, scalefactor: 1)
-        #expect(arraysEqual(values, [638, 654, 708]))
+        #expect(arraysEqual(values, [591, 654, 705]))
         let missing = [Float.nan, 700].interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 52, longitude: 13, scalefactor: 1)
         #expect(arraysEqual(missing, [.nan, .nan, 705]))
+        let missingLast = [Float(600), .nan].interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 52, longitude: 13, scalefactor: 1)
+        #expect(arraysEqual(missingLast, [591, .nan, .nan]))
     }
 
     @Test func solarInterpolation() {
