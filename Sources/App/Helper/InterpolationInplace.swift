@@ -42,13 +42,13 @@ extension Array where Element == Float {
         case .hermite(let bounds):
             interpolateInplaceHermite(nTime: time.count, bounds: bounds)
         case .solar_backwards_averaged:
-            interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: locationRange, missingValuesAreBackwardsAveraged: true)
+            interpolateInplaceSolarBackwardsAveraged(time: time, grid: grid, locationRange: locationRange)
         case .solar_backwards_missing_not_averaged:
-            interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: locationRange, missingValuesAreBackwardsAveraged: false)
+            interpolateInplaceSolarSatellite(time: time, grid: grid, locationRange: locationRange)
         case .solar_direct_backwards_averaged:
-            interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: locationRange, missingValuesAreBackwardsAveraged: true, direct: true)
+            interpolateInplaceSolarBackwardsAveraged(time: time, grid: grid, locationRange: locationRange, direct: true)
         case .solar_direct_backwards_missing_not_averaged:
-            interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: locationRange, missingValuesAreBackwardsAveraged: false, direct: true)
+            interpolateInplaceSolarSatellite(time: time, grid: grid, locationRange: locationRange, direct: true)
         case .backwards_sum:
             interpolateInplaceBackwards(nTime: time.count, isSummation: true)
         case .backwards, .backwards_max:
@@ -237,190 +237,177 @@ extension Array where Element == Float {
         }
     }
 
+    /// Interpolate missing satellite radiation between two valid observations, e.g. `D--D`.
+    /// Each observation covers only its own time step `dt`. Both observations remain unchanged.
+    ///
+    /// Calculate the clearness index `kt` at both ends of the gap and interpolate it linearly.
+    /// Apply the clear-sky factor for each missing step using Haurwitz for shortwave radiation
+    /// and Meinel for direct radiation.
+    ///
+    /// At sunrise or sunset, use the daylight observation's clearness index across the gap.
+    /// If neither observation provides a usable index, fill the gap with zero.
+    ///
+    /// Leave leading and trailing gaps and gaps longer than 12 hours untouched.
+    /// If multiple perturbed runs are supplied, dimensions must be [location, member, time].
+    mutating func interpolateInplaceSolarSatellite(time: TimerangeDt, grid: any Gridable, locationRange: some RandomAccessCollection<Int>, direct: Bool = false) {
+        let nTime = time.count
+        let nLocations = locationRange.count
+        precondition(nTime > 0 && nLocations > 0 && count % nTime == 0)
+        let series = count / nTime
+        precondition(series >= nLocations && series % nLocations == 0)
+        let nMembers = series / nLocations
+        let missingSteps = 12 * 3600 / time.dtSeconds
+        guard missingSteps > 0, contains(where: { $0.isNaN }) else { return }
+
+        var firstMissing = nTime
+        var lastMissing = 0
+        for offset in stride(from: 0, to: count, by: nTime) {
+            guard let first = (0..<nTime).first(where: { !self[offset + $0].isNaN }),
+                  let last = (first..<nTime).last(where: { !self[offset + $0].isNaN }),
+                  let firstGap = (first..<last).first(where: { self[offset + $0].isNaN }),
+                  let lastGap = (firstGap..<last).last(where: { self[offset + $0].isNaN }) else { continue }
+            firstMissing = Swift.min(firstMissing, firstGap)
+            lastMissing = Swift.max(lastMissing, lastGap + 1)
+        }
+        guard firstMissing < lastMissing else { return }
+
+        // Only the scans immediately before and after a gap are needed.
+        let solarHours = (firstMissing - 1)..<(lastMissing + 1)
+        let sLow = solarHours.lowerBound
+        let sun = ClearSkySolarFactorCache.geometry(time: time, hours: solarHours)
+        for (location, gridpoint) in locationRange.enumerated() {
+            // Allocate one cache only when a member has a gap to fill.
+            lazy var solar: ClearSkySolarFactorCache = {
+                let (lat, lon) = grid.getCoordinates(gridpoint: gridpoint)
+                return ClearSkySolarFactorCache(sun: sun, latitude: lat, longitude: lon, direct: direct)
+            }()
+            for member in 0..<nMembers {
+                let offset = (location * nMembers + member) * nTime
+                guard let first = (0..<nTime).first(where: { !self[offset + $0].isNaN }) else { continue }
+                var cursor = first + 1
+                while let gapStart = (cursor..<nTime).first(where: { self[offset + $0].isNaN }) {
+                    guard let gapEnd = (gapStart + 1..<nTime).first(where: { !self[offset + $0].isNaN }) else { break }
+                    cursor = gapEnd + 1
+                    let gap = gapStart..<gapEnd
+                    guard gap.count <= missingSteps else { continue }
+
+                    // Carry the daylight endpoint across sunrise or sunset.
+                    let posB = gapStart - 1
+                    let posC = gapEnd
+                    let width = posC - posB
+                    let left = solar.clearness(self[offset + posB], end: posB - sLow, count: 1)
+                    let right = solar.clearness(self[offset + posC], end: posC - sLow, count: 1)
+                    let start = left.isFinite ? left : right.isFinite ? right : 0
+                    let end = right.isFinite ? right : start
+                    for step in gap {
+                        let fraction = Float(step - posB) / Float(width)
+                        let kt = Swift.max(start + (end - start) * fraction, 0)
+                        let value = kt * solar.factor(step - sLow)
+                        self[offset + step] = kt > Zensun.solarConstant ? Swift.min(value, solar.horizontalLimit(step - sLow)) : value
+                    }
+                }
+            }
+        }
+    }
+
     /// Interpolate missing values by seeking for the next valid value and perform a solar backwards interpolation
     /// Calculates the solar position backwards averages over `dt` and estimates the clearness radiation and index `kt`
     /// which is then spline interpolated, but preserves averages
     ///
     /// Assumes that the first value after a series of missing values is the average solar radiation for all missing steps (including self)
-    /// Values after missing values will afterwards deaveraged as well (except if missingValuesAreBackwardsAveraged=false)
+    /// Values after missing values will afterwards deaveraged as well
     /// If multiple perturbed runs are supplied, dimensions must be [location, member, time]
     ///
     /// The interpolation can handle mixed missing values e.g. switching from 1 to 3 and then to 6 hourly values
     ///
     /// Automatically detects data spacing. e.g. `--D--D--D` and correctly backfills
-    ///
-    /// If `missingValuesAreBackwardsAveraged` is set, it is assumed that values after missing data is properly averaged over the missing time-steps.
-    /// `true` for weather model data. `false` for satellite data and other measurements
-    mutating func interpolateInplaceSolarBackwards(time: TimerangeDt, grid: any Gridable, locationRange: some RandomAccessCollection<Int>, missingValuesAreBackwardsAveraged: Bool, direct: Bool = false) {
+    mutating func interpolateInplaceSolarBackwardsAveraged(time: TimerangeDt, grid: any Gridable, locationRange: some RandomAccessCollection<Int>, direct: Bool = false) {
         let nTime = time.count
-        precondition(nTime <= self.count)
-        precondition(self.count % nTime == 0)
-
-        /// May contain multiple members
-        let nTimeSeries = self.count / nTime
         let nLocations = locationRange.count
-        let nMembers = nTimeSeries / nLocations
-        precondition(nLocations <= nTimeSeries)
-        precondition(nTimeSeries % nLocations == 0)
-        
-        // If no values are missing, return and do not calculate solar coefficients
-        guard self.contains(where: { $0.isNaN }) else {
-            return
-        }
-        
-        // Find first and last missing values, but start from the first valid value
-        // Checks all time series
+        precondition(nTime > 0 && nLocations > 0 && count % nTime == 0)
+        let series = count / nTime
+        precondition(series >= nLocations && series % nLocations == 0)
+        let nMembers = series / nLocations
+        let missingSteps = 12 * 3600 / time.dtSeconds
+        guard missingSteps > 0, contains(where: { $0.isNaN }) else { return }
+
         var firstMissing = nTime
         var lastMissing = 0
-        for l in 0..<nTimeSeries {
-            /// Find the first valid value. This might be adjusted due to data spacing
-            var firstValid = nTime
-            for t in 0..<nTime {
-                guard !self[l * nTime + t].isNaN else {
-                    continue
-                }
-                if firstValid == nTime {
-                    firstValid = t
-                    continue
-                }
-                // 1 = no spacing
-                // 2 = -D-D-D
-                // 3 = --D--D--D
-                firstValid = Swift.max(firstValid - (t - firstValid - 1), 0)
-                break
-            }
-            // Trailing NaNs have no right endpoint and cannot be interpolated.
-            let lastValid = (firstValid..<nTime).last(where: { !self[l * nTime + $0].isNaN }) ?? firstValid
-            for i in firstValid..<lastValid {
-                guard self[l * nTime + i].isNaN else {
-                    continue
-                }
-                if i < firstMissing {
-                    firstMissing = i
-                }
-                if i > lastMissing {
-                    lastMissing = i
-                }
-            }
+        for offset in stride(from: 0, to: count, by: nTime) {
+            // Infer the first averaging interval from the first two samples.
+            guard let first = (0..<nTime).first(where: { !self[offset + $0].isNaN }),
+                  let second = (first + 1..<nTime).first(where: { !self[offset + $0].isNaN }) else { continue }
+            let start = Swift.max(first - (second - first - 1), 0)
+            guard let last = (start..<nTime).last(where: { !self[offset + $0].isNaN }),
+                  let firstGap = (start..<last).first(where: { self[offset + $0].isNaN }),
+                  let lastGap = (firstGap..<last).last(where: { self[offset + $0].isNaN }) else { continue }
+            firstMissing = Swift.min(firstMissing, firstGap)
+            lastMissing = Swift.max(lastMissing, lastGap + 1)
         }
-        // Only first timestep is missing -> nothing to do here.
-        guard firstMissing <= lastMissing else {
-            return
-        }
-        
-        let maximumMissingHours = 12
-        let missingSteps = maximumMissingHours * 3600 / time.dtSeconds
-        guard missingSteps > 0 else { return }
-        
-        // The longest source interval includes the missing steps and its endpoint.
-        // Include one neighbouring interval on each side.
+        guard firstMissing < lastMissing else { return }
+
+        // The spline needs one adjacent averaging interval on each side.
         let padding = missingSteps + 1
-        let solarHours = Swift.max(0, firstMissing - padding) ..< Swift.min(nTime, lastMissing + 2 + padding)
-        /// Only calculate solar coefficients for this time-range
-        let solarTime = TimerangeDt(
-            start: time.range.lowerBound.add(solarHours.lowerBound * time.dtSeconds),
-            nTime: solarHours.count,
-            dtSeconds: time.dtSeconds
-        )
-
-        // Time-dependent geometry is shared by every location. Compute it once.
-        let sun = solarTime.map { timestamp in
-            let step = Zensun.SolarIntegral.Step(timestamp, dtSeconds: time.dtSeconds)
-            let rsun = timestamp.getSunRadius()
-            return (step: step, denominator: rsun * rsun * step.width)
-        }
+        let solarHours = Swift.max(0, firstMissing - padding)..<Swift.min(nTime, lastMissing + 1 + padding)
         let sLow = solarHours.lowerBound
+        let sun = ClearSkySolarFactorCache.geometry(time: time, hours: solarHours)
         for (location, gridpoint) in locationRange.enumerated() {
-            // Skip empty/complete series and trailing gaps before projecting this
-            // location or allocating its solar cache. Check all ensemble members.
-            let needsInterpolation = (0..<nMembers).contains { member in
-                let offset = (location * nMembers + member) * nTime
-                guard let first = (0..<nTime).first(where: { !self[offset + $0].isNaN }),
-                      let second = (first + 1..<nTime).first(where: { !self[offset + $0].isNaN }),
-                      let last = (second..<nTime).last(where: { !self[offset + $0].isNaN }) else { return false }
-                // Preserve the backwards-average leading-gap adjustment.
-                let start = Swift.max(first - (second - first - 1), 0)
-                return (start..<last).contains { self[offset + $0].isNaN }
-            }
-            guard needsInterpolation else { continue }
-            let (lat, lon) = grid.getCoordinates(gridpoint: gridpoint)
-            // Each location owns its lazy cache, shared across its ensemble members.
-            var solar = ClearSkySolarFactorCache(sun: sun, latitude: lat, longitude: lon, direct: direct)
-
+            // Allocate one cache only when a member has a gap to fill.
+            lazy var solar: ClearSkySolarFactorCache = {
+                let (lat, lon) = grid.getCoordinates(gridpoint: gridpoint)
+                return ClearSkySolarFactorCache(sun: sun, latitude: lat, longitude: lon, direct: direct)
+            }()
             for member in 0..<nMembers {
-                let l = location * nMembers + member
-                /// Find the first valid value. This might be adjusted due to data spacing
-                var firstValid = nTime
-                for t in 0..<nTime {
-                    guard !self[l * nTime + t].isNaN else {
-                        continue
-                    }
-                    if firstValid == nTime {
-                        firstValid = t
-                        continue
-                    }
-                    // 1 = no spacing
-                    // 2 = -D-D-D
-                    // 3 = --D--D--D
-                    firstValid = Swift.max(firstValid - (t - firstValid - 1), 0)
-                    break
-                }
+                let offset = (location * nMembers + member) * nTime
+                // Infer the first averaging interval from the first two samples.
+                guard let first = (0..<nTime).first(where: { !self[offset + $0].isNaN }),
+                      let second = (first + 1..<nTime).first(where: { !self[offset + $0].isNaN }) else { continue }
+                var cursor = Swift.max(first - (second - first - 1), 0)
+                while let gapStart = (cursor..<nTime).first(where: { self[offset + $0].isNaN }) {
+                    guard let gapEnd = (gapStart + 1..<nTime).first(where: { !self[offset + $0].isNaN }) else { break }
+                    cursor = gapEnd + 1
+                    let gap = gapStart..<gapEnd
+                    guard gap.count <= missingSteps else { continue }
 
-                var cursor = firstValid
-                while cursor < nTime {
-                    let t = cursor
-                    cursor += 1
-                    guard self[l * nTime + t].isNaN else { continue }
-
-                    // Scan each gap once. Leave long outages untouched and resume
-                    // after their right endpoint so later short gaps can be filled.
-                    while cursor < nTime && self[l * nTime + cursor].isNaN {
-                        cursor += 1
-                    }
-                    guard cursor < nTime else { break }
-                    let posC = cursor
-                    cursor += 1
-                    guard posC - t <= missingSteps else { continue }
-                    let posB = t - 1
-                    let C = self[l * nTime + posC]
+                    let posB = gapStart - 1
+                    let posC = gapEnd
+                    let C = self[offset + posC]
                     let width = posC - posB
                     let posA = posB - width
                     let posD = posC + width
-                    let offset = l * nTime
-                    let samples = missingValuesAreBackwardsAveraged ? width : 1
                     // Model inputs are assumed to have no isolated zero between positive
                     // daylight averages. Borrow neighbouring clearness at sunrise and sunset.
                     // An isolated zero would gain energy because means <= 5 W/m² are not rescaled.
-                    let ktC = C > 0 ? solar.clearness(C, end: posC - sLow, count: samples) : .nan
+                    let ktC = C > 0 ? solar.clearness(C, end: posC - sLow, count: width) : .nan
                     let ktB: Float
                     if posA >= sLow && self[offset + posA].isFinite {
-                        let value = missingValuesAreBackwardsAveraged ? self[offset + posA + 1 ..< offset + posB + 1].mean() : self[offset + posB]
-                        ktB = solar.clearness(value, end: posB - sLow, count: samples)
+                        let value = self[offset + posA + 1 ..< offset + posB + 1].mean()
+                        ktB = solar.clearness(value, end: posB - sLow, count: width)
                     } else {
                         ktB = .nan
                     }
                     let ktD = posD < solarHours.upperBound && self[offset + posD].isFinite
-                        ? solar.clearness(self[offset + posD], end: posD - sLow, count: samples) : Float.nan
+                        ? solar.clearness(self[offset + posD], end: posD - sLow, count: width) : Float.nan
 
                     if ktB.isNaN, ktC.isNaN, ktD.isNaN {
                         // night time. Does not apply +1 to range, because current value should already be 0
-                        for t in t..<posC {
-                            self[l * nTime + t] = 0
+                        for t in gap {
+                            self[offset + t] = 0
                         }
                         continue
                     }
                     let spline = Zensun.SolarIntegral.clearnessSpline(previous: ktB, current: ktC, next: ktD)
-                    let range = t..<(missingValuesAreBackwardsAveraged ? posC + 1 : posC)
+                    let range = gap.lowerBound...posC
                     var sum: Float = 0
                     for step in range {
                         let fraction = Float(step - posB) / Float(width)
                         let kt = Zensun.SolarIntegral.splineInterpolateCentered(spline, fraction: fraction)
                         let value = Swift.max(kt, 0) * solar.factor(step - sLow)
-                        self[l * nTime + step] = value
+                        self[offset + step] = value
                         sum += value
                     }
                     // Preserve the original mean only for model averages above 5 W/m².
-                    let preserveMean = missingValuesAreBackwardsAveraged && C > 5
+                    let preserveMean = C > 5
                     let scale = preserveMean ? (sum <= 5 ? 0 : C / sum * Float(width)) : 1
                     // The Bézier curve cannot exceed its largest control point.
                     let peak = Swift.max(spline.start, spline.control, spline.end)
@@ -440,8 +427,7 @@ extension Array where Element == Float {
                         excess += Swift.max(value - limit, 0)
                         spare += Swift.max(limit - value, 0)
                     }
-                    // Redistribute clipped energy in proportion to the remaining
-                    // capacity. Satellite gaps have no prescribed interval mean.
+                    // Redistribute clipped energy in proportion to the remaining capacity.
                     if preserveMean && excess > 0 && spare > 0 {
                         let fraction = Swift.min(excess / spare, 1)
                         for step in range {
@@ -462,6 +448,16 @@ private struct ClearSkySolarFactorCache {
     private let location: Zensun.SolarIntegral.Location
     private let direct: Bool
     private var cache: [Float]
+
+    /// Time-dependent geometry is shared by every location and ensemble member.
+    static func geometry(time: TimerangeDt, hours: Range<Int>) -> [Sun] {
+        hours.map { index in
+            let timestamp = time.range.lowerBound.add(index * time.dtSeconds)
+            let step = Zensun.SolarIntegral.Step(timestamp, dtSeconds: time.dtSeconds)
+            let radius = timestamp.getSunRadius()
+            return (step, radius * radius * step.width)
+        }
+    }
 
     init(sun: [Sun], latitude: Float, longitude: Float, direct: Bool) {
         self.direct = direct

@@ -16,12 +16,12 @@ import Testing
             [100, .nan, 140, 160, .nan, 200, 210, 220],
             Array(repeating: 100, count: 8)
         ]
-        for averaged in [false, true] {
+        for type in [ReaderInterpolation.solar_backwards_missing_not_averaged, .solar_backwards_averaged] {
             var combined = series.flatMap { $0 }
-            combined.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: 0..<4, missingValuesAreBackwardsAveraged: averaged)
+            combined.interpolateInplace(type: type, time: time, grid: grid, locationRange: 0..<4)
             for (index, input) in series.enumerated() {
                 var single = input
-                single.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: [index / 2], missingValuesAreBackwardsAveraged: averaged)
+                single.interpolateInplace(type: type, time: time, grid: grid, locationRange: [index / 2])
                 for t in 0..<time.count {
                     let actual = combined[index * time.count + t]
                     #expect(actual == single[t] || (actual.isNaN && single[t].isNaN))
@@ -160,7 +160,7 @@ import Testing
         let coords = IconDomains.icon.grid.getCoordinates(gridpoint: 1256 + 2879 * 1132)
         let grid = RegularGrid(nx: 1, ny: 1, latMin: coords.latitude, lonMin: coords.longitude, dx: 1, dy: 1)
         var time = TimerangeDt(start: Timestamp(2022, 08, 16), nTime: data.count, dtSeconds: 3600)
-        data.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: 0..<1, missingValuesAreBackwardsAveraged: true)
+        data.interpolateInplaceSolarBackwardsAveraged(time: time, grid: grid, locationRange: 0..<1)
 
         // Three-hour means are redistributed over the full interval, including dark hours.
         for end in stride(from: 81, through: 180, by: 3) where source[end] > 5 {
@@ -186,7 +186,7 @@ import Testing
             data[end] = (source[end - 3] + source[end]) / 2
             data[end - 3] = .nan
         }
-        data.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: 0..<1, missingValuesAreBackwardsAveraged: true)
+        data.interpolateInplaceSolarBackwardsAveraged(time: time, grid: grid, locationRange: 0..<1)
         #expect(arraysEqual(Array(data[79..<145]), beforeTransition, accuracy: 0.001))
         #expect(arraysEqual(Array(data[145..<181]), [
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
@@ -205,24 +205,24 @@ import Testing
         // Start directly with three-hour data. The final interval is below the mean correction threshold.
         data = [.nan, .nan, .nan, 320.9375, .nan, .nan, 246.95312, .nan, .nan, 2.578125, .nan, .nan, 0.0, .nan, .nan, 0.0]
         time = TimerangeDt(start: Timestamp(2022, 08, 16, 12), nTime: data.count, dtSeconds: 3600)
-        data.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: 0..<1, missingValuesAreBackwardsAveraged: true)
+        data.interpolateInplaceSolarBackwardsAveraged(time: time, grid: grid, locationRange: 0..<1)
         #expect(arraysEqual(Array(data), [.nan, 316.5745, 327.14203, 319.096, 355.45486, 253.89552, 131.50894, 33.647484, 6.0189605, 0.35008436, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
         #expect(arraysEqual(Array(data[1...6]).mean(by: 3), [320.9375, 246.95312], accuracy: 0.001))
 
-        /// Assuming the value afterwards is not averaged correctly
+        // Satellite gaps require two bracketing scans. Leading gaps stay missing.
         data = [.nan, .nan, .nan, 304.3659, .nan, .nan, 101.99449, .nan, .nan, 0.0, .nan, .nan, 0.0, .nan, .nan, 0.0]
         time = TimerangeDt(start: Timestamp(2022, 08, 16, 12), nTime: data.count, dtSeconds: 3600)
-        data.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: 0..<1, missingValuesAreBackwardsAveraged: false)
-        #expect(arraysEqual(Array(data), [.nan, 293.12817, 279.38104, 304.3659, 142.60036, 101.0161, 101.99449, 69.3253, 34.452053, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
+        data.interpolateInplaceSolarSatellite(time: time, grid: grid, locationRange: 0..<1)
+        #expect(arraysEqual(Array(data), [.nan, .nan, .nan, 304.3659, 237.30287, 167.00087, 101.99449, 46.21687, 11.484016, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
 
         data = [321.95593, .nan, 247.148]
         time = TimerangeDt(start: Timestamp(2022, 08, 16, 14), nTime: data.count, dtSeconds: 3600)
-        data.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: 0..<1, missingValuesAreBackwardsAveraged: false)
-        #expect(arraysEqual(Array(data), [321.95593, 268.21445, 247.148], accuracy: 0.001))
+        data.interpolateInplaceSolarSatellite(time: time, grid: grid, locationRange: 0..<1)
+        #expect(arraysEqual(Array(data), [321.95593, 291.49033, 247.148], accuracy: 0.001))
 
         data = [321.95593, .nan]
         time = TimerangeDt(start: Timestamp(2022, 08, 16, 14), nTime: data.count, dtSeconds: 3600)
-        data.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: 0..<1, missingValuesAreBackwardsAveraged: false)
+        data.interpolateInplaceSolarSatellite(time: time, grid: grid, locationRange: 0..<1)
         #expect(arraysEqual(Array(data), [321.95593, .nan], accuracy: 0.001))
     }
     
@@ -232,7 +232,7 @@ import Testing
         
         let grid = RegularGrid(nx: 1, ny: 1, latMin: -21.898067, lonMin: 14.707091, dx: 1, dy: 1)
         let time = TimerangeDt(start: Timestamp(2026, 07, 19), nTime: ghi.count, dtSeconds: 3600)
-        ghi.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: 0..<1, missingValuesAreBackwardsAveraged: true)
+        ghi.interpolateInplaceSolarBackwardsAveraged(time: time, grid: grid, locationRange: 0..<1)
 
         #expect(arraysEqual(ghi, [
             .nan, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 88.0, 266.0, 439.0, 571.0, 644.0,

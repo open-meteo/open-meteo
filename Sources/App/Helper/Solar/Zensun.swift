@@ -30,7 +30,6 @@ public enum Zensun {
         }
 
         /// Build the quadratic Bézier control points once per source interval.
-        /// For satellite gaps the central index may itself be missing.
         @inlinable static func clearnessSpline(previous: Float, current: Float, next: Float) -> (start: Float, control: Float, end: Float) {
             let b = current.isFinite ? current : previous.isFinite ? previous : next.isFinite ? next : 0
             let a = previous.isFinite ? previous : b

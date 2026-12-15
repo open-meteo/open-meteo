@@ -22,7 +22,7 @@ import Testing
                 }
             }
         }
-        input.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: locations, missingValuesAreBackwardsAveraged: false)
+        input.interpolateInplaceSolarSatellite(time: time, grid: grid, locationRange: locations)
         for (actual, reference) in zip(input, expected) {
             #expect(abs(actual - reference) < 0.001)
         }
@@ -420,7 +420,14 @@ import Testing
 
         var satellite: [Float] = [1, 4, 11, 24, .nan, .nan, .nan, 110, 137, 167, 199, 232]
         satellite.interpolateInplace(type: DwdSisVariable.direct_radiation.interpolation, time: fine, grid: grid, locationRange: 0..<1)
-        #expect(arraysEqual(satellite, [1.0, 4.0, 11.0, 24.0, 47.39931, 67.36781, 90.228676, 110.0, 137.0, 167.0, 199.0, 232.0], accuracy: 0.01))
+        #expect(arraysEqual(satellite, [1.0, 4.0, 11.0, 24.0, 39.82869, 59.498913, 82.920525, 110.0, 137.0, 167.0, 199.0, 232.0], accuracy: 0.01))
+
+        // Only the two scans bracketing the gap contribute, even at the series edges.
+        var isolated: [Float] = [.nan, .nan, .nan, 24, .nan, .nan, .nan, 110, .nan, .nan, .nan, .nan]
+        isolated.interpolateInplace(type: DwdSisVariable.direct_radiation.interpolation, time: fine, grid: grid, locationRange: 0..<1)
+        #expect(arraysEqual(Array(isolated[3...7]), [24, 39.82869, 59.498913, 82.920525, 110], accuracy: 0.01))
+        #expect(isolated.prefix(3).allSatisfy { $0.isNaN })
+        #expect(isolated.suffix(4).allSatisfy { $0.isNaN })
     }
 
     @Test func solarInterpolationMeanPreservation() {
@@ -714,8 +721,8 @@ import Testing
         let grid = RegularGrid(nx: 1, ny: 1, latMin: 52.25, lonMin: 21, dx: 1, dy: 1)
         /// Artificial radiation drop just before and after missing values
         var rad = [0.0, 0.0, 0.0, 1.0, 4.0, 23.0, 113.0, 190.0, 284.0, 287.0, 407.0, 568.0, 638.0, 691.0, 706.0, 738.0, 692.0, 559.0, 361.0, 380.0, 420.0, 700.0, 631.0, 659.0, 302.0, 10.1, Float.nan, .nan, .nan, .nan, .nan, .nan, 11.0, 44.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        rad.interpolateInplaceSolarBackwards(time: time2, grid: grid, locationRange: 0..<1, missingValuesAreBackwardsAveraged: false)
-        #expect(arraysEqual(rad, [0.0, 0.0, 0.0, 1.0, 4.0, 23.0, 113.0, 190.0, 284.0, 287.0, 407.0, 568.0, 638.0, 691.0, 706.0, 738.0, 692.0, 559.0, 361.0, 380.0, 420.0, 700.0, 631.0, 659.0, 302.0, 10.1, 18.090025, 18.323198, 17.898117, 16.866234, 15.304213, 13.310286, 11.0, 44.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        rad.interpolateInplaceSolarSatellite(time: time2, grid: grid, locationRange: 0..<1)
+        #expect(arraysEqual(rad, [0.0, 0.0, 0.0, 1.0, 4.0, 23.0, 113.0, 190.0, 284.0, 287.0, 407.0, 568.0, 638.0, 691.0, 706.0, 738.0, 692.0, 559.0, 361.0, 380.0, 420.0, 700.0, 631.0, 659.0, 302.0, 10.1, 11.509291, 12.555098, 13.186505, 13.364571, 13.063875, 12.273839, 11.0, 44.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
     }
 
 //    @Test func solarGapfilling() {
@@ -728,7 +735,7 @@ import Testing
 //            averagedWithNaNs[7 + i * 2 + 1] = averagedWithNaNs[7 + i * 2..<9 + i * 2].mean()
 //            averagedWithNaNs[7 + i * 2] = .nan
 //        }
-//        averagedWithNaNs.interpolateInplaceSolarBackwards(time: time, grid: position, locationRange: 0..<1, missingValuesAreBackwardsAveraged: true)
+//        averagedWithNaNs.interpolateInplaceSolarBackwardsAveraged(time: time, grid: position, locationRange: 0..<1)
 //        #expect(arraysEqual(reference, averagedWithNaNs, accuracy: 0.001))
 //
 //        averagedWithNaNs = reference
@@ -738,7 +745,7 @@ import Testing
 //            averagedWithNaNs[7 + i * 3] = .nan
 //        }
 //        print(averagedWithNaNs)
-//        averagedWithNaNs.interpolateInplaceSolarBackwards(time: time, grid: position, locationRange: 0..<1, missingValuesAreBackwardsAveraged: true)
+//        averagedWithNaNs.interpolateInplaceSolarBackwardsAveraged(time: time, grid: position, locationRange: 0..<1)
 //        #expect(arraysEqual(reference, averagedWithNaNs, accuracy: 0.01))
 //    }
 
@@ -1033,8 +1040,8 @@ import Testing
         let time = TimerangeDt(start: Timestamp(2006, 5, 18), nTime: 24 * 2, dtSeconds: 1800)
         let grid = RegularGrid(nx: 1, ny: 1, latMin: 52.25, lonMin: 21, dx: 1, dy: 1)
         var rad = [0.0, 0.0, 0.0, 1.0, 4.0, 23.0, 113.0, 190.0, 284.0, 287.0, 407.0, 568.0, 638.0, 691.0, 706.0, 738.0, 692.0, 559.0, 361.0, 380.0, 420.0, 700.0, 631.0, 659.0, 502.0, 464.0, Float.nan, .nan, .nan, .nan, .nan, .nan, 62.0, 34.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        rad.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: 0..<1, missingValuesAreBackwardsAveraged: false)
-        #expect(arraysEqual(rad, [0.0, 0.0, 0.0, 1.0, 4.0, 23.0, 113.0, 190.0, 284.0, 287.0, 407.0, 568.0, 638.0, 691.0, 706.0, 738.0, 692.0, 559.0, 361.0, 380.0, 420.0, 700.0, 631.0, 659.0, 502.0, 464.0, 243.94666, 195.46245, 155.09726, 122.53738, 97.001686, 77.315155, 62.0, 34.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        rad.interpolateInplaceSolarSatellite(time: time, grid: grid, locationRange: 0..<1)
+        #expect(arraysEqual(rad, [0.0, 0.0, 0.0, 1.0, 4.0, 23.0, 113.0, 190.0, 284.0, 287.0, 407.0, 568.0, 638.0, 691.0, 706.0, 738.0, 692.0, 559.0, 361.0, 380.0, 420.0, 700.0, 631.0, 659.0, 502.0, 464.0, 396.16815, 328.8865, 264.08337, 203.53566, 148.82379, 101.2896, 62.0, 34.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
     }
 
     @Test func _3to6HourlyInterpolation() {
@@ -1046,7 +1053,7 @@ import Testing
         let grid = RegularGrid(nx: 1440, ny: 721, latMin: -90, lonMin: -180, dx: 360 / 1440, dy: 180 / (721 - 1))
         let range: any RandomAccessCollection<Int> = RegularGridSlice(grid: grid, yRange: 209..<209+1, xRange: 1300..<1300+2)
         #expect(range.map{$0} == [302260, 302261])
-        rad.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: range, missingValuesAreBackwardsAveraged: true)
+        rad.interpolateInplaceSolarBackwardsAveraged(time: time, grid: grid, locationRange: range)
         #expect(arraysEqual(rad, [.nan, 0.0, 0.0, 0.0, 210.0, 504.0, 336.0, 51.0, 0.0, 0.0, 0.0, 0.0, 197.0, 564.0, 441.0, 50.0, 0.0, 0.0, 0.0, 0.0, 215.0, 567.0, 442.0, 45.0, 0.0, 0.0, 0.0, 0.0, 189.0, 474.0, 330.0, 34.0, 0.0, 0.0, 0.0, 0.0, 153.0, 481.0, 336.0, 39.0, 0.0, 0.0, 0.0, 0.0, 191.0, 520.0, 402.0, 42.0, 0.0, 0.0, 0.0, 0.0, 126.0, 368.2505, 325.74948, 40.0, 0.0, 0.0, 0.0, 0.0, 190.0, 468.10294, 375.89703, 40.0, 0.0, 0.0, 0.0, 0.0, 182.0, 384.27374, 287.72623, 28.0, 0.0, 0.0, 0.0, 0.0, 162.0, 402.46747, 273.53253, 20.0, 0.0, 0.0, 0.0, 0.0, 188.0, 521.4942, 408.5058, 38.0, 0.0, 0.0, 0.0, 0.0, 174.0, 452.4931, 357.50693, 34.0, 0.0, 0.0, 0.0, 0.0, 132.0, 382.12314, 311.87686, 30.0, 0.0, 0.0, 0.0, 0.0, 98.0, 329.81192, 282.18805, 28.0, 0.0, 0.0, 0.0, 0.0, 172.0, 465.773, 348.22693, 28.0, 0.0, .nan, 0.0, 0.0, 0.0, 210.0, 504.0, 336.0, 51.0, 0.0, 0.0, 0.0, 0.0, 197.0, 564.0, 441.0, 50.0, 0.0, 0.0, 0.0, 0.0, 215.0, 567.0, 442.0, 45.0, 0.0, 0.0, 0.0, 0.0, 189.0, 474.0, 330.0, 34.0, 0.0, 0.0, 0.0, 0.0, 153.0, 481.0, 336.0, 39.0, 0.0, 0.0, 0.0, 0.0, 191.0, 520.0, 402.0, 42.0, 0.0, 0.0, 0.0, 0.0, 126.0, 368.2505, 325.74948, 40.0, 0.0, 0.0, 0.0, 0.0, 190.0, 468.10294, 375.89703, 40.0, 0.0, 0.0, 0.0, 0.0, 182.0, 384.27374, 287.72623, 28.0, 0.0, 0.0, 0.0, 0.0, 162.0, 402.46747, 273.53253, 20.0, 0.0, 0.0, 0.0, 0.0, 188.0, 521.4942, 408.5058, 38.0, 0.0, 0.0, 0.0, 0.0, 174.0, 452.4931, 357.50693, 34.0, 0.0, 0.0, 0.0, 0.0, 132.0, 382.12314, 311.87686, 30.0, 0.0, 0.0, 0.0, 0.0, 98.0, 329.81192, 282.18805, 28.0, 0.0, 0.0, 0.0, 0.0, 172.0, 465.773, 348.22693, 28.0, 0.0, .nan, 0.0, 0.0, 0.0, 215.0, 501.0, 333.0, 49.0, 0.0, 0.0, 0.0, 0.0, 212.0, 565.0, 439.0, 48.0, 0.0, 0.0, 0.0, 0.0, 218.0, 568.0, 441.0, 46.0, 0.0, 0.0, 0.0, 0.0, 196.0, 513.0, 339.0, 29.0, 0.0, 0.0, 0.0, 0.0, 162.0, 484.0, 325.0, 39.0, 0.0, 0.0, 0.0, 0.0, 190.0, 515.0, 398.0, 41.0, 0.0, 0.0, 0.0, 0.0, 136.0, 334.43414, 285.56586, 34.0, 0.0, 0.0, 0.0, 0.0, 192.0, 467.47922, 370.52078, 38.0, 0.0, 0.0, 0.0, 0.0, 186.00002, 384.55472, 281.44528, 26.0, 0.0, 0.0, 0.0, 0.0, 122.0, 376.0488, 251.95128, 16.0, 0.0, 0.0, 0.0, 0.0, 192.0, 517.78674, 400.2133, 36.0, 0.0, 0.0, 0.0, 0.0, 174.00002, 454.53775, 353.46222, 32.0, 0.0, 0.0, 0.0, 0.0, 122.0, 360.95975, 303.04025, 30.0, 0.0, 0.0, 0.0, 0.0, 78.0, 292.83386, 265.16614, 28.000002, 0.0, 0.0, 0.0, 0.0, 173.99998, 441.4424, 318.5576, 24.0, 0.0, .nan, 0.0, 0.0, 0.0, 215.0, 501.0, 333.0, 49.0, 0.0, 0.0, 0.0, 0.0, 212.0, 565.0, 439.0, 48.0, 0.0, 0.0, 0.0, 0.0, 218.0, 568.0, 441.0, 46.0, 0.0, 0.0, 0.0, 0.0, 196.0, 513.0, 339.0, 29.0, 0.0, 0.0, 0.0, 0.0, 162.0, 484.0, 325.0, 39.0, 0.0, 0.0, 0.0, 0.0, 190.0, 515.0, 398.0, 41.0, 0.0, 0.0, 0.0, 0.0, 136.0, 334.43414, 285.56586, 34.0, 0.0, 0.0, 0.0, 0.0, 192.0, 467.47922, 370.52078, 38.0, 0.0, 0.0, 0.0, 0.0, 186.00002, 384.55472, 281.44528, 26.0, 0.0, 0.0, 0.0, 0.0, 122.0, 376.0488, 251.95128, 16.0, 0.0, 0.0, 0.0, 0.0, 192.0, 517.78674, 400.2133, 36.0, 0.0, 0.0, 0.0, 0.0, 174.00002, 454.53775, 353.46222, 32.0, 0.0, 0.0, 0.0, 0.0, 122.0, 360.95975, 303.04025, 30.0, 0.0, 0.0, 0.0, 0.0, 78.0, 292.83386, 265.16614, 28.000002, 0.0, 0.0, 0.0, 0.0, 173.99998, 441.4424, 318.5576, 24.0, 0.0], accuracy: 0.01))
     }
 
