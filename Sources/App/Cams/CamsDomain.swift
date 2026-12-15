@@ -371,6 +371,13 @@ enum CamsVariable: String, CaseIterable, GenericVariable, GenericVariableMixable
         }
     }
 
+    func convertCamsEuropeForecastUnits(_ data: inout [Float]) {
+        // ecCodes can report unknown units for CAMS mass density (kg/m³). Pollen is already in grains/m³.
+        if unit == .microgramsPerCubicMetre {
+            data.multiplyAdd(multiply: 1e9, add: 0)
+        }
+    }
+
     static func camsEuropeFromGrib(attributes: GribAttributes) -> Self? {
         // see https://forum.ecmwf.int/t/how-to-identify-fields-in-european-air-quality-forecast-grib-files/1563
         switch (attributes.parameterNumber, attributes.constituentType) {

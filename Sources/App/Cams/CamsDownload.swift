@@ -338,10 +338,7 @@ struct DownloadCamsCommand: AsyncCommand {
                     logger.info("Converting variable \(variable) \(timestamp.format_YYYYMMddHH) \(message.get(attribute: "name")!)")
 
                     var grib2d = try message.to2D(nx: domain.grid.nx, ny: domain.grid.ny, shift180LongitudeAndFlipLatitudeIfRequired: false)
-                    if attributes.unit == "kg m**-3" {
-                        /// kilogram to microgram
-                        grib2d.array.data.multiplyAdd(multiply: 1e9, add: 0)
-                    }
+                    variable.convertCamsEuropeForecastUnits(&grib2d.array.data)
                     try await writer.write(time: timestamp, member: 0, variable: variable, data: grib2d.array.data)
                 }
                 return try await writer.finalise(application: application, completed: true, validTimes: nil, uploadQueues: uploadQueues)
