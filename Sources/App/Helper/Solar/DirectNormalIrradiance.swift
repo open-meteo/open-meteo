@@ -59,17 +59,27 @@ extension Zensun {
         let site = BeamSite(latitude: latitude, longitude: longitude)
         let width = Double(timerange.dtSeconds) * radians / 240
 
+        if output != .meanDNI {
+            // Walk backwards to reuse the next hourly mean without a second array.
+            let hourly = timerange.dtSeconds == 3600
+            let count = min(timerange.count, directRadiation.count)
+            var result = [Float](repeating: 0, count: count)
+            var nextScale: Double?
+            for i in (0..<min(count + (hourly ? 1 : 0), directRadiation.count)).reversed() {
+                let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
+                let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
+                let direct = sun.instantHorizontal(directRadiation[i], hourly: hourly, nextScale: &nextScale)
+                guard i < count else { continue }
+                result[i] = Float(output == .instantHorizontal ? direct : direct / max(sun.mu, cutoff))
+            }
+            return result
+        }
+
         return zip(directRadiation, timerange).map { horizontal, timestamp in
             if horizontal.isNaN { return .nan }
             guard horizontal > 0 else { return 0 }
 
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
-            if output != .meanDNI {
-                guard sun.mu > 0 else { return 0 }
-                let direct = sun.instantBeam(horizontal) * sun.mu
-                return Float(output == .instantHorizontal ? direct : direct / max(sun.mu, cutoff))
-            }
-
             let projection = sun.projection
             guard projection > 0 else { return 0 }
             // z / max(z, c) = (z - max(z - c, 0)) / c. Double precision
@@ -123,19 +133,35 @@ extension Zensun {
             min(Double(horizontal) * width / projection, maximumBeam)
         }
 
-        func instantBeam(_ horizontal: Float) -> Double {
-            beam(horizontal, at: mu)
+        /// Interpolate Meinel-normalized means only between fully sunlit hours.
+        func instantHorizontal(_ horizontal: Float, hourly: Bool, nextScale: inout Double?) -> Double {
+            let following = nextScale
+            nextScale = nil
+            guard horizontal.isFinite else { return .nan }
+            guard mu > 0 else { return 0 }
+            let profile = meanDirectProfile
+            guard profile > 0 else { return 0 }
+            var scale = Double(max(horizontal, 0)) / profile
+            if hourly && a + b * cos(start) > 0 && profile > 5 / Double(solarConstant) {
+                nextScale = scale
+                if let following { scale = (scale + following) * 0.5 }
+            }
+            return min(scale * directHorizontalProfile(mu), maximumBeam * mu)
         }
 
         /// Normalize the Meinel profile to the interval mean and evaluate it at the given projection.
         func beam(_ horizontal: Float, at mu: Double) -> Double {
             guard mu > 0, horizontal > 0 else { return 0 }
-            let integral = daylightIntegral { angle in
-                directHorizontalProfile(a + b * cos(angle))
-            }
-            guard integral > 0 else { return 0 }
+            let profile = meanDirectProfile
+            guard profile > 0 else { return 0 }
             let transmission = directHorizontalProfile(mu) / mu
-            return min(Double(horizontal) * transmission * width / integral, maximumBeam)
+            return min(Double(horizontal) * transmission / profile, maximumBeam)
+        }
+
+        var meanDirectProfile: Double {
+            daylightIntegral { angle in
+                directHorizontalProfile(a + b * cos(angle))
+            } / width
         }
 
         /// Include the previous sunset when the interval crosses solar midnight.

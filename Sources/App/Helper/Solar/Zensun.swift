@@ -147,14 +147,22 @@ public enum Zensun {
             return mean > 0 ? instant / mean : 0
         }
 
-        /// The Haurwitz scale and Earth-Sun distance cancel in the ratio.
-        func instantShortwave(_ mean: Float) -> Float {
-            if mean.isNaN { return .nan }
-            guard mean > 0, a + b > 0 else { return 0 }
+        /// The endpoint lies halfway between the two hourly Haurwitz-normalized means.
+        /// Keep the current scale for partial daylight, low sun or a missing neighbour.
+        func instantShortwave(_ mean: Float, hourly: Bool, nextScale: inout Float?) -> Float {
+            let following = nextScale
+            nextScale = nil
+            guard mean.isFinite else { return .nan }
             let endpoint = haurwitz(lower)
             guard endpoint > 0 else { return 0 }
-            let integral = clearSkyIntegral(direct: false)
-            return integral > 0 ? mean * endpoint * (upper - lower) / integral : 0
+            let profile = clearSkyIntegral(direct: false) / (upper - lower)
+            guard profile > 0 else { return 0 }
+            var scale = max(mean, 0) / profile
+            if hourly && a + b * cos(upper - longitude) > 0 && profile > 5 / Zensun.solarConstant {
+                nextScale = scale
+                if let following { scale = (scale + following) * 0.5 }
+            }
+            return scale * endpoint
         }
 
         // A small low-sun measurement can imply an unrealistically large beam.
@@ -444,11 +452,18 @@ public enum Zensun {
     /// Normalize the clear-sky horizontal profile to each measured interval mean.
     static func calculateInstantShortwaveRadiation(shortwaveRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
         let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
-        return zip(shortwaveRadiation, timerange).map { mean, timestamp in
-            guard mean > 0 else { return mean.isNaN ? .nan : 0 }
+        let hourly = timerange.dtSeconds == 3600
+        let count = min(timerange.count, shortwaveRadiation.count)
+        var result = [Float](repeating: 0, count: count)
+        var nextScale: Float?
+        for i in (0..<min(count + (hourly ? 1 : 0), shortwaveRadiation.count)).reversed() {
+            let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
             let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
-            return SolarIntegral(location: location, step: step).instantShortwave(mean)
+            let sun = SolarIntegral(location: location, step: step)
+            let instant = sun.instantShortwave(shortwaveRadiation[i], hourly: hourly, nextScale: &nextScale)
+            if i < count { result[i] = instant }
         }
+        return result
     }
 
     /// Calculate scaling factor from backwards to instant radiation factor

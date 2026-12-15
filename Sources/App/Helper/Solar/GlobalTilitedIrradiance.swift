@@ -17,8 +17,34 @@ extension Zensun {
         let radians = Double.pi / 180
         let site = BeamSite(latitude: latitude, longitude: longitude)
         let width = Double(timerange.dtSeconds) * radians / 240
-        let location = convertBackwardsToInstant ? SolarIntegral.Location(latitude: latitude, longitude: longitude) : nil
         let panel = SolarPanel(tilt: Double(tilt) * radians, azimuth: Double(arrayAzimuth) * radians)
+
+        if convertBackwardsToInstant {
+            let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
+            let hourly = timerange.dtSeconds == 3600
+            let available = min(directRadiation.count, diffuseRadiation.count)
+            let count = min(timerange.count, available)
+            var result = [Float](repeating: 0, count: count)
+            var nextTotal: Float?
+            var nextDirect: Double?
+            for i in (0..<min(count + (hourly ? 1 : 0), available)).reversed() {
+                let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
+                let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
+                let geometry = SolarIntegral(location: location, step: step)
+                let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
+                let total = Double(geometry.instantShortwave(directRadiation[i] + diffuseRadiation[i], hourly: hourly, nextScale: &nextTotal))
+                let direct = sun.instantHorizontal(directRadiation[i], hourly: hourly, nextScale: &nextDirect)
+                guard i < count else { continue }
+                guard total.isFinite && direct.isFinite else {
+                    result[i] = .nan
+                    continue
+                }
+                guard sun.mu > 0, total > 0 else { continue }
+                let horizontal = min(direct, total)
+                result[i] = Float(panel.irradiance(hourAngle: sun.end, site: site, sun: sun, mu: sun.mu, beam: horizontal / sun.mu, diffuse: total - horizontal))
+            }
+            return result
+        }
 
         return zip(zip(directRadiation, diffuseRadiation), timerange).map { radiation, timestamp in
             let (direct, diffuse) = radiation
@@ -26,14 +52,6 @@ extension Zensun {
             guard direct + diffuse > 0 else { return 0 }
 
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
-            if let location {
-                guard sun.mu > 0 else { return 0 }
-                let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
-                let total = Double(SolarIntegral(location: location, step: step).instantShortwave(direct + diffuse))
-                let horizontal = min(sun.instantBeam(direct) * sun.mu, total)
-                return Float(panel.irradiance(hourAngle: sun.end, site: site, sun: sun, mu: sun.mu, beam: horizontal / sun.mu, diffuse: total - horizontal))
-            }
-
             let projection = sun.projection
             guard projection > 0 else { return 0 }
             let diffuseScale = Double(diffuse) * width / projection
