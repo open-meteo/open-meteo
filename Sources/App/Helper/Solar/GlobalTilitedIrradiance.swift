@@ -27,20 +27,16 @@ extension Zensun {
         let panel = SolarPanel(tilt: Double(tilt) * radians, azimuth: Double(arrayAzimuth) * radians)
 
         if convertBackwardsToInstant {
-            let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
-            let hourly = timerange.dtSeconds == 3600
             let available = min(directRadiation.count, shortwaveRadiation.count)
             let count = min(timerange.count, available)
             var result = [Float](repeating: 0, count: count)
-            var nextTotal: Float?
-            var nextDirect: Double?
-            for i in (0..<min(count + (hourly ? 1 : 0), available)).reversed() {
+            var nextTotal: Clearness?
+            var nextDirect: Clearness?
+            for i in (0..<min(count + 1, available)).reversed() {
                 let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
-                let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
-                let geometry = SolarIntegral(location: location, step: step)
                 let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
-                let total = Double(geometry.instantShortwave(shortwaveRadiation[i], at: timestamp, hourly: hourly, nextScale: &nextTotal))
-                let direct = sun.instantHorizontal(directRadiation[i], hourly: hourly, nextScale: &nextDirect)
+                let total = sun.instantHorizontal(shortwaveRadiation[i], direct: false, next: &nextTotal)
+                let direct = sun.instantHorizontal(directRadiation[i], direct: true, next: &nextDirect)
                 guard i < count else { continue }
                 guard total.isFinite && direct.isFinite else {
                     result[i] = .nan
@@ -101,7 +97,7 @@ extension Zensun {
 
             // Limit low-sun amplification to the same DNI as a two-axis tracker.
             // A horizontal panel still receives the original horizontal beam.
-            let moduleDirect = beam * min(incidence, mu / sin(3 * Double.pi / 180))
+            let moduleDirect = beam * min(incidence, mu / dniCutoff)
             let skyView = (1 + up) / 2
             let reflected = (beam * mu + diffuse) * 0.2 * (1 - skyView)
             return moduleDirect + diffuse * skyView + reflected

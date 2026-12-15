@@ -1833,7 +1833,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             guard let radiation = getDeriverMap(variable: input) else {
                 return nil
             }
-            return .one(.mapped(radiation), padding: .nextHour) { sw, time in
+            return .one(.mapped(radiation), padding: .nextStep) { sw, time in
                 let instant = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: sw.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
                 return DataAndUnit(instant, sw.unit)
             }
@@ -1849,7 +1849,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             guard let directRadiation = getDeriverMap(variable: .direct_radiation) else {
                 return nil
             }
-            let directInstant = DerivedMapping<Reader.MixingVar>.one(.mapped(directRadiation), padding: .nextHour) { direct, time in
+            let directInstant = DerivedMapping<Reader.MixingVar>.one(.mapped(directRadiation), padding: .nextStep) { direct, time in
                 let instant = Zensun.calculateInstantDirectRadiation(directRadiation: direct.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
                 return DataAndUnit(instant, direct.unit)
             }
@@ -1900,7 +1900,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             else {
                 return nil
             }
-            return .two(.mapped(direct), .mapped(shortwave), padding: instant ? .nextHour : .none) { direct, shortwave, time in
+            return .two(.mapped(direct), .mapped(shortwave), padding: instant ? .nextStep : .none) { direct, shortwave, time in
                 let gti = Zensun.calculateTiltedIrradiance(directRadiation: direct.data, shortwaveRadiation: shortwave.data, tilt: options.tilt, azimuth: options.azimuth, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, convertBackwardsToInstant: instant)
                 return DataAndUnit(gti, .wattPerSquareMetre)
             }

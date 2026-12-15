@@ -147,34 +147,6 @@ public enum Zensun {
             return mean > 0 ? instant / mean : 0
         }
 
-        /// The endpoint lies halfway between the two hourly Haurwitz-normalized means.
-        /// Only fully sunlit hours contribute to their neighbours.
-        func instantShortwave(_ mean: Float, at timestamp: Timestamp, hourly: Bool, nextScale: inout Float?) -> Float {
-            let following = nextScale
-            nextScale = nil
-            guard mean.isFinite else { return .nan }
-            let mu = a + b * cos(lower - longitude)
-            let endpoint = Self.clearSkyProfile(mu: mu, direct: false)
-            guard endpoint > 0 else { return 0 }
-            let profile = clearSkyIntegral(direct: false) / (upper - lower)
-            guard profile > 0 else { return 0 }
-            var scale = max(mean, 0) / profile
-            if profile <= 5 / Zensun.solarConstant {
-                // A rounded sunrise mean divided by a tiny profile can produce a spike.
-                // Limit amplification using the next reliable hour and the horizontal
-                // extraterrestrial irradiance. Leave a declining sunset profile alone.
-                guard endpoint > profile else { return scale * endpoint }
-                if let following { scale = min(scale, following) }
-                let radius = timestamp.getSunRadius()
-                return min(scale * endpoint, mu * Zensun.solarConstant / (radius * radius))
-            }
-            if hourly && a + b * cos(upper - longitude) > 0 {
-                nextScale = scale
-                if let following { scale = (scale + following) * 0.5 }
-            }
-            return scale * endpoint
-        }
-
         // A small low-sun measurement can imply an unrealistically large beam.
         // Bound its scale by the extraterrestrial horizontal energy over the same interval.
         @inline(__always) func boundedBeamScale(_ scale: Float, meanProfile: Float, minimumProjection: Float = 0) -> Float {
@@ -457,23 +429,6 @@ public enum Zensun {
     /// without changing the stored component's mean or turning missing data into zero.
     @inlinable static func radiationResidual(shortwave: Float, component: Float) -> Float {
         max(shortwave - max(component, 0), 0)
-    }
-
-    /// Normalize the clear-sky horizontal profile to each measured interval mean.
-    static func calculateInstantShortwaveRadiation(shortwaveRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
-        let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
-        let hourly = timerange.dtSeconds == 3600
-        let count = min(timerange.count, shortwaveRadiation.count)
-        var result = [Float](repeating: 0, count: count)
-        var nextScale: Float?
-        for i in (0..<min(count + (hourly ? 1 : 0), shortwaveRadiation.count)).reversed() {
-            let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
-            let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
-            let sun = SolarIntegral(location: location, step: step)
-            let instant = sun.instantShortwave(shortwaveRadiation[i], at: timestamp, hourly: hourly, nextScale: &nextScale)
-            if i < count { result[i] = instant }
-        }
-        return result
     }
 
     /// Calculate scaling factor from backwards to instant radiation factor

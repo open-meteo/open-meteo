@@ -3,16 +3,16 @@ import Foundation
 /// Extend dependency reads and prefetches without changing the requested output range.
 enum ReadPadding {
     case none
-    /// Include the next hourly mean for endpoint interpolation on hourly requests.
-    case nextHour
+    /// Include the next mean at the requested resolution for endpoint interpolation.
+    case nextStep
 
     func readTime(_ time: TimerangeDtAndSettings) -> TimerangeDtAndSettings {
         switch self {
         case .none:
             return time
-        case .nextHour:
-            guard time.dtSeconds == 3600, !time.range.isEmpty else { return time }
-            return time.with(time: TimerangeDt(start: time.range.lowerBound, to: time.range.upperBound.add(3600), dtSeconds: time.dtSeconds))
+        case .nextStep:
+            guard !time.range.isEmpty else { return time }
+            return time.with(time: TimerangeDt(start: time.range.lowerBound, to: time.range.upperBound.add(time.dtSeconds), dtSeconds: time.dtSeconds))
         }
     }
 }
