@@ -300,6 +300,39 @@ import Testing
         #expect(arraysEqual(averaged, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0395, 118.7305, 305.30826, 484.58725, 614.3557, 680.2457, 677.99426, 578.955, 430.63425, 270.04575, 91.09175, 4.719, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
     }
     
+    @Test func polarSolarMidnight() {
+        let end = Timestamp(2026, 6, 21)
+        let time = TimerangeDt(start: end, nTime: 1, dtSeconds: 3600)
+        let longitude = 15 * (0.5 - end.getSunEquationOfTime())
+        let grid = RegularGrid(nx: 1, ny: 3, latMin: -80, lonMin: longitude, dx: 1, dy: 80)
+        let mean = Zensun.calculateRadiationBackwardsAveraged(grid: grid, locationRange: 0..<3, timerange: time).data
+        let clear = Zensun.calculateClearSkyRadiationBackwardsAveraged(grid: grid, locationRange: 0..<3, timerange: time).data
+        let factors = Zensun.backwardsAveragedToInstantFactor(grid: grid, locationRange: 0..<3, timerange: time).data
+        let point = Zensun.backwardsAveragedToInstantFactor(time: time, latitude: 80, longitude: longitude)
+        let sunshine = Zensun.calculateBackwardsSunshineDuration(directRadiation: [100], latitude: 80, longitude: longitude, timerange: time)
+        // One-second midpoint integration for the hour centred on solar midnight.
+        // The same hour is dark at 80°S and at the equator.
+        #expect(arraysEqual(mean, [0, 0, 0.22531603], accuracy: 0.00001))
+        #expect(arraysEqual(clear, [0, 0, 0.17635948], accuracy: 0.00001))
+        #expect(arraysEqual(factors, [0, 0, 1.0039046], accuracy: 0.00001))
+        #expect(arraysEqual(point, [1.0039046], accuracy: 0.00001))
+        #expect(arraysEqual(sunshine, [3600], accuracy: 0.01))
+    }
+
+    @Test func shortNightAcrossSolarMidnight() {
+        // A three-hour interval at 66.5°N includes both sunset and sunrise.
+        let end = Timestamp(2026, 6, 21)
+        let time = TimerangeDt(start: end, nTime: 1, dtSeconds: 10800)
+        let longitude = 15 * (1.5 - end.getSunEquationOfTime())
+        let grid = RegularGrid(nx: 1, ny: 1, latMin: 66.5, lonMin: longitude, dx: 1, dy: 1)
+        let mean = Zensun.calculateRadiationBackwardsAveraged(grid: grid, locationRange: 0..<1, timerange: time).data
+        let factor = Zensun.backwardsAveragedToInstantFactor(time: time, latitude: 66.5, longitude: longitude)
+        let sunshine = Zensun.calculateBackwardsSunshineDuration(directRadiation: [10], latitude: 66.5, longitude: longitude, timerange: time)
+        #expect(arraysEqual(mean, [0.00798655], accuracy: 0.00001))
+        #expect(arraysEqual(factor, [3.2239], accuracy: 0.001))
+        #expect(arraysEqual(sunshine, [8514], accuracy: 1))
+    }
+
     @Test func solarFactorBackwardsIntegral() {
         let samples = 4
         let time = TimerangeDt(start: Timestamp(2022, 7, 31, 1), nTime: 24, dtSeconds: 3600)

@@ -324,14 +324,9 @@ extension Array where Element == Float {
 
         // Time-dependent geometry is shared by every location. Compute it once.
         let sun = solarTime.map { timestamp in
-            let t1 = (90 - timestamp.getSunDeclination()).degreesToRadians
-            let eqtime = timestamp.getSunEquationOfTime()
-            let ut = timestamp.hourWithFraction
-            let p1 = (-15 * (ut - 12 + eqtime)).degreesToRadians
-            let ut0 = ut - Float(time.dtSeconds) / 3600
-            let p10 = (-15 * (ut0 - 12 + eqtime)).degreesToRadians
+            let step = Zensun.SolarIntegral.Step(timestamp, dtSeconds: time.dtSeconds)
             let rsun = timestamp.getSunRadius()
-            return (cosSun: cos(t1), sinSun: sin(t1), p1: p1, p10: p10, denominator: rsun * rsun * (p10 - p1))
+            return (step: step, denominator: rsun * rsun * step.width)
         }
         let sLow = solarHours.lowerBound
         for (location, gridpoint) in locationRange.enumerated() {
@@ -476,19 +471,14 @@ extension Array where Element == Float {
 
 /// Lazy clear-sky calculations used by solar interpolation.
 private struct ClearSkySolarFactorCache {
-    typealias Sun = (cosSun: Float, sinSun: Float, p1: Float, p10: Float, denominator: Float)
+    typealias Sun = (step: Zensun.SolarIntegral.Step, denominator: Float)
     private let sun: [Sun]
-    private let longitude: Float
-    private let cosLatitude: Float
-    private let sinLatitude: Float
+    private let location: Zensun.SolarIntegral.Location
     private var cache: [Float]
 
     init(sun: [Sun], latitude: Float, longitude: Float) {
         self.sun = sun
-        self.longitude = longitude.degreesToRadians
-        let t0 = (90 - latitude).degreesToRadians
-        self.cosLatitude = cos(t0)
-        self.sinLatitude = sin(t0)
+        self.location = Zensun.SolarIntegral.Location(latitude: latitude, longitude: longitude)
         self.cache = [Float](repeating: .nan, count: sun.count)
     }
 
@@ -497,28 +487,8 @@ private struct ClearSkySolarFactorCache {
     mutating func factor(_ index: Int) -> Float {
         if !cache[index].isNaN { return cache[index] }
         let geometry = sun[index]
-        var p0 = longitude
-        if p0 < geometry.p1 - .pi { p0 += 2 * .pi }
-        if p0 > geometry.p1 + .pi { p0 -= 2 * .pi }
-        let a = cosLatitude * geometry.cosSun
-        let b = sinLatitude * geometry.sinSun
-        assert(b > 0)
-        let arg = -a / b
-        guard arg < 1 else {
-            cache[index] = 0
-            return 0
-        }
-        let carg = arg <= -1 ? Float.pi : acos(arg)
-        let lo = max(geometry.p1, p0 - carg)
-        let hi = min(geometry.p10, p0 + carg)
-        guard lo < hi else {
-            cache[index] = 0
-            return 0
-        }
-        let c = (lo + hi) * 0.5
-        let h = (hi - lo) * 0.5
-        let x = h * 0.77459667
-        let value = h * ((5 / 9) * (Self.integrand(c - x, a: a, b: b, p0: p0) + Self.integrand(c + x, a: a, b: b, p0: p0)) + (8 / 9) * Self.integrand(c, a: a, b: b, p0: p0)) / geometry.denominator
+        let solar = Zensun.SolarIntegral(location: location, step: geometry.step)
+        let value = solar.clearSky / geometry.denominator
         cache[index] = value
         return value
     }
@@ -527,11 +497,6 @@ private struct ClearSkySolarFactorCache {
         var sum: Float = 0
         for index in range { sum += factor(index) }
         return sum / Float(range.count)
-    }
-
-    private static func integrand(_ p: Float, a: Float, b: Float, p0: Float) -> Float {
-        let mu = a + b * cos(p - p0)
-        return mu < 0.005 ? 0 : mu * exp(-0.057 / mu)
     }
 }
 

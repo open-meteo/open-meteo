@@ -21,50 +21,26 @@ extension Zensun {
         let radius = time.getSunRadius()
         let radiusSquared = radius * radius
         let minimumElevation = sin(Float(1).degreesToRadians)
-        let solarColatitude = (90 - time.getSunDeclination()).degreesToRadians
-        let cosSolarColatitude = cos(solarColatitude)
-        let sinSolarColatitude = sin(solarColatitude)
-        let equationOfTime = time.getSunEquationOfTime()
-        let hour = time.hourWithFraction
-        let solarLongitude = (-15 * (hour - 12 + equationOfTime)).degreesToRadians
-        let previousSolarLongitude = (-15 * (hour - Float(dtSeconds) / 3600 - 12 + equationOfTime)).degreesToRadians
-        let longitudeInterval = previousSolarLongitude - solarLongitude
+        let fullWeightElevation = sin(Float(3).degreesToRadians)
+        let step = SolarIntegral.Step(time, dtSeconds: dtSeconds)
         var clearnessIndex = [Float](repeating: .nan, count: data.count)
         for i in data.indices {
             guard data[i].isFinite else { continue }
             let (latitude, longitude) = grid.getCoordinates(gridpoint: i)
-            let colatitude = (90 - latitude).degreesToRadians
-            let cosColatitude = cos(colatitude)
-            let latitudeTerm = cosColatitude * cosSolarColatitude
-            let longitudeTerm = sin(colatitude) * sinSolarColatitude
-            var pointLongitude = longitude.degreesToRadians
-            let instantaneousElevation = latitudeTerm + longitudeTerm * cos(solarLongitude - pointLongitude)
-            let instant = instantaneousElevation / radiusSquared
-
-            // Match the longitude wrapping and daylight-clipped integral used by
-            // calculateRadiationBackwardsAveraged, without allocating a radiation field.
-            if pointLongitude < solarLongitude - .pi { pointLongitude += 2 * .pi }
-            if pointLongitude > solarLongitude + .pi { pointLongitude -= 2 * .pi }
-            let argument = -latitudeTerm / longitudeTerm
-            let daylightAngle = argument > 1 || argument < -1 ? .pi : acos(argument)
-            let sunrise = pointLongitude + daylightAngle
-            let sunset = pointLongitude - daylightAngle
-            if previousSolarLongitude < sunset || solarLongitude > sunrise {
+            let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
+            let solar = SolarIntegral(location: location, step: step)
+            let mean = solar.projection().value / step.width / radiusSquared
+            guard mean > 0 else {
                 data[i] = 0
                 continue
             }
-            let start = min(sunrise, previousSolarLongitude)
-            let end = max(sunset, solarLongitude)
-            let left = longitudeTerm * sin(start - pointLongitude) + start * cosColatitude * cosSolarColatitude
-            let right = longitudeTerm * sin(end - pointLongitude) + end * cosColatitude * cosSolarColatitude
-            let mean = max((left - right) / longitudeInterval / radiusSquared, 0)
-            if mean == 0 {
-                data[i] = 0
-            } else if instantaneousElevation > minimumElevation {
+            let instantaneousElevation = solar.a + solar.b * cos(step.lower - location.longitude)
+            if instantaneousElevation > minimumElevation {
+                let instant = instantaneousElevation / radiusSquared
                 let currentKt = max(data[i], 0) / (instant * solarConstant)
-                let elevation = asin(min(instantaneousElevation, 1)).radiansToDegrees
-                let weight = min(max((elevation - 1) / 2, 0), 1)
-                if weight < 1, let previous, previous.clearnessIndex[i].isFinite {
+                if instantaneousElevation < fullWeightElevation, let previous, previous.clearnessIndex[i].isFinite {
+                    let elevation = asin(instantaneousElevation).radiansToDegrees
+                    let weight = (elevation - 1) / 2
                     clearnessIndex[i] = weight * currentKt + (1 - weight) * max(previous.clearnessIndex[i], 0)
                 } else {
                     clearnessIndex[i] = currentKt
