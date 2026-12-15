@@ -445,7 +445,7 @@ public enum Zensun {
     /// Engerer model could also be interesting: https://github.com/JamieMBright/Engerer2-separation-model/blob/master/Engerer2Separation.py
     public static func calculateDiffuseRadiationBackwards(shortwaveRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
         let site = SolarSite(latitude: latitude, longitude: longitude)
-        let width = Double(timerange.dtSeconds) * (.pi / 180) / 240
+        let width = SolarBeamInterval.hourAngleWidth(seconds: timerange.dtSeconds)
         return zip(shortwaveRadiation, timerange).map { ghi, timestamp in
             guard ghi > 0 else { return max(ghi, 0) }
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)

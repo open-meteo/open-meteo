@@ -135,7 +135,7 @@ extension Zensun {
     public static func calculateBackwardsSunshineDuration(directRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
         let site = SolarSite(latitude: latitude, longitude: longitude)
         let seconds = Double(timerange.dtSeconds)
-        let width = seconds * (.pi / 180) / 240
+        let width = SolarBeamInterval.hourAngleWidth(seconds: timerange.dtSeconds)
         return zip(directRadiation, timerange).map { horizontal, timestamp in
             guard horizontal > 0 else { return horizontal.isNaN ? .nan : 0 }
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)

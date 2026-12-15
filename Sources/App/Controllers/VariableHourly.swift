@@ -1851,7 +1851,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             default: output = .direct
             }
             guard let shortwave = getDeriverMap(variable: .shortwave_radiation) else {
-                guard output != .diffuse else { return nil }
+                if case .diffuse = output { return nil }
                 return .one(.mapped(direct), padding: .nextStep) { direct, time in
                     let data = Zensun.calculateInstantRadiation(direct.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, output: output)
                     return DataAndUnit(data, direct.unit)
@@ -1859,7 +1859,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
             return .two(.mapped(shortwave), .mapped(direct), padding: .nextStep) { total, direct, time in
                 let data = Zensun.calculateInstantRadiation(direct.data, shortwave: total.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, output: output)
-                return DataAndUnit(data, output == .diffuse ? total.unit : direct.unit)
+                if case .diffuse = output { return DataAndUnit(data, total.unit) }
+                return DataAndUnit(data, direct.unit)
             }
         case .wet_bulb_temperature_2m:
             guard

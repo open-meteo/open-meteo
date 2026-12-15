@@ -22,36 +22,13 @@ extension Zensun {
     /// Bound the beam and use the remaining horizontal irradiance as diffuse radiation.
     static func calculateTiltedIrradiance(directRadiation: [Float], shortwaveRadiation: [Float], tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
         let radians = Double.pi / 180
-        let site = SolarSite(latitude: latitude, longitude: longitude)
-        let width = Double(timerange.dtSeconds) * radians / 240
         let panel = SolarPanel(tilt: Double(tilt) * radians, azimuth: Double(arrayAzimuth) * radians)
-
         if convertBackwardsToInstant {
-            let count = min(timerange.count, directRadiation.count, shortwaveRadiation.count)
-            let available = max(directRadiation.count, shortwaveRadiation.count)
-            var result = [Float](repeating: 0, count: count)
-            var nextShortwave: ClearnessSample?
-            var nextDirect: ClearnessSample?
-            for i in (0..<min(count + 1, available)).reversed() {
-                let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
-                let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
-                let weight = sun.interpolationWeight
-                let total = sun.instantHorizontalIrradiance(shortwaveRadiation, at: i, direct: false, weight: weight, next: &nextShortwave)
-                let direct = sun.instantHorizontalIrradiance(directRadiation, at: i, direct: true, weight: weight, next: &nextDirect)
-                guard i < count else { continue }
-                guard total.isFinite && direct.isFinite else {
-                    result[i] = .nan
-                    continue
-                }
-                guard sun.endCosZenith > 0, total > 0 else { continue }
-                // Keep any excess above the clear-sky limit in the diffuse component.
-                let beam = sun.instantDNI(min(direct, total))
-                let diffuse = max(total - beam * sun.endCosZenith, 0)
-                result[i] = Float(panel.irradiance(hourAngle: sun.end, site: site, sun: sun, mu: sun.endCosZenith, dni: beam, diffuse: diffuse))
-            }
-            return result
+            return calculateInstantRadiation(directRadiation, shortwave: shortwaveRadiation, latitude: latitude, longitude: longitude, timerange: timerange, output: .tilted(panel))
         }
 
+        let site = SolarSite(latitude: latitude, longitude: longitude)
+        let width = SolarBeamInterval.hourAngleWidth(seconds: timerange.dtSeconds)
         return zip(zip(directRadiation, shortwaveRadiation), timerange).map { radiation, timestamp in
             let (direct, total) = radiation
             if direct.isNaN || total.isNaN { return .nan }
@@ -76,7 +53,7 @@ extension Zensun {
         }
     }
 
-    private struct SolarPanel {
+    struct SolarPanel {
         let sinTilt, cosTilt, sinAzimuth, cosAzimuth: Double
 
         init(tilt: Double, azimuth: Double) {
@@ -86,8 +63,17 @@ extension Zensun {
             cosAzimuth = cos(azimuth)
         }
 
+        func instantIrradiance(direct: Double, total: Double, site: SolarSite, sun: SolarBeamInterval) -> Float {
+            guard total.isFinite, direct.isFinite else { return .nan }
+            guard sun.endCosZenith > 0, total > 0 else { return 0 }
+            // Keep any excess above the clear-sky limit in the diffuse component.
+            let beam = sun.instantDNI(min(direct, total))
+            let diffuse = max(total - beam * sun.endCosZenith, 0)
+            return Float(irradiance(hourAngle: sun.end, site: site, sun: sun, mu: sun.endCosZenith, dni: beam, diffuse: diffuse))
+        }
+
         /// Split where the sun moves between the front and back of the panel.
-        func incidenceCrossings(site: SolarSite, sun: SolarBeamInterval) -> (Double, Double)? {
+        fileprivate func incidenceCrossings(site: SolarSite, sun: SolarBeamInterval) -> (Double, Double)? {
             guard sinAzimuth.isFinite, sinTilt != 0 else { return nil }
             if sinTilt.isNaN {
                 // Tilt tracking changes the panel normal throughout the step.
@@ -95,8 +81,7 @@ extension Zensun {
                 let first = trackingCrossing(from: sun.start, to: middle, site: site, sun: sun)
                 let second = trackingCrossing(from: middle, to: sun.end, site: site, sun: sun)
                 guard let crossing = first ?? second else { return nil }
-                let other = second ?? crossing
-                return (min(crossing, other), max(crossing, other))
+                return (crossing, second ?? crossing)
             }
             // For fixed tilt the signed incidence is offset + cosine * cos(h) + sine * sin(h).
             let south = sinTilt * cosAzimuth
@@ -109,7 +94,7 @@ extension Zensun {
             let halfSpan = acos(-offset / amplitude)
             let first = (phase - halfSpan).remainder(dividingBy: 2 * .pi)
             let second = (phase + halfSpan).remainder(dividingBy: 2 * .pi)
-            return (min(first, second), max(first, second))
+            return (first, second)
         }
 
         private func trackingCrossing(from start: Double, to end: Double, site: SolarSite, sun: SolarBeamInterval) -> Double? {
@@ -143,7 +128,7 @@ extension Zensun {
             return mu * up + across * alongPanel
         }
 
-        func irradiance(hourAngle: Double, site: SolarSite, sun: SolarBeamInterval, mu: Double, dni: Double, diffuse: Double) -> Double {
+        fileprivate func irradiance(hourAngle: Double, site: SolarSite, sun: SolarBeamInterval, mu: Double, dni: Double, diffuse: Double) -> Double {
             let incidence = max(0, signedIncidence(hourAngle: hourAngle, site: site, sun: sun, mu: mu))
             let up = cosTilt.isNaN ? mu : cosTilt
             let skyView = (1 + up) / 2

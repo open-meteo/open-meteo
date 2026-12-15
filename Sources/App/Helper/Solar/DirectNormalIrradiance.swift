@@ -18,16 +18,14 @@ extension Zensun {
         let dt = timerange.dtSeconds / samples
         let fine = TimerangeDt(start: timerange.range.lowerBound.add(dt - timerange.dtSeconds), nTime: timerange.count * samples, dtSeconds: dt)
         let horizontal = directRadiation.interpolateSolarBackwards(timeOld: timerange, timeNew: fine, latitude: latitude, longitude: longitude, scalefactor: 1000, direct: true)
-        let radians = Double.pi / 180
-        let width = Double(dt) * radians / 240
+        let width = SolarBeamInterval.hourAngleWidth(seconds: dt)
         let site = SolarSite(latitude: latitude, longitude: longitude)
         let dni = zip(horizontal, fine).map { mean, timestamp -> Float in
-            if mean.isNaN { return .nan }
-            guard mean > 0 else { return 0 }
+            guard mean > 0 else { return mean.isNaN ? .nan : 0 }
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             let mu = sun.cosZenith(at: sun.end - width / 2)
             guard mu > 0 else { return 0 }
-            let profile = sun.meanProfile(direct: true)
+            let profile = sun.meanProfiles(direct: true, shortwave: false).direct
             guard profile > 0 else { return 0 }
             let beam = min(Double(mean) * meinelTransmission(mu) / profile, sun.extraterrestrialDNI)
             return Float(sun.limitedDNI(beam, at: mu))
@@ -42,13 +40,11 @@ extension Zensun {
         }
         // Normalize the constant daylight beam to the horizontal mean before
         // applying the Meinel bound at each sample.
-        let radians = Double.pi / 180
         let site = SolarSite(latitude: latitude, longitude: longitude)
-        let width = Double(timerange.dtSeconds) * radians / 240
+        let width = SolarBeamInterval.hourAngleWidth(seconds: timerange.dtSeconds)
 
         return zip(directRadiation, timerange).map { horizontal, timestamp in
-            if horizontal.isNaN { return .nan }
-            guard horizontal > 0 else { return 0 }
+            guard horizontal > 0 else { return horizontal.isNaN ? .nan : 0 }
 
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             let projection = sun.daylightProjection.integral
@@ -68,7 +64,7 @@ extension Zensun {
     /// cancels. A nonlinear clear-sky cap would require individual members.
     static func calculateBackwardsDNISpread(directSpread: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
         let site = SolarSite(latitude: latitude, longitude: longitude)
-        let width = Double(timerange.dtSeconds) * (.pi / 180) / 240
+        let width = SolarBeamInterval.hourAngleWidth(seconds: timerange.dtSeconds)
         return zip(directSpread, timerange).map { spread, timestamp in
             guard spread > 0 else { return spread.isNaN ? .nan : 0 }
             let projection = SolarBeamInterval(timestamp: timestamp, site: site, width: width).daylightProjection
@@ -78,40 +74,51 @@ extension Zensun {
     }
 
     enum InstantRadiationOutput {
-        case direct, diffuse, dni, shortwave
+        case direct, diffuse, dni, shortwave, tilted(SolarPanel)
     }
 
     /// Walk backwards so the direct and shortwave profiles share one solar position
     /// per timestamp. Only the next clearness index for each profile is needed.
     static func calculateInstantRadiation(_ means: [Float], shortwave: [Float]? = nil, latitude: Float, longitude: Float, timerange: TimerangeDt, output: InstantRadiationOutput) -> [Float] {
         let site = SolarSite(latitude: latitude, longitude: longitude)
-        let width = Double(timerange.dtSeconds) * (.pi / 180) / 240
+        let width = SolarBeamInterval.hourAngleWidth(seconds: timerange.dtSeconds)
         let count = min(timerange.count, means.count, shortwave?.count ?? means.count)
         var result = [Float](repeating: 0, count: count)
         var next: ClearnessSample?
         var nextShortwave: ClearnessSample?
+        let directProfile = if case .shortwave = output { false } else { true }
+        let needsShortwave = !directProfile || shortwave != nil
+        let isDNI = if case .dni = output { true } else { false }
         let available = max(means.count, shortwave?.count ?? 0)
         for i in (0..<min(count + 1, available)).reversed() {
             let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             let weight = sun.interpolationWeight
-            let horizontal = sun.instantHorizontalIrradiance(means, at: i, direct: output != .shortwave, weight: weight, next: &next)
+            let profiles = sun.endCosZenith > 0
+                ? sun.meanProfiles(direct: directProfile, shortwave: needsShortwave)
+                : ProfileMeans(direct: 0, shortwave: 0)
+            let profile = directProfile ? profiles.direct : profiles.shortwave
+            let (horizontal, sample) = sun.instantHorizontalIrradiance(means, at: i, direct: directProfile, profile: profile, weight: weight, following: next)
+            next = sample
             guard let shortwave else {
                 if i < count {
-                    result[i] = Float(output == .dni ? sun.instantDNI(horizontal) : horizontal)
+                    result[i] = Float(isDNI ? sun.instantDNI(horizontal) : horizontal)
                 }
                 continue
             }
 
-            let total = Float(sun.instantHorizontalIrradiance(shortwave, at: i, direct: false, weight: weight, next: &nextShortwave))
+            let (total, shortwaveSample) = sun.instantHorizontalIrradiance(shortwave, at: i, direct: false, profile: profiles.shortwave, weight: weight, following: nextShortwave)
+            nextShortwave = shortwaveSample
             guard i < count else { continue }
-            // Match the reader's Float precision before deriving DNI or diffuse.
-            let direct = Float(horizontal)
-            if output == .diffuse {
-                result[i] = radiationResidual(shortwave: total, component: direct)
-            } else {
-                let bounded = total.isNaN ? direct : min(direct, total)
-                result[i] = output == .dni ? Float(sun.instantDNI(Double(bounded))) : bounded
+            switch output {
+            case .tilted(let panel):
+                result[i] = panel.instantIrradiance(direct: horizontal, total: total, site: site, sun: sun)
+            case .diffuse:
+                result[i] = radiationResidual(shortwave: Float(total), component: Float(horizontal))
+            case .direct, .dni, .shortwave:
+                // Match the reader's Float precision when bounding direct by shortwave.
+                let direct = total.isNaN ? Float(horizontal) : min(Float(horizontal), Float(total))
+                result[i] = isDNI ? Float(sun.instantDNI(Double(direct))) : direct
             }
         }
         return result
@@ -131,7 +138,11 @@ extension Zensun {
         return t * t * (3 - 2 * t)
     }
 
-    struct ClearnessSample {
+    fileprivate struct ProfileMeans {
+        let direct, shortwave: Double
+    }
+
+    fileprivate struct ClearnessSample {
         let scale: Double
         let weight: Double
     }
@@ -154,6 +165,11 @@ extension Zensun {
         // cos(zenith) = a + b cos(hour angle). All angles are in radians.
         private let a, b: Double
         let start, end, width, endCosZenith, extraterrestrialDNI: Double
+
+        /// Solar hour angle advances by one degree every four minutes.
+        static func hourAngleWidth(seconds: Int) -> Double {
+            Double(seconds) * (.pi / 180) / 240
+        }
 
         init(timestamp: Timestamp, site: SolarSite, width: Double) {
             let radians = Double.pi / 180
@@ -181,25 +197,35 @@ extension Zensun {
             if minimumCosZenith >= 0 {
                 return (a * width + b * (sin(end) - sin(start)), width)
             }
-            guard a + b > 0 else { return (0, 0) }
-            let limit = acos(-a / b)
-            let lo = max(start, -limit)
-            let hi = min(end, limit)
-            var daylight = max(0, hi - lo)
-            var integral = hi > lo ? a * (hi - lo) + b * (sin(hi) - sin(lo)) : 0
-            // An interval crossing solar midnight can also include the previous sunset.
-            if start < -.pi {
-                let previous = max(start + 2 * .pi, -limit)
-                if previous < limit {
-                    daylight += limit - previous
-                    integral += a * (limit - previous) + b * (sin(limit) - sin(previous))
-                }
-            }
-            return (integral, daylight)
+            let (current, previous) = daylight()
+            let first = projectionIntegral(current)
+            guard let previous else { return first }
+            let second = projectionIntegral(previous)
+            return (first.integral + second.integral, first.sunlitWidth + second.sunlitWidth)
+        }
+
+        private func projectionIntegral(_ interval: Range<Double>) -> (integral: Double, sunlitWidth: Double) {
+            guard !interval.isEmpty else { return (0, 0) }
+            let lo = interval.lowerBound
+            let hi = interval.upperBound
+            return (a * (hi - lo) + b * (sin(hi) - sin(lo)), hi - lo)
+        }
+
+        /// Clip at the requested elevation, including the previous sunset across solar midnight.
+        @inline(__always) private func daylight(minimumProjection: Double = 0) -> (current: Range<Double>, previous: Range<Double>?) {
+            // Keep the solar-midnight split for panel crossings on polar days.
+            if start >= -.pi, minimumCosZenith >= minimumProjection { return (start..<end, nil) }
+            let threshold = minimumProjection - a
+            guard threshold < b else { return (0..<0, nil) }
+            let limit = threshold <= -b ? Double.pi : acos(threshold / b)
+            let current = (start..<end).clamped(to: -limit..<limit)
+            guard start < -.pi else { return (current, nil) }
+            let previous = max(start + 2 * .pi, -limit)
+            return (current, previous < limit ? previous..<limit : nil)
         }
 
         /// Include solar midnight when the interval crosses it.
-        var minimumCosZenith: Double {
+        @inline(__always) var minimumCosZenith: Double {
             start <= -.pi ? a - b : min(endCosZenith, cosZenith(at: start))
         }
 
@@ -227,46 +253,45 @@ extension Zensun {
             endCosZenith > 0 ? smoothstep(minimumCosZenith / sin(3 * Double.pi / 180)) : 0
         }
 
-        @inline(__always) func instantHorizontalIrradiance(_ means: [Float], at index: Int, direct: Bool, weight: Double, next: inout ClearnessSample?) -> Double {
-            let following = next
-            next = nil
+        @inline(__always) fileprivate func instantHorizontalIrradiance(_ means: [Float], at index: Int, direct: Bool, profile: Double, weight: Double, following: ClearnessSample?) -> (irradiance: Double, sample: ClearnessSample?) {
             // The two inputs may have different lookahead availability.
-            guard index < means.count, means[index].isFinite else { return .nan }
+            guard index < means.count, means[index].isFinite else { return (.nan, nil) }
             let mean = means[index]
-            guard endCosZenith > 0 else { return 0 }
+            guard profile > 0 else { return (0, nil) }
             let endpoint = horizontalProfile(endCosZenith, direct: direct)
-            guard endpoint > 0 else { return 0 }
-            let profile = meanProfile(direct: direct)
-            guard profile > 0 else { return 0 }
+            guard endpoint > 0 else { return (0, nil) }
             let scale = Double(max(0, mean)) / profile
-            if weight > 0 {
-                next = ClearnessSample(scale: scale, weight: weight)
-            }
-
-            var interpolated = scale
+            let sample = weight > 0 ? ClearnessSample(scale: scale, weight: weight) : nil
+            let interpolated: Double
             if let following {
                 let fraction = 0.5 * min(weight, following.weight)
-                interpolated += (following.scale - scale) * fraction
+                interpolated = scale + (following.scale - scale) * fraction
+            } else {
+                interpolated = scale
             }
             let horizontal = interpolated * endpoint
-            if direct { return min(horizontal, extraterrestrialDNI * endCosZenith) }
+            let limit = extraterrestrialDNI * endCosZenith
+            if direct { return (min(horizontal, limit), sample) }
 
             // A rounded sunrise mean can imply a very large shortwave flux.
             // Fade out the neighbour cap as the clear-sky signal rises to 5 W/m².
             let signal = profile * Double(solarConstant)
-            guard endpoint > profile, signal < 5 else { return horizontal }
-            let limit = extraterrestrialDNI * endCosZenith
-            guard let following else { return min(horizontal, limit) }
+            guard endpoint > profile, signal < 5 else { return (horizontal, sample) }
+            guard let following else { return (min(horizontal, limit), sample) }
             let limited = min(horizontal, following.scale * endpoint)
-            return min(limited + (horizontal - limited) * smoothstep(signal / 5), limit)
+            return (min(limited + (horizontal - limited) * smoothstep(signal / 5), limit), sample)
         }
 
-        @inline(__always) func meanProfile(direct: Bool) -> Double {
-            var energy = 0.0
+        /// Both profiles use the same daylight bounds and zenith samples.
+        @inline(__always) fileprivate func meanProfiles(direct: Bool, shortwave: Bool) -> ProfileMeans {
+            var beam = 0.0
+            var global = 0.0
             for (angle, weight) in daylightSamples() {
-                energy += weight * horizontalProfile(cosZenith(at: angle), direct: direct)
+                let mu = cosZenith(at: angle)
+                if direct { beam += weight * horizontalProfile(mu, direct: true) }
+                if shortwave { global += weight * horizontalProfile(mu, direct: false) }
             }
-            return energy / width
+            return ProfileMeans(direct: beam / width, shortwave: global / width)
         }
 
         /// Invert the Meinel limit below the end of its low-sun transition.
@@ -276,20 +301,17 @@ extension Zensun {
             return pow(log(meinelBase) / log(ratio), 1 / meinelExponent)
         }
 
-        func daylightSamples(beam: Double = 0, minimumProjection: Double = 0, panelCrossings: (Double, Double)? = nil) -> DaylightSamples {
-            let threshold = minimumProjection - a
-            guard threshold < b else { return DaylightSamples() }
-            let limit = threshold <= -b ? Double.pi : acos(threshold / b)
-            var samples = DaylightSamples(lower: max(start, -limit), upper: min(end, limit), panelCrossings: panelCrossings)
-            // Include the previous sunset when the interval crosses solar midnight.
-            if start < -.pi {
-                samples.previous = (max(start + 2 * .pi, -limit), limit)
+        @inline(__always) func daylightSamples(beam: Double = 0, minimumProjection: Double = 0, panelCrossings: (Double, Double)? = nil) -> DaylightSamples {
+            let (current, previous) = daylight(minimumProjection: minimumProjection)
+            // Split at the beam crossing and both ends of the 10–15° transition.
+            let beamAngles: BeamAngles? = if beam > 0, minimumCosZenith < dniLimitEnd {
+                BeamAngles(crossing: hourAngle(at: cosZenithAtDNILimit(beam)),
+                           startFade: hourAngle(at: dniLimitStart),
+                           endFade: hourAngle(at: dniLimitEnd))
+            } else {
+                nil
             }
-            if beam > 0, minimumCosZenith < dniLimitEnd {
-                // Split at the beam crossing and both ends of the 10–15° transition.
-                samples.beamAngles = (hourAngle(at: cosZenithAtDNILimit(beam)), hourAngle(at: dniLimitStart), hourAngle(at: dniLimitEnd))
-            }
-            return samples
+            return DaylightSamples(current: current, previous: previous, panelCrossings: panelCrossings, beamAngles: beamAngles)
         }
 
         private func hourAngle(at projection: Double) -> Double {
@@ -298,60 +320,71 @@ extension Zensun {
         }
     }
 
+    struct BeamAngles {
+        let crossing, startFade, endFade: Double
+    }
+
     /// Three-point Gauss-Legendre samples, weighted in radians of hour angle.
     struct DaylightSamples: Sequence, IteratorProtocol {
-        var lower = 0.0
-        var upper = 0.0
-        var previous: (Double, Double)?
-        var panelCrossings: (Double, Double)?
-        var beamAngles: (Double, Double, Double)?
+        private var current: Range<Double>
+        private var previous: Range<Double>?
+        private let panelCrossings: (Double, Double)?
+        private let beamAngles: BeamAngles?
 
-        private var center = 0.0
-        private var halfWidth = 0.0
-        private var offset = 0.0
-        private var node = 0
+        private enum Node {
+            case left
+            case middle(center: Double, halfWidth: Double, right: Double)
+            case right(angle: Double, weight: Double)
+        }
+        private var node = Node.left
 
-        init(lower: Double = 0, upper: Double = 0, panelCrossings: (Double, Double)? = nil) {
-            self.lower = lower
-            self.upper = upper
+        init(current: Range<Double>, previous: Range<Double>?, panelCrossings: (Double, Double)?, beamAngles: BeamAngles?) {
+            self.current = current
+            self.previous = previous
             self.panelCrossings = panelCrossings
+            self.beamAngles = beamAngles
         }
 
         // Each beam threshold can be crossed on either side of solar noon.
         private func nextCrossing(_ angle: Double) -> Double {
+            let lower = current.lowerBound
             if lower < -angle { return -angle }
             return lower < angle ? angle : .infinity
         }
 
-        mutating func next() -> (angle: Double, weight: Double)? {
-            if node == 1 {
-                node = 2
+        @inline(__always) mutating func next() -> (angle: Double, weight: Double)? {
+            switch node {
+            case .middle(let center, let halfWidth, let right):
+                node = .right(angle: right, weight: halfWidth * 5 / 9)
                 return (center, halfWidth * 8 / 9)
+            case .right(let angle, let weight):
+                node = .left
+                return (angle, weight)
+            case .left:
+                break
             }
-            if node == 2 {
-                node = 0
-                return (center + offset, halfWidth * 5 / 9)
-            }
-            if lower >= upper, let previous {
-                (lower, upper) = previous
+
+            if current.isEmpty, let previous {
+                current = previous
                 self.previous = nil
             }
-            guard lower < upper else { return nil }
-            var end = upper
+            guard !current.isEmpty else { return nil }
+            let lower = current.lowerBound
+            var end = current.upperBound
             if let (first, second) = panelCrossings {
                 if first > lower { end = Swift.min(end, first) }
                 if second > lower { end = Swift.min(end, second) }
             }
-            if let (beam, startFade, endFade) = beamAngles {
-                end = Swift.min(end, nextCrossing(beam))
-                end = Swift.min(end, nextCrossing(startFade))
-                end = Swift.min(end, nextCrossing(endFade))
+            if let beamAngles {
+                end = Swift.min(end, nextCrossing(beamAngles.crossing))
+                end = Swift.min(end, nextCrossing(beamAngles.startFade))
+                end = Swift.min(end, nextCrossing(beamAngles.endFade))
             }
-            center = (lower + end) * 0.5
-            halfWidth = (end - lower) * 0.5
-            offset = halfWidth * sqrt(3.0 / 5.0)
-            lower = end
-            node = 1
+            let center = (lower + end) * 0.5
+            let halfWidth = (end - lower) * 0.5
+            let offset = halfWidth * sqrt(3.0 / 5.0)
+            current = end..<current.upperBound
+            node = .middle(center: center, halfWidth: halfWidth, right: center + offset)
             return (center - offset, halfWidth * 5 / 9)
         }
     }
