@@ -380,7 +380,9 @@ extension Array where Element == Float {
                     // An isolated zero would gain energy because means <= 5 W/m² are not rescaled.
                     let ktC = C > 0 ? solar.clearness(C, end: posC - sLow, count: width) : .nan
                     let ktB: Float
-                    if posA >= sLow && self[offset + posA].isFinite {
+                    // The preceding interval is (posA, posB]. Its first cached factor
+                    // is posA + 1, so the boundary sample itself may precede the cache.
+                    if posA >= 0 && posA + 1 >= sLow && self[offset + posA].isFinite {
                         let value = self[offset + posA + 1 ..< offset + posB + 1].mean()
                         ktB = solar.clearness(value, end: posB - sLow, count: width)
                     } else {

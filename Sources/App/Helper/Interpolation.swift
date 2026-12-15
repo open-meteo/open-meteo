@@ -74,6 +74,22 @@ extension Array where Element == Float {
             var ktB = cachedB
             var ktC = cachedC
             var ktD = cachedD
+            // In deep winter even noon can be too dim to normalize any of the four
+            // samples. Keep the overlapping source means without dividing by a tiny profile.
+            if ktA.isNaN, ktB.isNaN, ktC.isNaN, ktD.isNaN {
+                let mean: Float
+                if offset <= boundary {
+                    mean = self[indexB]
+                } else if offset - dt >= boundary {
+                    mean = self[indexC]
+                } else {
+                    let fraction = Float(offset - boundary) / Float(dt)
+                    mean = self[indexB] * (1 - fraction) + self[indexC] * fraction
+                }
+                guard mean > 0 else { return 0 }
+                let limit = geometry.horizontalLimit(denominator: target.denominator)
+                return roundf(Swift.min(mean, limit) * scalefactor) / scalefactor
+            }
             if ktA.isNaN {
                 ktA = !ktB.isNaN ? ktB : !ktC.isNaN ? ktC : ktD
             }

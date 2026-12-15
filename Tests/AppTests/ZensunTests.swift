@@ -485,6 +485,48 @@ import Testing
         }
     }
 
+    @Test func solarInterpolationLowWinterSun() {
+        let day = Timestamp(2026, 12, 21)
+        let hourly = TimerangeDt(start: day, nTime: 24, dtSeconds: 3600)
+        let fine = TimerangeDt(start: day.add(-2700), nTime: 96, dtSeconds: 900)
+        let zeros = [Float](repeating: 0, count: 24)
+        let dni = Zensun.calculateBackwardsDNISupersampled(directRadiation: zeros, latitude: 65.5, longitude: 0, timerange: hourly)
+        #expect(dni == zeros)
+
+        // At this latitude even the noon profile stays below the clearness threshold.
+        let noon = TimerangeDt(start: day.add(12 * 3600), nTime: 2, dtSeconds: 3600)
+        let quarters = TimerangeDt(start: noon.range.lowerBound.add(-2700), nTime: 8, dtSeconds: 900)
+        for direct in [false, true] {
+            let values = zeros.interpolateSolarBackwards(timeOld: hourly, timeNew: fine, latitude: 65.5, longitude: 0, scalefactor: 1000, direct: direct)
+            #expect(values.allSatisfy { $0 == 0 })
+            let weak = [Float(1), .nan].interpolateSolarBackwards(timeOld: noon, timeNew: quarters, latitude: 65.5, longitude: 0, scalefactor: 1000, direct: direct)
+            #expect(arraysEqual(weak, [1, 1, 1, 1, .nan, .nan, .nan, .nan]))
+            // The quarter hour ending at 12:05 spans ten minutes of 1 and five of 4.
+            let overlap = TimerangeDt(start: noon.range.lowerBound.add(300), nTime: 1, dtSeconds: 900)
+            let mixed = [Float(1), 4].interpolateSolarBackwards(timeOld: noon, timeNew: overlap, latitude: 65.5, longitude: 0, scalefactor: 1000, direct: direct)
+            #expect(mixed == [2])
+        }
+    }
+
+    @Test func solarInterpolationMemberIndependence() {
+        let grid = RegularGrid(nx: 1, ny: 1, latMin: 80, lonMin: 0, dx: 1, dy: 1)
+        let time = TimerangeDt(start: Timestamp(2026, 6, 20), nTime: 40, dtSeconds: 3600)
+        // A maximum-length gap puts the preceding interval exactly at the cache boundary.
+        var input = [Float](repeating: 60, count: time.count)
+        for i in 16..<28 { input[i] = .nan }
+        input[28] = 180
+        var other = input
+        other[8] = .nan
+        for direct in [false, true] {
+            var single = input
+            var batch = input + other
+            single.interpolateInplaceSolarBackwardsAveraged(time: time, grid: grid, locationRange: 0..<1, direct: direct)
+            batch.interpolateInplaceSolarBackwardsAveraged(time: time, grid: grid, locationRange: 0..<1, direct: direct)
+            #expect(single == Array(batch.prefix(time.count)))
+            #expect(abs(single[16...28].mean() - 180) < 0.001)
+        }
+    }
+
     @Test func solarInterpolationBoundary() {
         let hourly = TimerangeDt(start: Timestamp(2026, 6, 26, 10), nTime: 2, dtSeconds: 3600)
         let fine = TimerangeDt(start: Timestamp(2026, 6, 26, 9), nTime: 10, dtSeconds: 900)
