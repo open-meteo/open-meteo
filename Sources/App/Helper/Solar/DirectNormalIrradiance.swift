@@ -67,6 +67,19 @@ extension Zensun {
 
     /// Convert a mean direct horizontal irradiance over the preceding interval to DNI.
     public static func calculateBackwardsDNI(directRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt, convertToInstant: Bool = false) -> [Float] {
+        calculateDirectRadiation(directRadiation: directRadiation, latitude: latitude, longitude: longitude, timerange: timerange, output: convertToInstant ? .instantDNI : .meanDNI)
+    }
+
+    /// Estimate direct horizontal irradiance at the end of each averaging interval.
+    static func calculateInstantDirectRadiation(directRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
+        calculateDirectRadiation(directRadiation: directRadiation, latitude: latitude, longitude: longitude, timerange: timerange, output: .instantHorizontal)
+    }
+
+    private enum DirectRadiationOutput {
+        case meanDNI, instantDNI, instantHorizontal
+    }
+
+    private static func calculateDirectRadiation(directRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt, output: DirectRadiationOutput) -> [Float] {
         // For the backwards mean, assume horizontal irradiance varies with
         // z = max(cos(zenith), 0). Normalize by its integral to preserve the input mean.
         // Apply the same 87° zenith limit as calculateInstantDNI at every instant:
@@ -91,12 +104,14 @@ extension Zensun {
             // the 87° zenith correction, so the result tends to zero at the horizon.
             let radius = Double(timestamp.getSunRadius())
             let maximumBeam = Double(solarConstant) / (radius * radius)
-            if convertToInstant {
+            if output != .meanDNI {
                 let mu = a + b * cos(end)
                 guard mu > 0 else { return 0 }
                 let factor = dniInstantFactor(a: a, b: b, start: start, end: end, mu: mu)
                 let beam = min(Double(horizontal) * factor, maximumBeam)
-                return Float(beam * mu / max(mu, cutoff))
+                // Project the beam once. The low-sun divisor only applies when recovering DNI.
+                let direct = beam * mu
+                return Float(output == .instantHorizontal ? direct : direct / max(mu, cutoff))
             }
 
             let projection = positiveSolarIntegral(a: a, b: b, start: start, end: end)

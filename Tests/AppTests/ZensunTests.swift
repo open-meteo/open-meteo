@@ -482,6 +482,10 @@ import Testing
         let instant = Zensun.calculateBackwardsDNI(directRadiation: hourly, latitude: latitude, longitude: longitude, timerange: time, convertToInstant: true)
         #expect(arraysEqual(instant, [191.24808, 390.7037, 545.3637, 656.2476, 732.5734, 780.68695, 814.582, 830.5732, 832.7938, 819.98004, 791.4765, 747.83673, 683.33923, 571.5696, 382.87735, 81.15347, 0.0], accuracy: 0.01))
 
+        let direct = Zensun.calculateInstantDirectRadiation(directRadiation: hourly, latitude: latitude, longitude: longitude, timerange: time)
+        #expect(arraysEqual(direct, [28.417017, 114.17601, 238.54219, 376.81833, 507.90338, 614.10486, 690.5736, 724.73834, 715.6731, 663.38525, 573.8123, 458.4076, 328.42712, 192.58092, 73.39899, 4.449201, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(Zensun.calculateInstantDNI(directRadiation: direct, latitude: latitude, longitude: longitude, timerange: time), instant, accuracy: 0.01))
+
         let fineTime = TimerangeDt(start: Timestamp(2026, 6, 26, 3, 15), nTime: quarterHourly.count, dtSeconds: 900)
         let fine = Zensun.calculateBackwardsDNI(directRadiation: quarterHourly, latitude: latitude, longitude: longitude, timerange: fineTime, convertToInstant: true)
         let endpoints = hourly.indices.map { fine[4 * $0 + 3] }
@@ -522,6 +526,10 @@ import Testing
         let instant = Zensun.calculateBackwardsDNI(directRadiation: [1, 1], latitude: 0, longitude: longitude, timerange: time, convertToInstant: true)
         #expect(arraysEqual(dni, [0, 0.95895], accuracy: 0.01))
         #expect(arraysEqual(instant, [0, 115.07391], accuracy: 0.01))
+
+        let direct = Zensun.calculateInstantDirectRadiation(directRadiation: [1, 1], latitude: 0, longitude: longitude, timerange: time)
+        #expect(arraysEqual(direct, [0.0, 6.0225034], accuracy: 0.01))
+        #expect(arraysEqual(Zensun.calculateInstantDNI(directRadiation: direct, latitude: 0, longitude: longitude, timerange: time), instant, accuracy: 0.01))
 
         // Mirror the interval with sunset one minute after 18:00 UTC.
         let evening = Timestamp(2026, 3, 20, 19)

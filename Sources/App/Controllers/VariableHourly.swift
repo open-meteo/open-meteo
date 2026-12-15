@@ -1857,8 +1857,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 return nil
             }
             return .one(.mapped(directRadiation)) { direct, time in
-                let factor = Zensun.backwardsAveragedToInstantFactor(time: time.time, latitude: reader.modelLat, longitude: reader.modelLon)
-                return DataAndUnit(zip(direct.data, factor).map(*), direct.unit)
+                let instant = Zensun.calculateInstantDirectRadiation(directRadiation: direct.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
+                return DataAndUnit(instant, direct.unit)
             }
         case .diffuse_radiation_instant:
             guard let diffuseRadiation  = getDeriverMap(variable: .diffuse_radiation) else {
