@@ -388,6 +388,9 @@ extension Array where Element == Float {
                     let posD = posC + width
                     let offset = l * nTime
                     let samples = missingValuesAreBackwardsAveraged ? width : 1
+                    // Model inputs are assumed to have no isolated zero between positive
+                    // daylight averages. Borrow neighbouring clearness at sunrise and sunset.
+                    // An isolated zero would gain energy because means <= 5 W/m² are not rescaled.
                     let ktC = C > 0 ? solar.clearness(C, end: posC - sLow, count: samples) : .nan
                     let ktB: Float
                     if posA >= sLow && self[offset + posA].isFinite {

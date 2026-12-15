@@ -411,8 +411,9 @@ import Testing
         #expect(arraysEqual(model, [0.6568618, 4.3559294, 11.858592, 23.128616, 42.725273, 60.924503, 82.0329, 106.31732, 140.30963, 169.48643, 198.80766, 227.39627], accuracy: 0.01))
         #expect(arraysEqual(model.mean(by: 4), direct, accuracy: 0.001))
 
-        // The original spline borrows neighbouring clearness for zero input and
-        // does not rescale intervals at or below 5 W/m².
+        // Synthetic edge case outside the expected model inputs. The isolated daylight
+        // zero intentionally exercises the sunrise/sunset fallback. Its reconstructed
+        // mean can be positive because intervals at or below 5 W/m² are not rescaled.
         var weak: [Float] = [.nan, .nan, .nan, 1, .nan, .nan, .nan, 0, .nan, .nan, .nan, 184]
         weak.interpolateInplace(type: type, time: fine, grid: grid, locationRange: 0..<1)
         #expect(arraysEqual(weak.mean(by: 4), [0.6184123, 83.7237, 184], accuracy: 0.001))
