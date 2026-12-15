@@ -165,30 +165,14 @@ struct EumetsatLsaSafDownload: AsyncCommand {
         
         let start = DispatchTime.now()
         let timerange = TimerangeDt(start: time, nTime: 1, dtSeconds: domain.dtSeconds)
-        // The fraction describes the scan, so derive the beam before averaging.
-        var direct_radiation = zip(shortwave_radiation, diffuse_fraction).map { sw, df in
-            sw * (1 - df)
-        }
-        Zensun.instantaneousSolarRadiationToBackwardsAverages(
-            timeOrientedData: &shortwave_radiation,
+        let direct_radiation = Self.convertScan(
+            shortwave: &shortwave_radiation,
+            diffuseFraction: diffuse_fraction,
             grid: domain.grid,
             locationRange: 0..<domain.grid.count,
             timerange: timerange,
-            sunDeclinationCutOffDegrees: 1,
             scanTimeDifferenceHours: scanTimeDifferenceHours
         )
-        Zensun.instantaneousSolarRadiationToBackwardsAverages(
-            timeOrientedData: &direct_radiation,
-            grid: domain.grid,
-            locationRange: 0..<domain.grid.count,
-            timerange: timerange,
-            sunDeclinationCutOffDegrees: 1,
-            scanTimeDifferenceHours: scanTimeDifferenceHours,
-            direct: true
-        )
-        for i in direct_radiation.indices {
-            direct_radiation[i] = min(direct_radiation[i], shortwave_radiation[i])
-        }
         logger.info("conversion took \(start.timeElapsedPretty())")
 
         let writer = OmFileSplitter.makeSpatialWriter(domain: domain, nTime: 1)
@@ -207,6 +191,28 @@ struct EumetsatLsaSafDownload: AsyncCommand {
             domain: domain
         )
         return [sw, direct]
+    }
+
+    /// Average the scan's total with Haurwitz, then partition it before rounding.
+    /// Correcting the beam separately would change the retrieved diffuse fraction,
+    /// particularly when the scan occurs close to sunset.
+    static func convertScan(shortwave: inout [Float], diffuseFraction: consuming [Float], grid: any Gridable, locationRange: Range<Int>, timerange: TimerangeDt, scanTimeDifferenceHours: [Double]) -> [Float] {
+        precondition(shortwave.count == diffuseFraction.count)
+        Zensun.instantaneousSolarRadiationToBackwardsAverages(
+            timeOrientedData: &shortwave,
+            grid: grid,
+            locationRange: locationRange,
+            timerange: timerange,
+            sunDeclinationCutOffDegrees: 1,
+            scanTimeDifferenceHours: scanTimeDifferenceHours
+        )
+
+        // Reuse the fraction buffer for direct radiation. Nighttime fractions can be missing.
+        for i in shortwave.indices {
+            let fraction = min(max(diffuseFraction[i], 0), 1)
+            diffuseFraction[i] = shortwave[i] == 0 ? 0 : shortwave[i] * (1 - fraction)
+        }
+        return diffuseFraction
     }
 }
 

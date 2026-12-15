@@ -4,13 +4,14 @@ extension Zensun {
     /// Calculate DNI based on zenith angle
     public static func calculateInstantDNI(directRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
         let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
-        let cutoff = Float(dniCutoff)
         return zip(directRadiation, timerange).map { horizontal, timestamp in
             guard horizontal > 0 else { return horizontal.isNaN ? .nan : 0 }
             let colatitude = (90 - timestamp.getSunDeclination()).degreesToRadians
             let longitude = (-15 * (timestamp.hourWithFraction - 12 + timestamp.getSunEquationOfTime())).degreesToRadians
             let mu = location.cosColatitude * cos(colatitude) + location.sinColatitude * sin(colatitude) * cos(longitude - location.longitude)
-            return mu > 0 ? horizontal / max(mu, cutoff) : 0
+            guard mu > 0 else { return 0 }
+            let radius = Double(timestamp.getSunRadius())
+            return Float(instantDNI(Double(horizontal), mu: Double(mu), maximumBeam: Double(solarConstant) / (radius * radius)))
         }
     }
 
@@ -22,7 +23,6 @@ extension Zensun {
         let fine = TimerangeDt(start: timerange.range.lowerBound.add(dt - timerange.dtSeconds), nTime: timerange.count * samples, dtSeconds: dt)
         let horizontal = directRadiation.interpolateSolarBackwards(timeOld: timerange, timeNew: fine, latitude: latitude, longitude: longitude, scalefactor: 1000, direct: true)
         let radians = Double.pi / 180
-        let cutoff = dniCutoff
         let width = Double(dt) * radians / 240
         let site = BeamSite(latitude: latitude, longitude: longitude)
         let dni = zip(horizontal, fine).map { mean, timestamp -> Float in
@@ -30,7 +30,7 @@ extension Zensun {
             guard mean > 0 else { return 0 }
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             let mu = sun.a + sun.b * cos(sun.end - width / 2)
-            return Float(sun.beam(mean, at: mu) * mu / max(mu, cutoff))
+            return Float(instantDNI(sun.beam(mean, at: mu) * mu, mu: mu, maximumBeam: sun.maximumBeam))
         }
         return dni.mean(by: samples)
     }
@@ -60,7 +60,15 @@ extension Zensun {
             // avoids cancellation when subtracting the two nearly equal integrals.
             let excess = positiveSolarIntegral(a: sun.a - cutoff, b: sun.b, start: sun.start, end: sun.end)
             let normal = (projection - excess) / cutoff
-            return Float(sun.meanBeam(horizontal, projection: projection) * normal / width)
+            let dni = sun.meanBeam(horizontal, projection: projection) * normal / width
+            let midpoint = sun.a + sun.b * cos(sun.end - width / 2)
+            let weight = dniLimitWeight(midpoint)
+            guard weight > 0 else { return Float(dni) }
+            // Average the clear-sky normal beam over the full interval, including night.
+            let clearSky = sun.maximumBeam * sun.daylightIntegral { angle in
+                meinelTransmission(sun.a + sun.b * cos(angle))
+            } / width
+            return Float(limitedDNI(dni, clearSky: clearSky, weight: weight))
         }
     }
 
@@ -88,12 +96,33 @@ extension Zensun {
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             let horizontal = sun.instantHorizontal(means[i], direct: output != .shortwave, next: &next)
             guard i < count else { continue }
-            result[i] = Float(output == .dni ? horizontal / max(sun.mu, dniCutoff) : horizontal)
+            result[i] = Float(output == .dni ? instantDNI(horizontal, mu: sun.mu, maximumBeam: sun.maximumBeam) : horizontal)
         }
         return result
     }
 
     static let dniCutoff = sin(3 * Double.pi / 180)
+
+    /// Apply the pvlib-style 110% clear-sky bound through 10° elevation.
+    /// Release it smoothly by 15° using the endpoint or interval midpoint.
+    private static func dniLimitWeight(_ mu: Double) -> Double {
+        let full = sin(10 * Double.pi / 180)
+        let release = sin(15 * Double.pi / 180)
+        return smoothstep((release - mu) / (release - full))
+    }
+
+    private static func limitedDNI(_ dni: Double, clearSky: Double, weight: Double) -> Double {
+        let limit = 1.1 * clearSky
+        guard dni > limit else { return dni }
+        return limit + (1 - weight) * (dni - limit)
+    }
+
+    private static func instantDNI(_ horizontal: Double, mu: Double, maximumBeam: Double) -> Double {
+        let dni = horizontal / max(mu, dniCutoff)
+        let weight = dniLimitWeight(mu)
+        guard weight > 0 else { return dni }
+        return limitedDNI(dni, clearSky: maximumBeam * meinelTransmission(mu), weight: weight)
+    }
 
     /// Smoothstep has zero slope at both ends of the transition.
     @inline(__always) static func smoothstep(_ value: Double) -> Double {
@@ -195,7 +224,7 @@ extension Zensun {
             guard mu > 0, horizontal > 0 else { return 0 }
             let profile = meanDirectProfile
             guard profile > 0 else { return 0 }
-            let transmission = directHorizontalProfile(mu) / mu
+            let transmission = meinelTransmission(mu)
             return min(Double(horizontal) * transmission / profile, maximumBeam)
         }
 
@@ -238,11 +267,14 @@ extension Zensun {
         Double(SolarIntegral.clearSkyProfile(mu: Float(mu), direct: false))
     }
 
-    /// Meinel & Meinel (1976) direct-beam transmission with relative air mass 1/mu,
-    /// projected onto a horizontal surface. Only the shape within the interval is used.
-    static func directHorizontalProfile(_ mu: Double) -> Double {
+    /// Meinel & Meinel (1976) direct-beam transmission with relative air mass 1/mu.
+    private static func meinelTransmission(_ mu: Double) -> Double {
         guard mu > 0 else { return 0 }
-        return mu * pow(0.7, pow(1 / mu, 0.678))
+        return pow(0.7, pow(1 / mu, 0.678))
+    }
+
+    static func directHorizontalProfile(_ mu: Double) -> Double {
+        mu * meinelTransmission(mu)
     }
 
     /// Three-point Gauss-Legendre quadrature over the sunlit hour angles.
