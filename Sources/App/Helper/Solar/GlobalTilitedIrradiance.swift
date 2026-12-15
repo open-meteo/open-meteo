@@ -15,7 +15,7 @@ extension Zensun {
     /// For convenience, if `convertBackwardsToInstant` is set, output is converted to instantaneous values
     public static func calculateTiltedIrradiance(directRadiation: [Float], diffuseRadiation: [Float], tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
         let radians = Double.pi / 180
-        let lat = Double(latitude) * radians
+        let site = BeamSite(latitude: latitude, longitude: longitude)
         let width = Double(timerange.dtSeconds) * radians / 240
         let location = convertBackwardsToInstant ? SolarIntegral.Location(latitude: latitude, longitude: longitude) : nil
         let panel = SolarPanel(tilt: Double(tilt) * radians, azimuth: Double(arrayAzimuth) * radians)
@@ -25,13 +25,13 @@ extension Zensun {
             if direct.isNaN || diffuse.isNaN { return .nan }
             guard direct + diffuse > 0 else { return 0 }
 
-            let sun = SolarBeamInterval(timestamp: timestamp, latitude: lat, longitude: Double(longitude) * radians, width: width)
+            let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             if let location {
                 guard sun.mu > 0 else { return 0 }
                 let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
                 let total = Double(SolarIntegral(location: location, step: step).instantShortwave(direct + diffuse))
                 let horizontal = min(sun.instantBeam(direct) * sun.mu, total)
-                return Float(panel.irradiance(hourAngle: sun.end, latitude: lat, declination: sun.declination, mu: sun.mu, beam: horizontal / sun.mu, diffuse: total - horizontal))
+                return Float(panel.irradiance(hourAngle: sun.end, site: site, sun: sun, mu: sun.mu, beam: horizontal / sun.mu, diffuse: total - horizontal))
             }
 
             let projection = sun.projection
@@ -42,25 +42,36 @@ extension Zensun {
             let beam = sun.meanBeam(direct, projection: projection)
             let energy = sun.daylightIntegral(splitAtCutoff: true) { angle in
                 let mu = sun.a + sun.b * cos(angle)
-                return panel.irradiance(hourAngle: angle, latitude: lat, declination: sun.declination, mu: mu, beam: beam, diffuse: diffuseScale * mu)
+                return panel.irradiance(hourAngle: angle, site: site, sun: sun, mu: mu, beam: beam, diffuse: diffuseScale * mu)
             }
             return Float(energy / width)
         }
     }
 
     private struct SolarPanel {
-        let tilt: Double
-        let azimuth: Double
+        let sinTilt, cosTilt, sinAzimuth, cosAzimuth: Double
 
-        func irradiance(hourAngle: Double, latitude: Double, declination: Double, mu: Double, beam: Double, diffuse: Double) -> Double {
+        init(tilt: Double, azimuth: Double) {
+            sinTilt = sin(tilt)
+            cosTilt = cos(tilt)
+            sinAzimuth = sin(azimuth)
+            cosAzimuth = cos(azimuth)
+        }
+
+        func irradiance(hourAngle: Double, site: BeamSite, sun: SolarBeamInterval, mu: Double, beam: Double, diffuse: Double) -> Double {
             // Local solar direction in west, south and up coordinates. A missing
             // panel angle tracks the sun along that axis.
-            let west = cos(declination) * sin(hourAngle)
-            let south = sin(latitude) * cos(declination) * cos(hourAngle) - cos(latitude) * sin(declination)
-            let horizontal = sqrt(max(0, 1 - mu * mu))
-            let alongPanel = azimuth.isNaN ? horizontal : west * sin(azimuth) + south * cos(azimuth)
-            let up = tilt.isNaN ? mu : cos(tilt)
-            let across = tilt.isNaN ? horizontal : sin(tilt)
+            let horizontal = sinAzimuth.isNaN || sinTilt.isNaN ? sqrt(max(0, 1 - mu * mu)) : 0
+            let alongPanel: Double
+            if sinAzimuth.isNaN {
+                alongPanel = horizontal
+            } else {
+                let west = sun.cosDeclination * sin(hourAngle)
+                let south = site.sinLatitude * sun.cosDeclination * cos(hourAngle) - site.cosLatitude * sun.sinDeclination
+                alongPanel = west * sinAzimuth + south * cosAzimuth
+            }
+            let up = cosTilt.isNaN ? mu : cosTilt
+            let across = sinTilt.isNaN ? horizontal : sinTilt
             let incidence = max(0, mu * up + across * alongPanel)
 
             // Limit low-sun amplification to the same DNI as a two-axis tracker.

@@ -308,8 +308,6 @@ extension Array where Element == Float {
             return
         }
         
-        let radLimit = Zensun.solarConstant * 0.95
-        let radMinimum = 5 / Zensun.solarConstant
         let maximumMissingHours = 12
         let missingSteps = maximumMissingHours * 3600 / time.dtSeconds
         guard missingSteps > 0 else { return }
@@ -388,34 +386,18 @@ extension Array where Element == Float {
                     let width = posC - posB
                     let posA = posB - width
                     let posD = posC + width
-                    let posBValid = posA >= 0 && posA - sLow >= 0 && !self[l * nTime + posA].isNaN
-                    let posDValid = posD < nTime && posD - sLow < solarTime.count && !self[l * nTime + posD].isNaN
-                    let solC = solar.factor(posC - sLow)
-
-                    /// solAvgC is an average of the solar factor from posB until posC
-                    let solAvgC = missingValuesAreBackwardsAveraged ? solar.mean(posB + 1 - sLow ..< posC + 1 - sLow) : solC
-
-                    /// clearness index at point C. At low radiation levels it is impossible to estimate KT indices, set to NaN
-                    let ktC = solAvgC <= radMinimum || C <= 0 ? .nan : Swift.min(C / solAvgC, radLimit)
-
-                    var ktB: Float
-                    if posBValid {
-                        let B = missingValuesAreBackwardsAveraged ? self[l * nTime + posA + 1 ..< l * nTime + posB + 1].mean() : self[l * nTime + posB]
-                        let solAvgB = missingValuesAreBackwardsAveraged ? solar.mean(posA + 1 - sLow ..< posB + 1 - sLow) : solar.factor(posB - sLow)
-                        ktB = solAvgB <= radMinimum ? ktC : Swift.min(B / solAvgB, radLimit)
+                    let offset = l * nTime
+                    let samples = missingValuesAreBackwardsAveraged ? width : 1
+                    let ktC = C > 0 ? solar.clearness(C, end: posC - sLow, count: samples) : .nan
+                    let ktB: Float
+                    if posA >= sLow && self[offset + posA].isFinite {
+                        let value = missingValuesAreBackwardsAveraged ? self[offset + posA + 1 ..< offset + posB + 1].mean() : self[offset + posB]
+                        ktB = solar.clearness(value, end: posB - sLow, count: samples)
                     } else {
-                        ktB = ktC
+                        ktB = .nan
                     }
-
-                    var ktD: Float
-                    if posDValid {
-                        let D = self[l * nTime + posD]
-                        /// solD is an average of the solar factor from posC until posD
-                        let solAvgD = missingValuesAreBackwardsAveraged ? solar.mean(posC + 1 - sLow ..< posD + 1 - sLow) : solar.factor(posD - sLow)
-                        ktD = solAvgD <= radMinimum ? ktC : Swift.min(D / solAvgD, radLimit)
-                    } else {
-                        ktD = ktC
-                    }
+                    let ktD = posD < solarHours.upperBound && self[offset + posD].isFinite
+                        ? solar.clearness(self[offset + posD], end: posD - sLow, count: samples) : Float.nan
 
                     if ktB.isNaN, ktC.isNaN, ktD.isNaN {
                         // night time. Does not apply +1 to range, because current value should already be 0
@@ -470,9 +452,9 @@ private struct ClearSkySolarFactorCache {
         return value
     }
 
-    mutating func mean(_ range: Range<Int>) -> Float {
+    mutating func clearness(_ value: Float, end: Int, count: Int) -> Float {
         var sum: Float = 0
-        for index in range { sum += factor(index) }
-        return sum / Float(range.count)
+        for index in (end + 1 - count)...end { sum += factor(index) }
+        return Zensun.SolarIntegral.clearnessIndex(value, factor: sum / Float(count))
     }
 }

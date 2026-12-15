@@ -16,6 +16,12 @@ public enum Zensun {
         let cosColatitude, cosSun, b, longitude, lower, upper: Float
         var a: Float { cosColatitude * cosSun }
 
+        /// Retain the interpolation limits for both clear-sky profiles.
+        @inlinable static func clearnessIndex(_ value: Float, factor: Float) -> Float {
+            guard factor > 5 / Zensun.solarConstant else { return .nan }
+            return min(value / factor, 0.95 * Zensun.solarConstant)
+        }
+
         /// Build the quadratic Bézier control points once per source interval.
         /// For satellite gaps the central index may itself be missing.
         @inlinable static func clearnessSpline(previous: Float, current: Float, next: Float) -> (start: Float, control: Float, end: Float) {
@@ -53,6 +59,13 @@ public enum Zensun {
                 cosColatitude = cos(colatitude)
                 sinColatitude = sin(colatitude)
                 self.longitude = longitude.degreesToRadians
+            }
+
+            @inline(__always) func clearSkyFactor(at timestamp: Timestamp, dtSeconds: Int, direct: Bool) -> Float {
+                let step = Step(timestamp, dtSeconds: dtSeconds)
+                let solar = SolarIntegral(location: self, step: step)
+                let radius = timestamp.getSunRadius()
+                return solar.clearSkyIntegral(direct: direct) / (radius * radius * step.width)
             }
         }
 
@@ -134,7 +147,7 @@ public enum Zensun {
             guard mean > 0, a + b > 0 else { return 0 }
             let endpoint = haurwitz(lower)
             guard endpoint > 0 else { return 0 }
-            let integral = clearSky
+            let integral = clearSkyIntegral(direct: false)
             return integral > 0 ? mean * endpoint * (upper - lower) / integral : 0
         }
 
@@ -155,10 +168,6 @@ public enum Zensun {
             let middle = directHorizontalProfile(Double(a + b * cos(center)))
             let right = directHorizontalProfile(Double(a + b * cos(center + offset)))
             return halfWidth * Float((5 * (left + right) + 8 * middle) / 9)
-        }
-
-        var clearSky: Float {
-            clearSkyIntegral(direct: false)
         }
 
         // Three-point Gauss-Legendre integration of the Haurwitz profile.
@@ -182,10 +191,7 @@ public enum Zensun {
             let (lat, lon) = grid.getCoordinates(gridpoint: point)
             let location = SolarIntegral.Location(latitude: lat, longitude: lon)
             let data = timerange.map { timestamp in
-                let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
-                let solar = SolarIntegral(location: location, step: step)
-                let radius = timestamp.getSunRadius()
-                return solar.clearSkyIntegral(direct: direct) / (radius * radius * step.width)
+                location.clearSkyFactor(at: timestamp, dtSeconds: timerange.dtSeconds, direct: direct)
             }
             return Array2DFastTime(data: data, nLocations: 1, nTime: timerange.count)
         }

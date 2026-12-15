@@ -3,46 +3,15 @@ import Foundation
 extension Zensun {
     /// Calculate DNI based on zenith angle
     public static func calculateInstantDNI(directRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
-        var out = [Float]()
-        out.reserveCapacity(directRadiation.count)
-
-        for (dhi, timestamp) in zip(directRadiation, timerange) {
-            // direct horizontal irradiation
-            if dhi.isNaN {
-                out.append(.nan)
-                continue
-            }
-            if dhi <= 0 {
-                out.append(0)
-                continue
-            }
-
-            let decang = timestamp.getSunDeclination()
-            let eqtime = timestamp.getSunEquationOfTime()
-
-            let latsun = decang
-            /// universal time
-            let ut = timestamp.hourWithFraction
-            let t1 = (90 - latsun).degreesToRadians
-
-            let lonsun = -15.0 * (ut - 12.0 + eqtime)
-
-            /// longitude of sun
-            let p1 = lonsun.degreesToRadians
-            let t0 = (90 - latitude).degreesToRadians
-
-            /// longitude of point
-            let p0 = longitude.degreesToRadians
-            let zz = cos(t0) * cos(t1) + sin(t0) * sin(t1) * cos(p1 - p0)
-            if zz <= 0 {
-                out.append(0)
-                continue
-            }
-            let b = max(zz, cos(Float(87).degreesToRadians))
-            let dni = dhi / b
-            out.append(dni)
+        let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
+        let cutoff = cos(Float(87).degreesToRadians)
+        return zip(directRadiation, timerange).map { horizontal, timestamp in
+            guard horizontal > 0 else { return horizontal.isNaN ? .nan : 0 }
+            let colatitude = (90 - timestamp.getSunDeclination()).degreesToRadians
+            let longitude = (-15 * (timestamp.hourWithFraction - 12 + timestamp.getSunEquationOfTime())).degreesToRadians
+            let mu = location.cosColatitude * cos(colatitude) + location.sinColatitude * sin(colatitude) * cos(longitude - location.longitude)
+            return mu > 0 ? horizontal / max(mu, cutoff) : 0
         }
-        return out
     }
 
     /// Reference mean DNI using one-minute samples for hourly inputs by default.
@@ -55,10 +24,11 @@ extension Zensun {
         let radians = Double.pi / 180
         let cutoff = cos(87 * radians)
         let width = Double(dt) * radians / 240
+        let site = BeamSite(latitude: latitude, longitude: longitude)
         let dni = zip(horizontal, fine).map { mean, timestamp -> Float in
             if mean.isNaN { return .nan }
             guard mean > 0 else { return 0 }
-            let sun = SolarBeamInterval(timestamp: timestamp, latitude: Double(latitude) * radians, longitude: Double(longitude) * radians, width: width)
+            let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             let mu = sun.a + sun.b * cos(sun.end - width / 2)
             return Float(sun.beam(mean, at: mu) * mu / max(mu, cutoff))
         }
@@ -86,14 +56,14 @@ extension Zensun {
         // mean DNI = mean horizontal * integral(z / max(z, cutoff)) / integral(z).
         let radians = Double.pi / 180
         let cutoff = cos(87 * radians)
-        let lat = Double(latitude) * radians
+        let site = BeamSite(latitude: latitude, longitude: longitude)
         let width = Double(timerange.dtSeconds) * radians / 240
 
         return zip(directRadiation, timerange).map { horizontal, timestamp in
             if horizontal.isNaN { return .nan }
             guard horizontal > 0 else { return 0 }
 
-            let sun = SolarBeamInterval(timestamp: timestamp, latitude: lat, longitude: Double(longitude) * radians, width: width)
+            let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             if output != .meanDNI {
                 guard sun.mu > 0 else { return 0 }
                 let direct = sun.instantBeam(horizontal) * sun.mu
@@ -110,18 +80,32 @@ extension Zensun {
         }
     }
 
+    /// Double precision for the difference of the two low-sun integrals.
+    struct BeamSite {
+        let sinLatitude, cosLatitude, longitude: Double
+
+        init(latitude: Float, longitude: Float) {
+            let radians = Double.pi / 180
+            sinLatitude = sin(Double(latitude) * radians)
+            cosLatitude = cos(Double(latitude) * radians)
+            self.longitude = Double(longitude) * radians
+        }
+    }
+
     /// Common geometry and beam normalization for horizontal, normal and tilted irradiance.
     struct SolarBeamInterval {
-        let declination: Double
+        let sinDeclination, cosDeclination: Double
         let a, b, start, end, width, mu, maximumBeam: Double
 
-        init(timestamp: Timestamp, latitude: Double, longitude: Double, width: Double) {
+        init(timestamp: Timestamp, site: BeamSite, width: Double) {
             let radians = Double.pi / 180
-            declination = Double(timestamp.getSunDeclination()) * radians
-            a = sin(latitude) * sin(declination)
-            b = cos(latitude) * cos(declination)
+            let declination = Double(timestamp.getSunDeclination()) * radians
+            sinDeclination = sin(declination)
+            cosDeclination = cos(declination)
+            a = site.sinLatitude * sinDeclination
+            b = site.cosLatitude * cosDeclination
             let hour = Double(timestamp.hourWithFraction) - 12 + Double(timestamp.getSunEquationOfTime())
-            end = (15 * hour * radians + longitude).remainder(dividingBy: 2 * .pi)
+            end = (15 * hour * radians + site.longitude).remainder(dividingBy: 2 * .pi)
             start = end - width
             self.width = width
             mu = a + b * cos(end)
