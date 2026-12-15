@@ -1888,27 +1888,20 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         case .temperature_180m:
             return .direct(Reader.variableFromString("temperature_200m")) ??
                 .direct(Reader.variableFromString("temperature_150m"))
-        case .global_tilted_irradiance:
+        case .global_tilted_irradiance, .global_tilted_irradiance_instant:
+            let instant = variable == .global_tilted_irradiance_instant
+            // A horizontal panel receives the shortwave total even if a component is missing.
+            if options.tilt == 0 {
+                return getDeriverMap(variable: instant ? .shortwave_radiation_instant : .shortwave_radiation)
+            }
             guard
-                let directRadiation = getDeriverMap(variable: .direct_radiation),
-                let diffuseRadiation = getDeriverMap(variable: .diffuse_radiation)
+                let direct = getDeriverMap(variable: .direct_radiation),
+                let shortwave = getDeriverMap(variable: .shortwave_radiation)
             else {
                 return nil
             }
-            return .two(.mapped(directRadiation), .mapped(diffuseRadiation)) { directRadiation, diffuseRadiation, time in
-                let gti = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation.data, diffuseRadiation: diffuseRadiation.data, tilt: options.tilt, azimuth: options.azimuth, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, convertBackwardsToInstant: false)
-                return DataAndUnit(gti, .wattPerSquareMetre)
-            }
-
-        case .global_tilted_irradiance_instant:
-            guard
-                let directRadiation = getDeriverMap(variable: .direct_radiation),
-                let diffuseRadiation = getDeriverMap(variable: .diffuse_radiation)
-            else {
-                return nil
-            }
-            return .two(.mapped(directRadiation), .mapped(diffuseRadiation), padding: .nextHour) { directRadiation, diffuseRadiation, time in
-                let gti = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation.data, diffuseRadiation: diffuseRadiation.data, tilt: options.tilt, azimuth: options.azimuth, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, convertBackwardsToInstant: true)
+            return .two(.mapped(direct), .mapped(shortwave), padding: instant ? .nextHour : .none) { direct, shortwave, time in
+                let gti = Zensun.calculateTiltedIrradiance(directRadiation: direct.data, shortwaveRadiation: shortwave.data, tilt: options.tilt, azimuth: options.azimuth, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, convertBackwardsToInstant: instant)
                 return DataAndUnit(gti, .wattPerSquareMetre)
             }
         case .surface_temperature:

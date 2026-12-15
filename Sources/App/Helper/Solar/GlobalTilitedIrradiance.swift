@@ -14,6 +14,13 @@ extension Zensun {
     /// Direct and diffuse radiation must be backwards averaged over `time.dtSeconds`
     /// For convenience, if `convertBackwardsToInstant` is set, output is converted to instantaneous values
     public static func calculateTiltedIrradiance(directRadiation: [Float], diffuseRadiation: [Float], tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
+        let shortwave = zip(directRadiation, diffuseRadiation).map(+)
+        return calculateTiltedIrradiance(directRadiation: directRadiation, shortwaveRadiation: shortwave, tilt: tilt, azimuth: arrayAzimuth, latitude: latitude, longitude: longitude, timerange: timerange, convertBackwardsToInstant: convertBackwardsToInstant)
+    }
+
+    /// Independently interpolated components can exceed the measured shortwave total.
+    /// Bound the beam and use the remaining horizontal irradiance as diffuse radiation.
+    static func calculateTiltedIrradiance(directRadiation: [Float], shortwaveRadiation: [Float], tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
         let radians = Double.pi / 180
         let site = BeamSite(latitude: latitude, longitude: longitude)
         let width = Double(timerange.dtSeconds) * radians / 240
@@ -22,7 +29,7 @@ extension Zensun {
         if convertBackwardsToInstant {
             let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
             let hourly = timerange.dtSeconds == 3600
-            let available = min(directRadiation.count, diffuseRadiation.count)
+            let available = min(directRadiation.count, shortwaveRadiation.count)
             let count = min(timerange.count, available)
             var result = [Float](repeating: 0, count: count)
             var nextTotal: Float?
@@ -32,7 +39,7 @@ extension Zensun {
                 let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
                 let geometry = SolarIntegral(location: location, step: step)
                 let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
-                let total = Double(geometry.instantShortwave(directRadiation[i] + diffuseRadiation[i], hourly: hourly, nextScale: &nextTotal))
+                let total = Double(geometry.instantShortwave(shortwaveRadiation[i], at: timestamp, hourly: hourly, nextScale: &nextTotal))
                 let direct = sun.instantHorizontal(directRadiation[i], hourly: hourly, nextScale: &nextDirect)
                 guard i < count else { continue }
                 guard total.isFinite && direct.isFinite else {
@@ -46,18 +53,18 @@ extension Zensun {
             return result
         }
 
-        return zip(zip(directRadiation, diffuseRadiation), timerange).map { radiation, timestamp in
-            let (direct, diffuse) = radiation
-            if direct.isNaN || diffuse.isNaN { return .nan }
-            guard direct + diffuse > 0 else { return 0 }
+        return zip(zip(directRadiation, shortwaveRadiation), timerange).map { radiation, timestamp in
+            let (direct, total) = radiation
+            if direct.isNaN || total.isNaN { return .nan }
+            guard total > 0 else { return 0 }
 
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
             let projection = sun.projection
             guard projection > 0 else { return 0 }
-            let diffuseScale = Double(diffuse) * width / projection
             // As for mean DNI, use a constant beam over daylight. Evaluate tracking
             // and panel incidence at each sample and include darkness in the mean.
-            let beam = sun.meanBeam(direct, projection: projection)
+            let beam = sun.meanBeam(min(max(direct, 0), total), projection: projection)
+            let diffuseScale = max(Double(total) * width / projection - beam, 0)
             let energy = sun.daylightIntegral(splitAtCutoff: true) { angle in
                 let mu = sun.a + sun.b * cos(angle)
                 return panel.irradiance(hourAngle: angle, site: site, sun: sun, mu: mu, beam: beam, diffuse: diffuseScale * mu)

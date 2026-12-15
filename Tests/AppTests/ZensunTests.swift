@@ -931,6 +931,22 @@ import Testing
         #expect(arraysEqual(tracker, [19.20587], accuracy: 0.001))
     }
 
+    @Test func shortwaveInstantAtSunrise() {
+        let latitude: Float = 52.528915
+        let longitude: Float = 13.423877
+        let time = TimerangeDt(start: Timestamp(2026, 6, 26, 3), nTime: 1, dtSeconds: 3600)
+        let limit = Zensun.extraTerrestrialRadiationInstant(latitude: latitude, longitude: longitude, timerange: time)
+        // Berlin at 03:00 UTC. The unbounded Haurwitz ratio amplified 2 W/m² to 92 W/m².
+        let sunrise = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: [2, 10], latitude: latitude, longitude: longitude, timerange: time)
+        #expect(arraysEqual(sunrise, [0.11359872], accuracy: 0.001))
+        for input: [Float] in [[2], [2, .nan]] {
+            let isolated = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: input, latitude: latitude, longitude: longitude, timerange: time)
+            #expect(arraysEqual(isolated, limit, accuracy: 0.001))
+        }
+        let zero = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: [0, 10], latitude: latitude, longitude: longitude, timerange: time)
+        #expect(arraysEqual(zero, [0]))
+    }
+
     @Test func clearSkyShortwaveInstant() async throws {
         struct ClearSkyReader: GenericReaderProtocol {
             let modelLat: Float = 52.528915
@@ -997,6 +1013,22 @@ import Testing
             #expect(arraysEqual(shortwave, [842.65, 184.79, 100, 0, 80, .nan, 120]))
             #expect(arraysEqual(component, [861.88, 252.36, 0, 1, .nan, 20, 40]))
             #expect(arraysEqual(residual, [0, 0, 100, 0, .nan, .nan, 80]))
+
+            let flat = try await read("global_tilted_irradiance")
+            let instant = try await read("shortwave_radiation_instant")
+            let flatInstant = try await read("global_tilted_irradiance_instant")
+            #expect(arraysEqual(flat, shortwave))
+            #expect(arraysEqual(flatInstant, instant))
+
+            // A north-facing vertical panel sees no beam at midday. At the two
+            // crossings it receives ground reflection and half the diffuse sky.
+            let north = VariableHourlyDeriver(reader: source, options: try GenericReaderOptions(tilt: 90, azimuth: 180), domainRegistry: domain)
+            let fraction: Float = stored == "direct_radiation" ? 0.1 : 0.6
+            for (name, total) in [("global_tilted_irradiance", shortwave), ("global_tilted_irradiance_instant", instant)] {
+                let variable = try #require(ForecastVariable(rawValue: name))
+                let result = try #require(await north.get(variable: variable, time: time.toSettings()))
+                #expect(arraysEqual(Array(result.data.prefix(2)), total.prefix(2).map { $0 * fraction }, accuracy: 0.01))
+            }
         }
         try await check(RadiationReader<DwdSisVariable>(), domain: .dwd_sis_europe_africa_v4, stored: "direct_radiation", derived: "diffuse_radiation")
         try await check(RadiationReader<Gfs013Variable>(), domain: .ncep_gfs013, stored: "diffuse_radiation", derived: "direct_radiation")
@@ -1048,10 +1080,10 @@ import Testing
         let direct = try await read("direct_radiation_instant")
         let diffuse = try await read("diffuse_radiation_instant")
         let dni = try await read("direct_normal_irradiance_instant")
-        #expect(arraysEqual(total, [0.0, 92.13219, 45.475414, 177.74239, 198.48921, 57.389977, 0.0, .nan], accuracy: 0.01))
-        #expect(arraysEqual(direct, [0.0, 21.514774, 32.208183, 122.55888, 119.271095, 0.0, 0.0, .nan], accuracy: 0.01))
-        #expect(arraysEqual(diffuse, [0.0, 70.61742, 13.267231, 55.183502, 79.21812, 57.389977, 0.0, .nan], accuracy: 0.01))
-        #expect(arraysEqual(dni, [0.0, 411.08865, 216.7627, 419.38928, 272.6818, 0.0, 0.0, .nan], accuracy: 0.01))
+        #expect(arraysEqual(total, [0.0, 0.11359872, 45.475414, 177.74239, 198.48921, 57.389977, 0.0, .nan], accuracy: 0.01))
+        #expect(arraysEqual(direct, [0.0, 0.11359872, 32.208183, 122.55888, 119.271095, 0.0, 0.0, .nan], accuracy: 0.01))
+        #expect(arraysEqual(diffuse, [0.0, 0.0, 13.267231, 55.183502, 79.21812, 57.389977, 0.0, .nan], accuracy: 0.01))
+        #expect(arraysEqual(dni, [0.0, 2.1705618, 216.7627, 419.38928, 272.6818, 0.0, 0.0, .nan], accuracy: 0.01))
         #expect(arraysEqual(zip(direct, diffuse).map(+), total, accuracy: 0.001))
         let flat = try await read("global_tilted_irradiance_instant")
         #expect(arraysEqual(flat, total, accuracy: 0.001))
@@ -1064,6 +1096,14 @@ import Testing
             let result = try #require(await reader.get(variable: variable, time: single.toSettings()))
             #expect(arraysEqual(result.data, [expected[3]], accuracy: 0.001))
         }
+
+        // A tilted panel needs the next hour for both direct and total radiation.
+        let tilted = VariableHourlyDeriver(reader: source, options: try GenericReaderOptions(tilt: 45, azimuth: 0), domainRegistry: .dwd_icon_d2)
+        let variable = try #require(ForecastVariable(rawValue: "global_tilted_irradiance_instant"))
+        _ = try await tilted.prefetchData(variable: variable, time: single.toSettings())
+        let full = try #require(await tilted.get(variable: variable, time: time.toSettings()))
+        let one = try #require(await tilted.get(variable: variable, time: single.toSettings()))
+        #expect(arraysEqual(one.data, [full.data[3]], accuracy: 0.001))
     }
 
     @Test func gTIInstantOrientation() {
