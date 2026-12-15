@@ -99,6 +99,16 @@ public enum Zensun {
             return mean > 0 ? instant / mean : 0
         }
 
+        /// The Haurwitz scale and Earth-Sun distance cancel in the ratio.
+        func instantShortwave(_ mean: Float) -> Float {
+            if mean.isNaN { return .nan }
+            guard mean > 0, a + b > 0 else { return 0 }
+            let endpoint = haurwitz(lower)
+            guard endpoint > 0 else { return 0 }
+            let integral = clearSky
+            return integral > 0 ? mean * endpoint * (upper - lower) / integral : 0
+        }
+
         var clearSky: Float {
             let (first, second) = daylight()
             return clearSkyIntegral(first) + clearSkyIntegral(second)
@@ -383,6 +393,16 @@ public enum Zensun {
                 data[pos] = backwards
                 ktPrevious = (instant / zzInstant)
             }
+        }
+    }
+
+    /// Normalize the clear-sky horizontal profile to each measured interval mean.
+    static func calculateInstantShortwaveRadiation(shortwaveRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
+        let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
+        return zip(shortwaveRadiation, timerange).map { mean, timestamp in
+            guard mean > 0 else { return mean.isNaN ? .nan : 0 }
+            let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
+            return SolarIntegral(location: location, step: step).instantShortwave(mean)
         }
     }
 

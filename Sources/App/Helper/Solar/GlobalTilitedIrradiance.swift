@@ -17,6 +17,7 @@ extension Zensun {
         let radians = Double.pi / 180
         let lat = Double(latitude) * radians
         let width = Double(timerange.dtSeconds) * radians / 240
+        let location = convertBackwardsToInstant ? SolarIntegral.Location(latitude: latitude, longitude: longitude) : nil
         let panel = SolarPanel(tilt: Double(tilt) * radians, azimuth: Double(arrayAzimuth) * radians)
 
         return zip(zip(directRadiation, diffuseRadiation), timerange).map { radiation, timestamp in
@@ -25,16 +26,17 @@ extension Zensun {
             guard direct + diffuse > 0 else { return 0 }
 
             let sun = SolarBeamInterval(timestamp: timestamp, latitude: lat, longitude: Double(longitude) * radians, width: width)
-            let projection = sun.projection
-            guard projection > 0 else { return 0 }
-
-            // Diffuse follows the horizontal solar factor. Its input is a full-interval mean.
-            let diffuseScale = Double(diffuse) * width / projection
-            if convertBackwardsToInstant {
+            if let location {
                 guard sun.mu > 0 else { return 0 }
-                return Float(panel.irradiance(hourAngle: sun.end, latitude: lat, declination: sun.declination, mu: sun.mu, beam: sun.instantBeam(direct), diffuse: diffuseScale * sun.mu))
+                let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
+                let total = Double(SolarIntegral(location: location, step: step).instantShortwave(direct + diffuse))
+                let horizontal = min(sun.instantBeam(direct) * sun.mu, total)
+                return Float(panel.irradiance(hourAngle: sun.end, latitude: lat, declination: sun.declination, mu: sun.mu, beam: horizontal / sun.mu, diffuse: total - horizontal))
             }
 
+            let projection = sun.projection
+            guard projection > 0 else { return 0 }
+            let diffuseScale = Double(diffuse) * width / projection
             // As for mean DNI, use a constant beam over daylight. Evaluate tracking
             // and panel incidence at each sample and include darkness in the mean.
             let beam = sun.meanBeam(direct, projection: projection)
