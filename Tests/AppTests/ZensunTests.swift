@@ -725,6 +725,51 @@ import Testing
         #expect(arraysEqual(result.data, [0, 0, 47.186294, 159.9648, 312.2172, .nan], accuracy: 0.01))
     }
 
+    @Test func nonnegativeRadiationComponents() async throws {
+        struct RadiationReader<Variable: GenericVariable>: GenericReaderProtocol {
+            typealias MixingVar = Variable
+            let modelLat: Float = 52.528915
+            let modelLon: Float = 13.423877
+            let modelElevation: ElevationOrSea = .noData
+            let targetElevation: Float = 46
+            let modelDtSeconds = 3600
+
+            func getStatic(type: ReaderStaticVariable) async throws -> Float? { nil }
+            func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {}
+            func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+                // Quarter-hour crossings from the Berlin cloud transition and clearing cases.
+                switch variable.rawValue {
+                case "shortwave_radiation":
+                    return DataAndUnit([842.65, 184.79, 100, -2, 80, .nan, 120], .wattPerSquareMetre)
+                case "direct_radiation", "diffuse_radiation":
+                    return DataAndUnit([861.88, 252.36, -5, 1, .nan, 20, 40], .wattPerSquareMetre)
+                default:
+                    Issue.record("Unexpected radiation input")
+                    return DataAndUnit([], .wattPerSquareMetre)
+                }
+            }
+        }
+
+        let time = TimerangeDt(start: Timestamp(2026, 6, 26, 10), nTime: 7, dtSeconds: 900)
+        let options = try GenericReaderOptions()
+        func check<V: GenericVariable>(_ source: RadiationReader<V>, domain: DomainRegistry, stored: String, derived: String) async throws {
+            let reader = VariableHourlyDeriver(reader: source, options: options, domainRegistry: domain)
+            func read(_ name: String) async throws -> [Float] {
+                let variable = try #require(ForecastVariable(rawValue: name))
+                let result = try #require(await reader.get(variable: variable, time: time.toSettings()))
+                return result.data
+            }
+            let shortwave = try await read("shortwave_radiation")
+            let component = try await read(stored)
+            let residual = try await read(derived)
+            #expect(arraysEqual(shortwave, [842.65, 184.79, 100, 0, 80, .nan, 120]))
+            #expect(arraysEqual(component, [861.88, 252.36, 0, 1, .nan, 20, 40]))
+            #expect(arraysEqual(residual, [0, 0, 100, 0, .nan, .nan, 80]))
+        }
+        try await check(RadiationReader<DwdSisVariable>(), domain: .dwd_sis_europe_africa_v4, stored: "direct_radiation", derived: "diffuse_radiation")
+        try await check(RadiationReader<Gfs013Variable>(), domain: .ncep_gfs013, stored: "diffuse_radiation", derived: "direct_radiation")
+    }
+
     @Test func instantRadiationBalance() async throws {
         struct RadiationReader: GenericReaderProtocol {
             let modelLat: Float = 52.528915

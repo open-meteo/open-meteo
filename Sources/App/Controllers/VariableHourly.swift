@@ -950,7 +950,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
 
         if let scale = compatibility.shortwaveRadiationScale {
             return .mapped(.one(.raw(shortwave)) { shortwave, _ in
-                return DataAndUnit(shortwave.data.map { $0 * scale }, shortwave.unit)
+                return DataAndUnit(shortwave.data.map { max($0 * scale, 0) }, shortwave.unit)
             })
         }
 
@@ -1148,7 +1148,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 return .two(.raw(shortwave), .raw(legacyShortwave)) { shortwave, legacyShortwave, _ in
                     var data = shortwave.data
                     data.integrateIfNaN(legacyShortwave.data)
-                    return DataAndUnit(data, shortwave.unit)
+                    return DataAndUnit(data.map { max($0, 0) }, shortwave.unit)
                 }
             case .diffuse_radiation:
                 guard
@@ -1158,7 +1158,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                     return nil
                 }
                 return .two(.mapped(shortwave), .mapped(direct)) { shortwave, direct, _ in
-                    return DataAndUnit(zip(shortwave.data, direct.data).map { max($0 - $1, 0) }, shortwave.unit)
+                    return DataAndUnit(zip(shortwave.data, direct.data).map(Zensun.radiationResidual), shortwave.unit)
                 }
             case .diffuse_radiation_spread:
                 // Cannot derive a difference spread without covariance or member-level data.
@@ -1239,11 +1239,11 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             // variable dependent corrections of raw data
             switch variable {
             case .shortwave_radiation:
-                guard let shortwave = shortwaveRadiationInput() else {
-                    return nil
+                if compatibility.shortwaveRadiationScale != nil, let shortwave = shortwaveRadiationInput() {
+                    return .from(input: shortwave)
                 }
-                return .from(input: shortwave)
-            case .direct_radiation, .diffuse_radiation:
+                fallthrough
+            case .shortwave_radiation_clear_sky, .direct_radiation, .diffuse_radiation:
                 return .one(.raw(rawVariable)) { radiation, _ in
                     return DataAndUnit(radiation.data.map { max($0, 0) }, radiation.unit)
                 }
@@ -1656,7 +1656,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
             if let direct = Reader.variableFromString("direct_radiation") {
                 return .two(swrad, .raw(direct)) { swrad, direct, _ in
-                    return DataAndUnit(zip(swrad.data, direct.data).map({max($0-$1, 0)}), swrad.unit)
+                    return DataAndUnit(zip(swrad.data, direct.data).map(Zensun.radiationResidual), swrad.unit)
                 }
             }
             return .one(swrad) { swrad, time in
@@ -1669,12 +1669,12 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
             if let diffuse = Reader.variableFromString("diffuse_radiation") {
                 return .two(swrad, .raw(diffuse)) { swrad, diffuse, _ in
-                    return DataAndUnit(zip(swrad.data, diffuse.data).map({max($0-$1, 0)}), swrad.unit)
+                    return DataAndUnit(zip(swrad.data, diffuse.data).map(Zensun.radiationResidual), swrad.unit)
                 }
             }
             return .one(swrad) { swrad, time in
                 let diffuse = Zensun.calculateDiffuseRadiationBackwards(shortwaveRadiation: swrad.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
-                let direct = zip(swrad.data, diffuse).map { max($0 - $1, 0) }
+                let direct = zip(swrad.data, diffuse).map(Zensun.radiationResidual)
                 return DataAndUnit(direct, swrad.unit)
             }
         case .sunshine_duration:
@@ -1865,7 +1865,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 }
             }
             return .two(.mapped(shortwave), .mapped(directInstant)) { total, direct, _ in
-                let data = zip(total.data, direct.data).map { sw, beam in max(sw - beam, 0) }
+                let data = zip(total.data, direct.data).map(Zensun.radiationResidual)
                 return DataAndUnit(data, total.unit)
             }
         case .wet_bulb_temperature_2m:

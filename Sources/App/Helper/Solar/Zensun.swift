@@ -441,6 +441,12 @@ public enum Zensun {
         }
     }
 
+    /// Independently interpolated fields can cross. Bound the derived component
+    /// without changing the stored component's mean or turning missing data into zero.
+    @inlinable static func radiationResidual(shortwave: Float, component: Float) -> Float {
+        max(shortwave - max(component, 0), 0)
+    }
+
     /// Normalize the clear-sky horizontal profile to each measured interval mean.
     static func calculateInstantShortwaveRadiation(shortwaveRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
         let location = SolarIntegral.Location(latitude: latitude, longitude: longitude)
@@ -468,6 +474,7 @@ public enum Zensun {
         let grid = RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: longitude, dx: 1, dy: 1)
         let sunElevation = calculateSunElevationBackwards(grid: grid, timerange: timerange).data
         return zip(shortwaveRadiation, sunElevation).map { ghi, sinAlpha in
+            guard ghi > 0 else { return max(ghi, 0) }
             if sinAlpha <= 5 / Zensun.solarConstant {
                 // At low solar angles and at night, assume GHI is diffuse
                 return ghi
@@ -504,7 +511,7 @@ public enum Zensun {
                 kd = max(0.486 * kt - 0.182 * sinAlpha, 0.1)
             }*/
 
-            return min(kd * ghi, ghi)
+            return min(max(kd * ghi, 0), ghi)
         }
     }
 }
