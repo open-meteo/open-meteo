@@ -320,12 +320,6 @@ extension Array where Element == Float {
             dtSeconds: time.dtSeconds
         )
 
-        /// Make sure solar radiation does not exceed 95% extraterrestrial radiation.
-        let radLimit = Zensun.solarConstant * 0.95
-
-        /// At low solar inclination angles (less than 5 watts), reuse clearness factors from other timesteps
-        let radMinium = 5 / Zensun.solarConstant
-
         // Time-dependent geometry is shared by every location. Compute it once.
         let sun = solarTime.map { timestamp in
             let step = Zensun.SolarIntegral.Step(timestamp, dtSeconds: time.dtSeconds)
@@ -397,16 +391,17 @@ extension Array where Element == Float {
                     let width = posC - posB
                     let posA = posB - width
                     let posD = posC + width
-                    let posBValid = posA >= 0 && posA - sLow >= 0 && !self[l * nTime + posA].isNaN
+                    // For averaged inputs the first previous interval can start at index zero.
+                    let posBValid = missingValuesAreBackwardsAveraged
+                        ? posA + 1 >= sLow && !self[l * nTime + posB].isNaN
+                        : posA >= sLow && !self[l * nTime + posA].isNaN
                     let posDValid = posD < nTime && posD - sLow < solarTime.count && !self[l * nTime + posD].isNaN
-                    let solC = solar.factor(posC - sLow)
+                    let solAvgC = missingValuesAreBackwardsAveraged ? solar.mean(posB + 1 - sLow ..< posC + 1 - sLow) : solar.factor(posC - sLow)
 
-                    /// solAvgC is an average of the solar factor from posB until posC
-                    let solAvgC = missingValuesAreBackwardsAveraged ? solar.mean(posB + 1 - sLow ..< posC + 1 - sLow) : solC
-
-                    // A weak direct signal cannot reliably constrain a spline. Distribute
-                    // its energy over the sunlit steps without borrowing brighter neighbours.
-                    if direct && missingValuesAreBackwardsAveraged && (C <= 5 || solAvgC <= radMinium) {
+                    let ktC = C > 0 ? Zensun.SolarIntegral.solarClearnessIndex(mean: C, factor: solAvgC) : .nan
+                    // A weak signal cannot constrain a spline. Keep the interval mean
+                    // and distribute it according to the clear-sky profile alone.
+                    if missingValuesAreBackwardsAveraged && (C <= 5 || !ktC.isFinite) {
                         for step in t...posC {
                             let weight = solar.factor(step - sLow)
                             self[l * nTime + step] = solAvgC > 0 ? (weight / solAvgC) * Swift.max(0, C) : 0
@@ -414,69 +409,40 @@ extension Array where Element == Float {
                         continue
                     }
 
-                    /// clearness index at point C. At low radiation levels it is impossible to estimate KT indices, set to NaN
-                    let ktC = solAvgC <= radMinium || C <= 0 ? .nan : Swift.min(C / solAvgC, radLimit)
-
-                    var ktB: Float
+                    var ktB = ktC
                     if posBValid {
                         let B = missingValuesAreBackwardsAveraged ? self[l * nTime + posA + 1 ..< l * nTime + posB + 1].mean() : self[l * nTime + posB]
                         let solAvgB = missingValuesAreBackwardsAveraged ? solar.mean(posA + 1 - sLow ..< posB + 1 - sLow) : solar.factor(posB - sLow)
-                        ktB = solAvgB <= radMinium ? ktC : Swift.min(B / solAvgB, radLimit)
-                    } else {
-                        ktB = ktC
+                        ktB = Zensun.SolarIntegral.solarClearnessIndex(mean: B, factor: solAvgB)
                     }
-
-                    var ktD: Float
+                    var ktD = ktC
                     if posDValid {
                         let D = self[l * nTime + posD]
-                        /// solD is an average of the solar factor from posC until posD
                         let solAvgD = missingValuesAreBackwardsAveraged ? solar.mean(posC + 1 - sLow ..< posD + 1 - sLow) : solar.factor(posD - sLow)
-                        ktD = solAvgD <= radMinium ? ktC : Swift.min(D / solAvgD, radLimit)
-                    } else {
-                        ktD = ktC
+                        ktD = Zensun.SolarIntegral.solarClearnessIndex(mean: D, factor: solAvgD)
                     }
 
-                    if ktB.isNaN, ktC.isNaN, ktD.isNaN {
-                        // night time. Does not apply +1 to range, because current value should already be 0
-                        for t in t..<posC {
-                            self[l * nTime + t] = 0
+                    let current = ktC.isFinite ? ktC : ktB.isFinite ? ktB : ktD
+                    let previous = ktB.isFinite ? ktB : current
+                    let next = ktD.isFinite ? ktD : current
+                    // Sample interval means at their midpoints. Satellite observations
+                    // represent individual steps and keep their original endpoints.
+                    let offset: Float = missingValuesAreBackwardsAveraged ? 0.5 : 0
+                    let end = missingValuesAreBackwardsAveraged ? posC + 1 : posC
+                    var sum: Float = 0
+                    for step in t..<end {
+                        let fraction = (Float(step - posB) - offset) / Float(width)
+                        let kt = current.isFinite ? splineInterpolateCentered(a: previous, b: current, c: next, fraction: fraction) : 0
+                        let weight = kt * solar.factor(step - sLow)
+                        self[l * nTime + step] = weight
+                        sum += weight
+                    }
+                    if missingValuesAreBackwardsAveraged && sum > 0 {
+                        let scale = C * Float(width) / sum
+                        for step in t..<end {
+                            self[l * nTime + step] *= scale
                         }
-                        continue
                     }
-                    let meanPreservationFactor: Float
-                    /// If value is below 5 watts, do not adjust means
-                    if missingValuesAreBackwardsAveraged && C > 5 {
-                        var mean: Float = 0
-                        let meanWith = posC - t + 1
-                        for t in t..<posC + 1 {
-                            let ktC = ktC.isFinite ? ktC : ktB.isFinite ? ktB : ktD
-                            let ktB = ktB.isFinite ? ktB : ktC
-                            let ktD = ktD.isFinite ? ktD : ktC
-                            let f = Float(t - posB) / Float(posC - posB)
-                            let kt = splineInterpolateCentered(a: ktB, b: ktC, c: ktD, fraction: f)
-                            mean += Swift.max(kt, 0) * solar.factor(t - sLow)
-                        }
-                        meanPreservationFactor = mean <= 5 ? 0 : C / mean * Float(meanWith)
-                    } else {
-                        meanPreservationFactor = 1
-                    }
-
-                    for t in t..<posC + (missingValuesAreBackwardsAveraged ? 1 : 0) {
-                        let ktC = ktC.isFinite ? ktC : ktB.isFinite ? ktB : ktD
-                        let ktB = ktB.isFinite ? ktB : ktC
-                        let ktD = ktD.isFinite ? ktD : ktC
-                        let f = Float(t - posB) / Float(posC - posB)
-                        let kt = splineInterpolateCentered(a: ktB, b: ktC, c: ktD, fraction: f)
-
-                        self[l * nTime + t] = Swift.max(kt, 0) * solar.factor(t - sLow) * meanPreservationFactor
-                        //print(ktB, ktC, ktD, f, "=", kt, meanPreservationFactor, solar.factor(t - sLow), self[l * nTime + t] )
-                    }
-    //                for t in t..<posC {
-    //                    self[l * nTime + t] = Swift.max(0, ktC) * solar.factor(t - sLow)
-    //                }
-    //                if missingValuesAreBackwardsAveraged {
-    //                    self[l * nTime + posC] = Swift.max(0, ktC) * solC
-    //                }
                 }
             }
         }
@@ -517,7 +483,7 @@ private struct ClearSkySolarFactorCache {
 
 /// Shifted spline interpolation
 /// fraction 0 = mean(a,b), fraction 1 = mean (b/c)
-fileprivate func splineInterpolateCentered(a: Float, b: Float, c: Float, fraction: Float) -> Float {
+func splineInterpolateCentered(a: Float, b: Float, c: Float, fraction: Float) -> Float {
     // 1. Clamp fraction to valid 0.0...1.0 range
     let t = max(0.0, min(1.0, fraction))
     let oneMinusT = 1.0 - t

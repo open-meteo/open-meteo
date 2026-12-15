@@ -284,7 +284,7 @@ import Testing
         let direct: [Float] = [10, 73, 184]
         let type = IconSurfaceVariable.direct_radiation.interpolation
         let values = direct.interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: latitude, longitude: longitude, scalefactor: 1)
-        #expect(arraysEqual(values, [0.7176557, 4.6440487, 12.153393, 22.484903, 44.32474, 62.350586, 82.10246, 103.222206, 143.833, 170.20892, 197.24826, 224.70981], accuracy: 0.01))
+        #expect(arraysEqual(values, [0.66868836, 4.399184, 11.889492, 23.042637, 40.617092, 60.155983, 82.86467, 108.36229, 139.3017, 169.0082, 199.07175, 228.61835], accuracy: 0.01))
         #expect(arraysEqual(values.aggregate(type: type, timeOld: fine, timeNew: hourly), direct))
 
         let partial = TimerangeDt(start: Timestamp(2026, 6, 26, 4, 30), nTime: 3, dtSeconds: 900)
@@ -293,7 +293,7 @@ import Testing
         let grid = RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: longitude, dx: 1, dy: 1)
         var model: [Float] = [.nan, .nan, .nan, 10, .nan, .nan, .nan, 73, .nan, .nan, .nan, 184]
         model.interpolateInplace(type: type, time: fine, grid: grid, locationRange: 0..<1)
-        #expect(arraysEqual(model, [0.6568618, 4.3559294, 11.858592, 23.128616, 42.725273, 60.924503, 82.0329, 106.31732, 140.30963, 169.48643, 198.80766, 227.39627], accuracy: 0.01))
+        #expect(arraysEqual(model, [0.66876394, 4.3995748, 11.889965, 23.041695, 40.619987, 60.15683, 82.86343, 108.359764, 139.30022, 169.00778, 199.07234, 228.61961], accuracy: 0.01))
         #expect(arraysEqual(model.mean(by: 4), direct))
 
         var weak: [Float] = [.nan, .nan, .nan, 1, .nan, .nan, .nan, 0, .nan, .nan, .nan, 184]
@@ -305,6 +305,21 @@ import Testing
         #expect(arraysEqual(satellite, [1.0, 4.0, 11.0, 24.0, 47.39931, 67.36781, 90.228676, 110.0, 137.0, 167.0, 199.0, 232.0], accuracy: 0.01))
     }
 
+    @Test func solarInterpolationMatchesInplace() {
+        let grid = RegularGrid(nx: 1, ny: 1, latMin: 52.528915, lonMin: 13.423877, dx: 1, dy: 1)
+        let input: [Float] = [0, 1, 73, 184, 318, 453, 570, 662, 715, 4, 0, 620, 517, 394, 257, 126, 31, 1, 0]
+        let hourly = TimerangeDt(start: Timestamp(2026, 6, 26, 3), nTime: input.count, dtSeconds: 3600)
+        let fine = TimerangeDt(start: Timestamp(2026, 6, 26, 2, 15), nTime: input.count * 4, dtSeconds: 900)
+        for type in [ReaderInterpolation.solar_backwards_averaged, .solar_direct_backwards_averaged] {
+            let values = input.interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 52.528915, longitude: 13.423877, scalefactor: 1)
+            var model = input.flatMap { [Float.nan, .nan, .nan, $0] }
+            model.interpolateInplace(type: type, time: fine, grid: grid, locationRange: 0..<1)
+            #expect(arraysEqual(model, values, accuracy: 0.01))
+            #expect(arraysEqual(model.mean(by: 4), input, accuracy: 0.001))
+            #expect(arraysEqual(values.mean(by: 4), input, accuracy: 0.001))
+        }
+    }
+
     @Test func directInterpolationCrossingHour() {
         let hourly = TimerangeDt(start: Timestamp(2026, 6, 26, 10), nTime: 2, dtSeconds: 3600)
         let fine = TimerangeDt(start: Timestamp(2026, 6, 26, 9, 40), nTime: 3, dtSeconds: 2400)
@@ -312,31 +327,21 @@ import Testing
         let values = [Float(600), 700].interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 52, longitude: 13, scalefactor: 1)
         #expect(abs(values.mean() - 650) < 0.001)
         let missing = [Float.nan, 700].interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 52, longitude: 13, scalefactor: 1)
-        #expect(arraysEqual(missing, [.nan, .nan, values[2]]))
+        #expect(arraysEqual(missing, [.nan, .nan, 704.8263]))
     }
 
     @Test func solarInterpolation() {
         let samples = 4
-        let directRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 680.0, 681.0, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let shortwave = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 680.0, 681.0, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let time = TimerangeDt(start: Timestamp(2022, 7, 31), nTime: 24, dtSeconds: 3600)
         let dtNew = time.dtSeconds / samples
         let timeNew = time.range.add(-time.dtSeconds + dtNew).range(dtSeconds: dtNew)
         #expect(timeNew.range.lowerBound.iso8601_YYYY_MM_dd_HH_mm == "2022-07-30T23:15")
 
-        // test coefficients
-        /*let position = RegularGrid(nx: 1, ny: 1, latMin: -22.5, lonMin: 17, dx: 1, dy: 1)
-        let solarLow = Zensun.calculateRadiationBackwardsAveraged(grid: position, locationRange: 0..<1, timerange: time).data
-        let solar = Zensun.calculateRadiationBackwardsAveraged(grid: position, locationRange: 0..<1, timerange: timeNew).data
-        let solb = solar.mean(by: samples)
-        // very small differences at sunrise/set
-        #expect(arraysEqual(solb, solarLow, accuracy: 0.0001))*/
-
-        let interpolated = directRadiation.interpolateSolarBackwards(timeOld: time, timeNew: timeNew, latitude: -22.5, longitude: 17, scalefactor: 1000)
-        print(interpolated)
+        let interpolated = shortwave.interpolate(type: .solar_backwards_averaged, timeOld: time, timeNew: timeNew, latitude: -22.5, longitude: 17, scalefactor: 1000)
         let averaged = interpolated.mean(by: samples)
 
-        // Todo: interpolation needs to preserve averages coorectly
-        #expect(arraysEqual(averaged, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0395, 118.7305, 305.30826, 484.58725, 614.3557, 680.2457, 677.99426, 578.955, 430.63425, 270.04575, 91.09175, 4.719, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(averaged, shortwave, accuracy: 0.001))
     }
     
     @Test func polarSolarMidnight() {
@@ -440,7 +445,7 @@ import Testing
     /// Without proper bounding in solar factor calculations, would show radiation peaks
     @Test func solarInterpolation15min() {
         let samples = 4
-        let directRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 94.0, 226.0, 347.0, 447.0, 483.0, 409.0, 269.0, 162.0, 132.0, 114.0, 65.0, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let shortwave = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 94.0, 226.0, 347.0, 447.0, 483.0, 409.0, 269.0, 162.0, 132.0, 114.0, 65.0, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         //timeIntervalSince1970    Int    1773360000
         let time = TimerangeDt(start: Timestamp(2026, 3, 12, 23), nTime: 26, dtSeconds: 3600)
         let dtNew = time.dtSeconds / samples
@@ -450,22 +455,26 @@ import Testing
 //        print(solar)
         #expect(arraysEqual(solar, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.012618701, 0.060688883, 0.1104959, 0.15968691, 0.20805171, 0.2553846, 0.30148143, 0.34614527, 0.38918778, 0.4304188, 0.46966717, 0.5067633, 0.5415477, 0.57387257, 0.6036, 0.63060194, 0.6547628, 0.6759796, 0.69416225, 0.7092324, 0.72112566, 0.72979206, 0.73519385, 0.73730874, 0.7361272, 0.7316551, 0.7239114, 0.71292967, 0.69875735, 0.681455, 0.66109824, 0.63777256, 0.61157876, 0.58262956, 0.55104864, 0.5169739, 0.48054716, 0.44192877, 0.4012807, 0.35878098, 0.31460992, 0.2689582, 0.22201985, 0.17399698, 0.1250954, 0.075524434, 0.025497437, 1.8446293e-06, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.0001))
         
-        let interpolated = directRadiation.interpolateSolarBackwards(timeOld: time, timeNew: timeNew, latitude: 40.4751129, longitude: -7.5, scalefactor: 1)
-        print(interpolated)
-        #expect(interpolated == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 42.0, 77.0, 111.0, 145.0, 178.0, 211.0, 242.0, 274.0, 304.0, 334.0, 362.0, 390.0, 416.0, 439.0, 457.0, 472.0, 482.0, 485.0, 481.0, 468.0, 448.0, 424.0, 395.0, 361.0, 323.0, 286.0, 254.0, 223.0, 195.0, 171.0, 155.0, 145.0, 139.0, 135.0, 130.0, 127.0, 124.0, 118.0, 109.0, 97.0, 84.0, 71.0, 60.0, 48.0, 32.0, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        let interpolated = shortwave.interpolate(type: .solar_backwards_averaged, timeOld: time, timeNew: timeNew, latitude: 40.4751129, longitude: -7.5, scalefactor: 1)
+        #expect(arraysEqual(interpolated, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 28.0, 26.4841, 71.3631, 117.8256, 160.3273, 181.8295, 212.0465, 240.7792, 269.3448, 305.108, 333.9266, 361.385, 387.5803, 418.4576, 440.1771, 457.9247, 471.4404, 486.6777, 488.9874, 484.1797, 472.1553, 449.0659, 425.2577, 396.9955, 364.6809, 316.3446, 283.4459, 252.4805, 223.729, 187.26, 167.3148, 152.1244, 141.3009, 139.9427, 134.0638, 129.1751, 124.8183, 125.3382, 119.0813, 110.9066, 100.674, 77.3135, 70.4027, 62.6852, 49.5986, 41.7158, 6.2842, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
+        #expect(arraysEqual(interpolated.mean(by: samples), shortwave, accuracy: 0.001))
+        let partial = TimerangeDt(start: timeNew.range.lowerBound.add(33 * dtNew), nTime: 9, dtSeconds: dtNew)
+        let satellite = shortwave.interpolate(type: .solar_backwards_missing_not_averaged, timeOld: time, timeNew: partial, latitude: 40.4751129, longitude: -7.5, scalefactor: 1)
+        #expect(arraysEqual(satellite, Array(interpolated[33..<42]), accuracy: 0.001))
     }
     
     @Test func solarInterpolationNegative() {
         let samples = 4
         // 7 watts at noon is completely unrealistic, but this case may trigger negative values
-        let directRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 180.0, 7, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let shortwave = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 180.0, 7, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let time = TimerangeDt(start: Timestamp(2022, 7, 31), nTime: 24, dtSeconds: 3600)
         let dtNew = time.dtSeconds / samples
         let timeNew = time.range.add(-time.dtSeconds + dtNew).range(dtSeconds: dtNew)
         #expect(timeNew.range.lowerBound.iso8601_YYYY_MM_dd_HH_mm == "2022-07-30T23:15")
-        let interpolated = directRadiation.interpolateSolarBackwards(timeOld: time, timeNew: timeNew, latitude: -22.5, longitude: 17, scalefactor: 10000)
+        let interpolated = shortwave.interpolate(type: .solar_backwards_averaged, timeOld: time, timeNew: timeNew, latitude: -22.5, longitude: 17, scalefactor: 10000)
 
-        #expect(arraysEqual(interpolated, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0013, 7.7605, 28.3973, 58.1777, 95.9556, 137.6713, 183.1169, 231.455, 281.1669, 330.5519, 378.0594, 423.2058, 465.9643, 509.0662, 561.2819, 607.3815, 625.6637, 590.578, 490.2144, 356.3862, 228.8483, 138.9229, 57.8111, 72.6886, 28.7999, 51.3999, 208.9345, 396.2716, 542.8802, 593.0821, 570.3606, 513.2369, 452.6649, 410.4361, 374.5105, 337.432, 295.9325, 248.5307, 198.2883, 149.7824, 106.4073, 69.642, 38.5355, 16.0494, 2.8271, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(interpolated, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.4498045, 24.550196, 57.72934, 94.234085, 134.32805, 177.70851, 231.8833, 280.88217, 329.7453, 377.4892, 422.92722, 466.34595, 506.86002, 543.8668, 654.88696, 655.6569, 616.0278, 533.4282, 280.3781, 204.92586, 141.89781, 92.79823, 4.0304875, 4.358424, 7.197153, 12.413937, 461.768, 578.4286, 636.3632, 639.4401, 485.80878, 447.4855, 408.80615, 369.89966, 341.81665, 296.89667, 249.08388, 200.20291, 142.55919, 102.10468, 66.629684, 36.70644, 11.056215, 0.94378483, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
+        #expect(arraysEqual(interpolated.mean(by: samples), shortwave, accuracy: 0.001))
         
         let time2 = TimerangeDt(start: Timestamp(2006, 5, 18), nTime: 24 * 2, dtSeconds: 1800)
         let grid = RegularGrid(nx: 1, ny: 1, latMin: 52.25, lonMin: 21, dx: 1, dy: 1)
@@ -504,7 +513,7 @@ import Testing
         let time = TimerangeDt(start: Timestamp(2022, 7, 31), nTime: 24, dtSeconds: 3600)
         let dni = Zensun.calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time, samples: 4)
         // At low sample counts, DNI is not calculated correctly, but we keep tests simple
-        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 150.55544, 518.34283, 725.5642, 836.6179, 888.55334, 908.3525, 907.0859, 842.14484, 752.32007, 655.0936, 410.60168, 47.573414, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 95.380585, 500.32706, 725.3677, 837.43677, 889.46246, 908.03, 911.1817, 842.72986, 747.9915, 659.72754, 389.60968, 33.874287, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         /// Analytical solution is fairly close to supersampled solution. Smaller difference at sun rise/set
         let dni2 = Zensun.calculateBackwardsDNI(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time)
@@ -750,7 +759,7 @@ import Testing
         let range: any RandomAccessCollection<Int> = RegularGridSlice(grid: grid, yRange: 209..<209+1, xRange: 1300..<1300+2)
         #expect(range.map{$0} == [302260, 302261])
         rad.interpolateInplaceSolarBackwards(time: time, grid: grid, locationRange: range, missingValuesAreBackwardsAveraged: true)
-        #expect(arraysEqual(rad, [.nan, 0.0, 0.0, 0.0, 210.0, 504.0, 336.0, 51.0, 0.0, 0.0, 0.0, 0.0, 197.0, 564.0, 441.0, 50.0, 0.0, 0.0, 0.0, 0.0, 215.0, 567.0, 442.0, 45.0, 0.0, 0.0, 0.0, 0.0, 189.0, 474.0, 330.0, 34.0, 0.0, 0.0, 0.0, 0.0, 153.0, 481.0, 336.0, 39.0, 0.0, 0.0, 0.0, 0.0, 191.0, 520.0, 402.0, 42.0, 0.0, 0.0, 0.0, 0.0, 126.0, 368.2505, 325.74948, 40.0, 0.0, 0.0, 0.0, 0.0, 190.0, 468.10294, 375.89703, 40.0, 0.0, 0.0, 0.0, 0.0, 182.0, 384.27374, 287.72623, 28.0, 0.0, 0.0, 0.0, 0.0, 162.0, 402.46747, 273.53253, 20.0, 0.0, 0.0, 0.0, 0.0, 188.0, 521.4942, 408.5058, 38.0, 0.0, 0.0, 0.0, 0.0, 174.0, 452.4931, 357.50693, 34.0, 0.0, 0.0, 0.0, 0.0, 132.0, 382.12314, 311.87686, 30.0, 0.0, 0.0, 0.0, 0.0, 98.0, 329.81192, 282.18805, 28.0, 0.0, 0.0, 0.0, 0.0, 172.0, 465.773, 348.22693, 28.0, 0.0, .nan, 0.0, 0.0, 0.0, 210.0, 504.0, 336.0, 51.0, 0.0, 0.0, 0.0, 0.0, 197.0, 564.0, 441.0, 50.0, 0.0, 0.0, 0.0, 0.0, 215.0, 567.0, 442.0, 45.0, 0.0, 0.0, 0.0, 0.0, 189.0, 474.0, 330.0, 34.0, 0.0, 0.0, 0.0, 0.0, 153.0, 481.0, 336.0, 39.0, 0.0, 0.0, 0.0, 0.0, 191.0, 520.0, 402.0, 42.0, 0.0, 0.0, 0.0, 0.0, 126.0, 368.2505, 325.74948, 40.0, 0.0, 0.0, 0.0, 0.0, 190.0, 468.10294, 375.89703, 40.0, 0.0, 0.0, 0.0, 0.0, 182.0, 384.27374, 287.72623, 28.0, 0.0, 0.0, 0.0, 0.0, 162.0, 402.46747, 273.53253, 20.0, 0.0, 0.0, 0.0, 0.0, 188.0, 521.4942, 408.5058, 38.0, 0.0, 0.0, 0.0, 0.0, 174.0, 452.4931, 357.50693, 34.0, 0.0, 0.0, 0.0, 0.0, 132.0, 382.12314, 311.87686, 30.0, 0.0, 0.0, 0.0, 0.0, 98.0, 329.81192, 282.18805, 28.0, 0.0, 0.0, 0.0, 0.0, 172.0, 465.773, 348.22693, 28.0, 0.0, .nan, 0.0, 0.0, 0.0, 215.0, 501.0, 333.0, 49.0, 0.0, 0.0, 0.0, 0.0, 212.0, 565.0, 439.0, 48.0, 0.0, 0.0, 0.0, 0.0, 218.0, 568.0, 441.0, 46.0, 0.0, 0.0, 0.0, 0.0, 196.0, 513.0, 339.0, 29.0, 0.0, 0.0, 0.0, 0.0, 162.0, 484.0, 325.0, 39.0, 0.0, 0.0, 0.0, 0.0, 190.0, 515.0, 398.0, 41.0, 0.0, 0.0, 0.0, 0.0, 136.0, 334.43414, 285.56586, 34.0, 0.0, 0.0, 0.0, 0.0, 192.0, 467.47922, 370.52078, 38.0, 0.0, 0.0, 0.0, 0.0, 186.00002, 384.55472, 281.44528, 26.0, 0.0, 0.0, 0.0, 0.0, 122.0, 376.0488, 251.95128, 16.0, 0.0, 0.0, 0.0, 0.0, 192.0, 517.78674, 400.2133, 36.0, 0.0, 0.0, 0.0, 0.0, 174.00002, 454.53775, 353.46222, 32.0, 0.0, 0.0, 0.0, 0.0, 122.0, 360.95975, 303.04025, 30.0, 0.0, 0.0, 0.0, 0.0, 78.0, 292.83386, 265.16614, 28.000002, 0.0, 0.0, 0.0, 0.0, 173.99998, 441.4424, 318.5576, 24.0, 0.0, .nan, 0.0, 0.0, 0.0, 215.0, 501.0, 333.0, 49.0, 0.0, 0.0, 0.0, 0.0, 212.0, 565.0, 439.0, 48.0, 0.0, 0.0, 0.0, 0.0, 218.0, 568.0, 441.0, 46.0, 0.0, 0.0, 0.0, 0.0, 196.0, 513.0, 339.0, 29.0, 0.0, 0.0, 0.0, 0.0, 162.0, 484.0, 325.0, 39.0, 0.0, 0.0, 0.0, 0.0, 190.0, 515.0, 398.0, 41.0, 0.0, 0.0, 0.0, 0.0, 136.0, 334.43414, 285.56586, 34.0, 0.0, 0.0, 0.0, 0.0, 192.0, 467.47922, 370.52078, 38.0, 0.0, 0.0, 0.0, 0.0, 186.00002, 384.55472, 281.44528, 26.0, 0.0, 0.0, 0.0, 0.0, 122.0, 376.0488, 251.95128, 16.0, 0.0, 0.0, 0.0, 0.0, 192.0, 517.78674, 400.2133, 36.0, 0.0, 0.0, 0.0, 0.0, 174.00002, 454.53775, 353.46222, 32.0, 0.0, 0.0, 0.0, 0.0, 122.0, 360.95975, 303.04025, 30.0, 0.0, 0.0, 0.0, 0.0, 78.0, 292.83386, 265.16614, 28.000002, 0.0, 0.0, 0.0, 0.0, 173.99998, 441.4424, 318.5576, 24.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(rad, [.nan, 0.0, 0.0, 0.0, 210.0, 504.0, 336.0, 51.0, 0.0, 0.0, 0.0, 0.0, 197.0, 564.0, 441.0, 50.0, 0.0, 0.0, 0.0, 0.0, 215.0, 567.0, 442.0, 45.0, 0.0, 0.0, 0.0, 0.0, 189.0, 474.0, 330.0, 34.0, 0.0, 0.0, 0.0, 0.0, 153.0, 481.0, 336.0, 39.0, 0.0, 0.0, 0.0, 0.0, 191.0, 520.0, 402.0, 42.0, 0.0, 0.0, 0.0, 0.0, 126.0, 370.4912, 323.50882, 40.0, 0.0, 0.0, 0.0, 0.0, 189.99998, 472.4051, 371.59494, 40.0, 0.0, 0.0, 0.0, 0.0, 181.99998, 389.73367, 282.2663, 28.0, 0.0, 0.0, 0.0, 0.0, 162.0, 398.5272, 277.47287, 20.0, 0.0, 0.0, 0.0, 0.0, 188.0, 521.4136, 408.58643, 38.0, 0.0, 0.0, 0.0, 0.0, 174.0, 455.35794, 354.6421, 34.0, 0.0, 0.0, 0.0, 0.0, 132.0, 383.18622, 310.81378, 29.999998, 0.0, 0.0, 0.0, 0.0, 98.0, 329.1897, 282.81027, 28.000002, 0.0, 0.0, 0.0, 0.0, 172.0, 465.42377, 348.57626, 28.0, 0.0, .nan, 0.0, 0.0, 0.0, 210.0, 504.0, 336.0, 51.0, 0.0, 0.0, 0.0, 0.0, 197.0, 564.0, 441.0, 50.0, 0.0, 0.0, 0.0, 0.0, 215.0, 567.0, 442.0, 45.0, 0.0, 0.0, 0.0, 0.0, 189.0, 474.0, 330.0, 34.0, 0.0, 0.0, 0.0, 0.0, 153.0, 481.0, 336.0, 39.0, 0.0, 0.0, 0.0, 0.0, 191.0, 520.0, 402.0, 42.0, 0.0, 0.0, 0.0, 0.0, 126.0, 370.4912, 323.50882, 40.0, 0.0, 0.0, 0.0, 0.0, 189.99998, 472.4051, 371.59494, 40.0, 0.0, 0.0, 0.0, 0.0, 181.99998, 389.73367, 282.2663, 28.0, 0.0, 0.0, 0.0, 0.0, 162.0, 398.5272, 277.47287, 20.0, 0.0, 0.0, 0.0, 0.0, 188.0, 521.4136, 408.58643, 38.0, 0.0, 0.0, 0.0, 0.0, 174.0, 455.35794, 354.6421, 34.0, 0.0, 0.0, 0.0, 0.0, 132.0, 383.18622, 310.81378, 29.999998, 0.0, 0.0, 0.0, 0.0, 98.0, 329.1897, 282.81027, 28.000002, 0.0, 0.0, 0.0, 0.0, 172.0, 465.42377, 348.57626, 28.0, 0.0, .nan, 0.0, 0.0, 0.0, 215.0, 501.0, 333.0, 49.0, 0.0, 0.0, 0.0, 0.0, 212.0, 565.0, 439.0, 48.0, 0.0, 0.0, 0.0, 0.0, 218.0, 568.0, 441.0, 46.0, 0.0, 0.0, 0.0, 0.0, 196.0, 513.0, 339.0, 29.0, 0.0, 0.0, 0.0, 0.0, 162.0, 484.0, 325.0, 39.0, 0.0, 0.0, 0.0, 0.0, 190.0, 515.0, 398.0, 41.0, 0.0, 0.0, 0.0, 0.0, 136.0, 339.42126, 280.5787, 34.0, 0.0, 0.0, 0.0, 0.0, 192.0, 471.43347, 366.5665, 38.0, 0.0, 0.0, 0.0, 0.0, 186.0, 389.54865, 276.45135, 26.0, 0.0, 0.0, 0.0, 0.0, 122.0, 365.9101, 262.08987, 15.999999, 0.0, 0.0, 0.0, 0.0, 192.0, 517.9313, 400.06873, 36.0, 0.0, 0.0, 0.0, 0.0, 174.0, 456.3855, 351.6145, 31.999998, 0.0, 0.0, 0.0, 0.0, 122.0, 362.4304, 301.56967, 30.0, 0.0, 0.0, 0.0, 0.0, 78.0, 291.83334, 266.16666, 28.0, 0.0, 0.0, 0.0, 0.0, 174.0, 441.3806, 318.6194, 24.0, 0.0, .nan, 0.0, 0.0, 0.0, 215.0, 501.0, 333.0, 49.0, 0.0, 0.0, 0.0, 0.0, 212.0, 565.0, 439.0, 48.0, 0.0, 0.0, 0.0, 0.0, 218.0, 568.0, 441.0, 46.0, 0.0, 0.0, 0.0, 0.0, 196.0, 513.0, 339.0, 29.0, 0.0, 0.0, 0.0, 0.0, 162.0, 484.0, 325.0, 39.0, 0.0, 0.0, 0.0, 0.0, 190.0, 515.0, 398.0, 41.0, 0.0, 0.0, 0.0, 0.0, 136.0, 339.42126, 280.5787, 34.0, 0.0, 0.0, 0.0, 0.0, 192.0, 471.43347, 366.5665, 38.0, 0.0, 0.0, 0.0, 0.0, 186.0, 389.54865, 276.45135, 26.0, 0.0, 0.0, 0.0, 0.0, 122.0, 365.9101, 262.08987, 15.999999, 0.0, 0.0, 0.0, 0.0, 192.0, 517.9313, 400.06873, 36.0, 0.0, 0.0, 0.0, 0.0, 174.0, 456.3855, 351.6145, 31.999998, 0.0, 0.0, 0.0, 0.0, 122.0, 362.4304, 301.56967, 30.0, 0.0, 0.0, 0.0, 0.0, 78.0, 291.83334, 266.16666, 28.0, 0.0, 0.0, 0.0, 0.0, 174.0, 441.3806, 318.6194, 24.0, 0.0], accuracy: 0.01))
     }
 
     @Test func diffuseRadiationAtLowAngles() {

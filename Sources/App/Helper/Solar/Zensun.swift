@@ -16,6 +16,12 @@ public enum Zensun {
         let cosColatitude, cosSun, b, longitude, lower, upper: Float
         var a: Float { cosColatitude * cosSun }
 
+        /// Ignore unreliable low-sun factors and cap at 95% of extraterrestrial radiation.
+        static func solarClearnessIndex(mean: Float, factor: Float) -> Float {
+            guard factor > 5 / Zensun.solarConstant, mean.isFinite else { return .nan }
+            return min(max(mean, 0) / factor, Zensun.solarConstant * 0.95)
+        }
+
         /// Reuse the site geometry across timestamps.
         struct Location {
             let cosColatitude, sinColatitude, longitude: Float

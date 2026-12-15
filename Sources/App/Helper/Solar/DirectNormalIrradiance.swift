@@ -50,7 +50,7 @@ extension Zensun {
         // Shift timerange by dt and increase time resolution
         let dtNew = timerange.dtSeconds / samples
         let timeSuperSampled = timerange.range.add(-timerange.dtSeconds + dtNew).range(dtSeconds: dtNew)
-        let dhiBackwardsSuperSamled = directRadiation.interpolateSolarBackwards(timeOld: timerange, timeNew: timeSuperSampled, latitude: latitude, longitude: longitude, scalefactor: 1000)
+        let dhiBackwardsSuperSamled = directRadiation.interpolate(type: .solar_direct_backwards_averaged, timeOld: timerange, timeNew: timeSuperSampled, latitude: latitude, longitude: longitude, scalefactor: 1000)
 
         let averagedToInstant = backwardsAveragedToInstantFactor(time: timeSuperSampled, latitude: latitude, longitude: longitude)
         let dhiSuperSamled = zip(dhiBackwardsSuperSamled, averagedToInstant).map(*)
