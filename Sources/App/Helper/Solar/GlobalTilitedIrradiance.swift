@@ -22,32 +22,32 @@ extension Zensun {
     /// Bound the beam and use the remaining horizontal irradiance as diffuse radiation.
     static func calculateTiltedIrradiance(directRadiation: [Float], shortwaveRadiation: [Float], tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
         let radians = Double.pi / 180
-        let site = BeamSite(latitude: latitude, longitude: longitude)
+        let site = SolarSite(latitude: latitude, longitude: longitude)
         let width = Double(timerange.dtSeconds) * radians / 240
         let panel = SolarPanel(tilt: Double(tilt) * radians, azimuth: Double(arrayAzimuth) * radians)
 
         if convertBackwardsToInstant {
-            let available = min(directRadiation.count, shortwaveRadiation.count)
-            let count = min(timerange.count, available)
+            let count = min(timerange.count, directRadiation.count, shortwaveRadiation.count)
+            let available = max(directRadiation.count, shortwaveRadiation.count)
             var result = [Float](repeating: 0, count: count)
-            var nextTotal: Clearness?
-            var nextDirect: Clearness?
+            var nextShortwave: ClearnessSample?
+            var nextDirect: ClearnessSample?
             for i in (0..<min(count + 1, available)).reversed() {
                 let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
                 let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
                 let weight = sun.interpolationWeight
-                let total = sun.instantHorizontal(shortwaveRadiation[i], direct: false, weight: weight, next: &nextTotal)
-                let direct = sun.instantHorizontal(directRadiation[i], direct: true, weight: weight, next: &nextDirect)
+                let total = sun.instantHorizontalIrradiance(shortwaveRadiation, at: i, direct: false, weight: weight, next: &nextShortwave)
+                let direct = sun.instantHorizontalIrradiance(directRadiation, at: i, direct: true, weight: weight, next: &nextDirect)
                 guard i < count else { continue }
                 guard total.isFinite && direct.isFinite else {
                     result[i] = .nan
                     continue
                 }
-                guard sun.mu > 0, total > 0 else { continue }
+                guard sun.endCosZenith > 0, total > 0 else { continue }
                 // Keep any excess above the clear-sky limit in the diffuse component.
                 let beam = sun.instantDNI(min(direct, total))
-                let diffuse = max(total - beam * sun.mu, 0)
-                result[i] = Float(panel.irradiance(hourAngle: sun.end, site: site, sun: sun, mu: sun.mu, beam: beam, diffuse: diffuse))
+                let diffuse = max(total - beam * sun.endCosZenith, 0)
+                result[i] = Float(panel.irradiance(hourAngle: sun.end, site: site, sun: sun, mu: sun.endCosZenith, dni: beam, diffuse: diffuse))
             }
             return result
         }
@@ -58,17 +58,17 @@ extension Zensun {
             guard total > 0 else { return 0 }
 
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
-            let projection = sun.projection.value
+            let projection = sun.daylightProjection.integral
             guard projection > 0 else { return 0 }
             // As for mean DNI, use a constant beam over daylight. Evaluate tracking
             // and panel incidence at each sample and include darkness in the mean.
-            let beam = sun.daylightBeam(min(max(direct, 0), total), projection: projection)
+            let beam = sun.daylightDNI(min(max(direct, 0), total), projection: projection)
             let totalScale = Double(total) * width / projection
             let energy = sun.daylightIntegral(beam: beam) { angle in
-                let mu = sun.a + sun.b * cos(angle)
-                let limited = sun.limitedDNI(beam, at: mu)
-                let diffuse = max(totalScale - limited, 0) * mu
-                return panel.irradiance(hourAngle: angle, site: site, sun: sun, mu: mu, beam: limited, diffuse: diffuse)
+                let mu = sun.cosZenith(at: angle)
+                let limitedDNI = sun.limitedDNI(beam, at: mu)
+                let diffuse = max(totalScale - limitedDNI, 0) * mu
+                return panel.irradiance(hourAngle: angle, site: site, sun: sun, mu: mu, dni: limitedDNI, diffuse: diffuse)
             }
             return Float(energy / width)
         }
@@ -84,7 +84,7 @@ extension Zensun {
             cosAzimuth = cos(azimuth)
         }
 
-        func irradiance(hourAngle: Double, site: BeamSite, sun: SolarBeamInterval, mu: Double, beam: Double, diffuse: Double) -> Double {
+        func irradiance(hourAngle: Double, site: SolarSite, sun: SolarBeamInterval, mu: Double, dni: Double, diffuse: Double) -> Double {
             // Local solar direction in west, south and up coordinates. A missing
             // panel angle tracks the sun along that axis.
             let horizontal = sinAzimuth.isNaN || sinTilt.isNaN ? sqrt(max(0, 1 - mu * mu)) : 0
@@ -101,8 +101,8 @@ extension Zensun {
             let incidence = max(0, mu * up + across * alongPanel)
 
             let skyView = (1 + up) / 2
-            let reflected = (beam * mu + diffuse) * 0.2 * (1 - skyView)
-            return beam * incidence + diffuse * skyView + reflected
+            let reflected = (dni * mu + diffuse) * 0.2 * (1 - skyView)
+            return dni * incidence + diffuse * skyView + reflected
         }
     }
 }

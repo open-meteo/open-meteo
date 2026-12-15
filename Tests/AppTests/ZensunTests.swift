@@ -999,20 +999,20 @@ import Testing
         for sunrise in [true, false] {
             let end = Timestamp(2026, 3, 20, sunrise ? 7 : 18)
             let longitude = -15 * end.getSunEquationOfTime()
-            let site = Zensun.BeamSite(latitude: 0, longitude: longitude)
+            let site = Zensun.SolarSite(latitude: 0, longitude: longitude)
             let hour = TimerangeDt(start: end, nTime: 1, dtSeconds: 3600)
             let quarters = TimerangeDt(start: end.add(-2700), nTime: 4, dtSeconds: 900)
             let sun = Zensun.SolarBeamInterval(timestamp: end, site: site, width: .pi / 12)
             var reference = 0.0
             for second in 0..<3600 {
                 let angle = sun.start + (Double(second) + 0.5) * sun.width / 3600
-                let mu = sun.a + sun.b * cos(angle)
+                let mu = sun.cosZenith(at: angle)
                 reference += sun.limitedDNI(beam, at: mu)
             }
             reference /= 3600
             let direct = quarters.map { timestamp in
                 let sample = Zensun.SolarBeamInterval(timestamp: timestamp, site: site, width: .pi / 48)
-                return Float(beam * sample.projection.value / sample.width)
+                return Float(beam * sample.daylightProjection.integral / sample.width)
             }
             let hourly = Zensun.calculateBackwardsDNI(directRadiation: [direct.mean()], latitude: 0, longitude: longitude, timerange: hour)
             let fine = Zensun.calculateBackwardsDNI(directRadiation: direct, latitude: 0, longitude: longitude, timerange: quarters)
@@ -1273,6 +1273,22 @@ import Testing
                 #expect(arraysEqual(values, expected))
             }
         }
+    }
+
+    @Test func tiltedIrradiancePartialLookahead() {
+        let time = TimerangeDt(start: Timestamp(2026, 3, 20, 12), nTime: 1, dtSeconds: 3600)
+        func tilted(_ direct: [Float], _ shortwave: [Float]) -> [Float] {
+            Zensun.calculateTiltedIrradiance(directRadiation: direct, shortwaveRadiation: shortwave, tilt: 45, azimuth: 0, latitude: 40, longitude: 0, timerange: time, convertBackwardsToInstant: true)
+        }
+
+        // Missing lookahead for one component must leave the other component's interpolation intact.
+        let directOnly = tilted([200, 0], [500])
+        let shortwaveOnly = tilted([200], [500, 300])
+        #expect(arraysEqual(directOnly, tilted([200, 0], [500, .nan])))
+        #expect(arraysEqual(shortwaveOnly, tilted([200, .nan], [500, 300])))
+        let neither = tilted([200], [500])
+        #expect(abs(directOnly[0] - neither[0]) > 1)
+        #expect(abs(shortwaveOnly[0] - neither[0]) > 1)
     }
 
     @Test func instantRadiationBalance() async throws {

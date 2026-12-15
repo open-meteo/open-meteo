@@ -1741,14 +1741,14 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 return DataAndUnit(snowfall, .centimetre)
             }
         case .direct_normal_irradiance, .direct_normal_irradiance_spread:
-            let spread = variable == .direct_normal_irradiance_spread
-            guard let directRadiation = getDeriverMap(variable: spread ? .direct_radiation_spread : .direct_radiation) else {
+            let isSpread = variable == .direct_normal_irradiance_spread
+            guard let directRadiation = getDeriverMap(variable: isSpread ? .direct_radiation_spread : .direct_radiation) else {
                 return nil
             }
-            return .one(.mapped(directRadiation)) { dhi, time in
-                let dni = spread
-                    ? Zensun.calculateBackwardsDNISpread(directSpread: dhi.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
-                    : Zensun.calculateBackwardsDNI(directRadiation: dhi.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
+            return .one(.mapped(directRadiation)) { directHorizontal, time in
+                let dni = isSpread
+                    ? Zensun.calculateBackwardsDNISpread(directSpread: directHorizontal.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
+                    : Zensun.calculateBackwardsDNI(directRadiation: directHorizontal.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
                 return DataAndUnit(dni, .wattPerSquareMetre)
             }
         case .snowfall_water_equivalent:
