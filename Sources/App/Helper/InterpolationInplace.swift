@@ -310,6 +310,7 @@ extension Array where Element == Float {
         
         let maximumMissingHours = 12
         let missingSteps = maximumMissingHours * 3600 / time.dtSeconds
+        guard missingSteps > 0 else { return }
         
         /// Which range of hours solar radiation data is required
         let solarHours = Swift.max(0, firstMissing - missingSteps*2) ..< Swift.min(nTime, lastMissing + missingSteps*2)
@@ -363,29 +364,23 @@ extension Array where Element == Float {
                     break
                 }
 
-                for t in firstValid..<nTime {
-                    guard self[l * nTime + t].isNaN else {
-                        continue
-                    }
+                var cursor = firstValid
+                while cursor < nTime {
+                    let t = cursor
+                    cursor += 1
+                    guard self[l * nTime + t].isNaN else { continue }
 
-                    var C = Float.nan
-                    // var D = Float.nan
+                    // Scan each gap once. Leave long outages untouched and resume
+                    // after their right endpoint so later short gaps can be filled.
+                    while cursor < nTime && self[l * nTime + cursor].isNaN {
+                        cursor += 1
+                    }
+                    guard cursor < nTime else { break }
+                    let posC = cursor
+                    cursor += 1
+                    guard posC - t <= missingSteps else { continue }
                     let posB = t - 1
-                    var posC = 0
-                    // Find the first valid value for point C within the next 12 hours
-                    for t2 in (t + 1)..<Swift.min(t + 1 + 1 + maximumMissingHours * 3600 / time.dtSeconds, nTime) {
-                        let value = self[l * nTime + t2]
-                        guard !value.isNaN else {
-                            continue
-                        }
-                        C = value
-                        posC = t2
-                        break
-                    }
-                    if C.isNaN {
-                        // not possible to do any interpolation
-                        break
-                    }
+                    let C = self[l * nTime + posC]
                     // Interpolate between 3 points. Each point is actually an interval mean value.
                     // It is therefore important to preserve the mean value
                     let width = posC - posB

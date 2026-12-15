@@ -320,6 +320,74 @@ import Testing
         }
     }
 
+    @Test func directInterpolationReaderPadding() {
+        let hourly = TimerangeDt(start: Timestamp(2026, 6, 26, 8), nTime: 6, dtSeconds: 3600)
+        let input: [Float] = [180, 410, 250, 550, 75, 390]
+        let fine = TimerangeDt(start: Timestamp(2026, 6, 26, 10), nTime: 4, dtSeconds: 900)
+        for type in [ReaderInterpolation.solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged] {
+            let full = input.interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 52, longitude: 13, scalefactor: 1)
+            for (i, timestamp) in fine.enumerated() {
+                let single = TimerangeDt(start: timestamp, nTime: 1, dtSeconds: 900)
+                let padded = single.forInterpolationTo(modelDt: hourly.dtSeconds, interpolation: type)
+                let subset = padded.map { input[($0.timeIntervalSince1970 - hourly.range.lowerBound.timeIntervalSince1970) / hourly.dtSeconds] }
+                let value = subset.interpolate(type: type, timeOld: padded, timeNew: single, latitude: 52, longitude: 13, scalefactor: 1)
+                #expect(arraysEqual(value, [full[i]]))
+            }
+        }
+    }
+
+    @Test func solarInterpolationAfterLongOutage() {
+        let grid = RegularGrid(nx: 1, ny: 1, latMin: 52, lonMin: 13, dx: 1, dy: 1)
+        let input: [Float] = [0] + Array(repeating: Float.nan, count: 15) + [200, .nan, 300, .nan]
+        let time = TimerangeDt(start: Timestamp(2026, 6, 25, 17), nTime: input.count, dtSeconds: 3600)
+        for type in [ReaderInterpolation.solar_backwards_averaged, .solar_direct_backwards_averaged,
+                     .solar_backwards_missing_not_averaged, .solar_direct_backwards_missing_not_averaged] {
+            var values = input
+            values.interpolateInplace(type: type, time: time, grid: grid, locationRange: 0..<1)
+            #expect(values[1...15].allSatisfy { $0.isNaN })
+            #expect(values[16] == 200 && values[17] > 0 && values[19].isNaN)
+            switch type {
+            case .solar_backwards_averaged, .solar_direct_backwards_averaged:
+                #expect(abs((values[17] + values[18]) / 2 - 300) < 0.001)
+            default:
+                #expect(values[18] == 300)
+            }
+        }
+    }
+
+    @Test func solarElevationCutoffAtPolarMidnight() {
+        let end = Timestamp(2026, 6, 21)
+        let step = Zensun.SolarIntegral.Step(end, dtSeconds: 10800)
+        let longitude = 15 * (1.5 - step.equationOfTime)
+        let threshold = sin(Float.pi / 180)
+        // At 67°N the sun remains above the horizon but crosses 1° twice.
+        for latitude: Float in [67, 70, -70] {
+            let location = Zensun.SolarIntegral.Location(latitude: latitude, longitude: longitude)
+            let solar = Zensun.SolarIntegral(location: location, step: step)
+            let projected = solar.projection(minimumProjection: threshold)
+            var seconds = 0
+            var sum = 0.0
+            for second in 0..<10800 {
+                let angle = Double(step.lower - solar.longitude) + (Double(second) + 0.5) * Double(step.width) / 10800
+                let mu = Double(solar.a) + Double(solar.b) * cos(angle)
+                if mu > Double(threshold) {
+                    seconds += 1
+                    sum += mu
+                }
+            }
+            #expect(abs(projected.width / step.width * 10800 - Float(seconds)) < 2)
+            #expect(abs(projected.value / step.width - Float(sum / 10800)) < 0.00001)
+            if latitude == 67 {
+                #expect(seconds > 0 && seconds < 10800)
+                let grid = RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: longitude, dx: 1, dy: 1)
+                let time = TimerangeDt(start: end, nTime: 1, dtSeconds: 10800)
+                var scan: [Float] = [20]
+                Zensun.instantaneousSolarRadiationToBackwardsAverages(timeOrientedData: &scan, grid: grid, locationRange: 0..<1, timerange: time, sunDeclinationCutOffDegrees: 1, scanTimeDifferenceHours: [-1.5])
+                #expect(scan == [0])
+            }
+        }
+    }
+
     @Test func directInterpolationCrossingHour() {
         let hourly = TimerangeDt(start: Timestamp(2026, 6, 26, 10), nTime: 2, dtSeconds: 3600)
         let fine = TimerangeDt(start: Timestamp(2026, 6, 26, 9, 40), nTime: 3, dtSeconds: 2400)

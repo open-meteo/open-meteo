@@ -90,11 +90,12 @@ public enum Zensun {
         /// A step of up to one day can contain two sunlit intervals separated
         /// by a short night. During polar day the entire step stays sunlit.
         @inline(__always)
-        private func daylight(cutoff: Float = 0) -> (first: Range<Float>?, second: Range<Float>?) {
-            guard a + b > 0 else { return (nil, nil) }
-            if a >= b { return (lower..<upper, nil) }
-            let limit = acos(-a / b) - cutoff
-            guard limit > 0 else { return (nil, nil) }
+        private func daylight(minimumProjection: Float = 0) -> (first: Range<Float>?, second: Range<Float>?) {
+            // Solve a + b cos(hour angle) > sin(minimum solar elevation).
+            let threshold = minimumProjection - a
+            guard threshold < b else { return (nil, nil) }
+            if threshold <= -b { return (lower..<upper, nil) }
+            let limit = acos(threshold / b)
             let lo = max(lower, longitude - limit)
             let hi = min(upper, longitude + limit)
             let first = hi > lo ? lo..<hi : nil
@@ -105,8 +106,8 @@ public enum Zensun {
         }
 
         @inline(__always)
-        func projection(cutoff: Float = 0) -> (value: Float, width: Float) {
-            let (first, second) = daylight(cutoff: cutoff)
+        func projection(minimumProjection: Float = 0) -> (value: Float, width: Float) {
+            let (first, second) = daylight(minimumProjection: minimumProjection)
             let current = projectionIntegral(first)
             guard let second else { return current }
             let next = projectionIntegral(second)
@@ -378,15 +379,15 @@ public enum Zensun {
     ///
     /// Used for SARAH-3 shortwave and direct radiation and processes 24 hours at once.
     /// The scan time differences are particular annoying. Probably most users of satellite radiation completely ignore them.
-    /// SARAH-3 appears to have a 1° solar declination cut off. `sunDeclinationCutOffDegrees` is set to 1.
+    /// `sunDeclinationCutOffDegrees` is the minimum solar elevation (1° for SARAH-3).
     public static func instantaneousSolarRadiationToBackwardsAverages(timeOrientedData data: inout [Float], grid: any Gridable, locationRange: Range<Int>, timerange: TimerangeDt, sunDeclinationCutOffDegrees: Float, scanTimeDifferenceHours: [Double]) {
         let steps = timerange.map { SolarIntegral.Step($0, dtSeconds: timerange.dtSeconds) }
 
         /// At low solar inclination angles (less than 5 watts), reuse clearness factors from other timesteps
         let radMinium = 5 / Zensun.solarConstant
         
-        /// Limit DNI to 87° zenith, as it is very unstable close to sunrise/set, and usually not useful for solar applications. Can get close to 0 if limited by sunrise/set
-        let zenithCutOff = Float(sunDeclinationCutOffDegrees).degreesToRadians
+        let minimumProjection = sin(sunDeclinationCutOffDegrees.degreesToRadians)
+        let minimumScanProjection = max(minimumProjection, radMinium)
 
         for (i, gridpoint) in locationRange.enumerated() {
             guard !scanTimeDifferenceHours[i].isNaN else { continue }
@@ -399,7 +400,7 @@ public enum Zensun {
                 let pos = i * timerange.count + t
                 let step = steps[t]
                 let solar = SolarIntegral(location: location, step: step)
-                let daylight = solar.projection(cutoff: zenithCutOff)
+                let daylight = solar.projection(minimumProjection: minimumProjection)
                 guard daylight.width > 0 else {
                     data[pos] = 0
                     ktPrevious = .nan
@@ -425,7 +426,7 @@ public enum Zensun {
                 let utScan = timestamp.add(scanOffset).hourWithFraction
                 let p1Scan = (-15 * (utScan - 12 + step.equationOfTime)).degreesToRadians
                 let zzInstant = solar.a + solar.b * cos(p1Scan - solar.longitude)
-                if zzInstant <= radMinium {
+                if zzInstant <= minimumScanProjection {
                     data[pos] = 0
                     ktPrevious = .nan
                     continue

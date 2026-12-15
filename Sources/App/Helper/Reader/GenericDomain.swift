@@ -177,10 +177,9 @@ enum ReaderInterpolation {
             return 1
         case .hermite:
             return 2
-        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged:
+        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged,
+             .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged:
             return 2
-        case .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged:
-            return 1
         case .backwards_sum, .backwards_max, .backwards:
             return 1
         }
