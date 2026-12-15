@@ -30,6 +30,9 @@ extension Array where Element == Float {
         let dt = timeNew.dtSeconds
         let sourceDt = timeOld.dtSeconds
 
+        // Integrate each full source interval using its endpoint solar geometry, even
+        // for partial requests. In-place interpolation averages finer-step integrals,
+        // so the clearness indices can differ slightly near sunrise and sunset.
         let clearness = zip(self, timeOld).map { mean, timestamp -> Float in
             guard mean.isFinite else { return .nan }
             let step = Zensun.SolarIntegral.Step(timestamp, dtSeconds: sourceDt)

@@ -165,6 +165,10 @@ struct EumetsatLsaSafDownload: AsyncCommand {
         
         let start = DispatchTime.now()
         let timerange = TimerangeDt(start: time, nTime: 1, dtSeconds: domain.dtSeconds)
+        // The fraction describes the scan, so derive the beam before averaging.
+        var direct_radiation = zip(shortwave_radiation, diffuse_fraction).map { sw, df in
+            sw * (1 - df)
+        }
         Zensun.instantaneousSolarRadiationToBackwardsAverages(
             timeOrientedData: &shortwave_radiation,
             grid: domain.grid,
@@ -173,11 +177,19 @@ struct EumetsatLsaSafDownload: AsyncCommand {
             sunDeclinationCutOffDegrees: 1,
             scanTimeDifferenceHours: scanTimeDifferenceHours
         )
-        logger.info("conversion took \(start.timeElapsedPretty())")
-
-        let direct_radiation = zip(shortwave_radiation, diffuse_fraction).map { sw, df -> Float in
-            return sw * (1 - df)
+        Zensun.instantaneousSolarRadiationToBackwardsAverages(
+            timeOrientedData: &direct_radiation,
+            grid: domain.grid,
+            locationRange: 0..<domain.grid.count,
+            timerange: timerange,
+            sunDeclinationCutOffDegrees: 1,
+            scanTimeDifferenceHours: scanTimeDifferenceHours,
+            direct: true
+        )
+        for i in direct_radiation.indices {
+            direct_radiation[i] = min(direct_radiation[i], shortwave_radiation[i])
         }
+        logger.info("conversion took \(start.timeElapsedPretty())")
 
         let writer = OmFileSplitter.makeSpatialWriter(domain: domain, nTime: 1)
         let sw = try await GenericVariableHandle(

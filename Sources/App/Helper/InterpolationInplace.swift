@@ -391,6 +391,9 @@ extension Array where Element == Float {
                         ? posA + 1 >= sLow && !self[l * nTime + posB].isNaN
                         : posA >= sLow && !self[l * nTime + posA].isNaN
                     let posDValid = posD < nTime && posD - sLow < solarTime.count && !self[l * nTime + posD].isNaN
+                    // For interval means, reuse the cached clear-sky factors for each fine step.
+                    // Hourly to 15-minute interpolation thus uses four sets of solar geometry
+                    // and integration points where read-time interpolation uses one.
                     let solAvgC = missingValuesAreBackwardsAveraged ? solar.mean(posB + 1 - sLow ..< posC + 1 - sLow) : solar.factor(posC - sLow)
 
                     let ktC = C > 0 ? Zensun.SolarIntegral.solarClearnessIndex(mean: C, factor: solAvgC) : .nan

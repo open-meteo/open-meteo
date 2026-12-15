@@ -185,7 +185,8 @@ struct DwdSisDownloader: AsyncCommand {
             locationRange: 0..<domain.grid.count,
             timerange: timerange,
             sunDeclinationCutOffDegrees: 1,
-            scanTimeDifferenceHours: timeDifference
+            scanTimeDifferenceHours: timeDifference,
+            direct: true
         )
         logger.info("instantaneousSolarRadiationToBackwardsAverages took \(start.timeElapsedPretty())")
         

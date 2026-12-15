@@ -43,8 +43,16 @@ public enum Zensun {
         }
 
         /// Integrated Meinel direct radiation or Haurwitz global radiation.
-        @inline(__always) func clearSkyIntegral(direct: Bool) -> Float {
-            direct ? directClearSky : clearSky
+        @inline(__always) func clearSkyIntegral(direct: Bool, minimumProjection: Float = 0) -> Float {
+            let (first, second) = daylight(minimumProjection: minimumProjection)
+            if direct { return directIntegral(first) + directIntegral(second) }
+            return clearSkyIntegral(first) + clearSkyIntegral(second)
+        }
+
+        /// Use the same horizontal profile at acquisition time and in the integral.
+        @inline(__always) static func clearSkyProfile(mu: Float, direct: Bool) -> Float {
+            if direct { return Float(directHorizontalProfile(Double(mu))) }
+            return mu < 0.005 ? 0 : mu * exp(-0.057 / mu)
         }
 
         /// Reuse the site geometry across timestamps.
@@ -141,10 +149,12 @@ public enum Zensun {
             return integral > 0 ? mean * endpoint * (upper - lower) / integral : 0
         }
 
-        /// Project the same Meinel beam as instantaneous DNI onto each sunlit interval.
-        var directClearSky: Float {
-            let (first, second) = daylight()
-            return directIntegral(first) + directIntegral(second)
+        // A small low-sun measurement can imply an unrealistically large beam.
+        // Bound its scale by the extraterrestrial horizontal energy over the same interval.
+        @inline(__always) func boundedBeamScale(_ scale: Float, meanProfile: Float, minimumProjection: Float = 0) -> Float {
+            guard scale > 1 else { return scale }
+            let maximum = projection(minimumProjection: minimumProjection).value / (upper - lower)
+            return min(scale, maximum / meanProfile)
         }
 
         private func directIntegral(_ interval: Range<Float>?) -> Float {
@@ -159,8 +169,7 @@ public enum Zensun {
         }
 
         var clearSky: Float {
-            let (first, second) = daylight()
-            return clearSkyIntegral(first) + clearSkyIntegral(second)
+            clearSkyIntegral(direct: false)
         }
 
         // Three-point Gauss-Legendre integration of the Haurwitz profile.
@@ -173,8 +182,7 @@ public enum Zensun {
         }
 
         private func haurwitz(_ angle: Float) -> Float {
-            let mu = a + b * cos(angle - longitude)
-            return mu < 0.005 ? 0 : mu * exp(-0.057 / mu)
+            Self.clearSkyProfile(mu: a + b * cos(angle - longitude), direct: false)
         }
     }
 
@@ -380,14 +388,15 @@ public enum Zensun {
     /// Used for SARAH-3 shortwave and direct radiation and processes 24 hours at once.
     /// The scan time differences are particular annoying. Probably most users of satellite radiation completely ignore them.
     /// `sunDeclinationCutOffDegrees` is the minimum solar elevation (1° for SARAH-3).
-    public static func instantaneousSolarRadiationToBackwardsAverages(timeOrientedData data: inout [Float], grid: any Gridable, locationRange: Range<Int>, timerange: TimerangeDt, sunDeclinationCutOffDegrees: Float, scanTimeDifferenceHours: [Double]) {
+    public static func instantaneousSolarRadiationToBackwardsAverages(timeOrientedData data: inout [Float], grid: any Gridable, locationRange: Range<Int>, timerange: TimerangeDt, sunDeclinationCutOffDegrees: Float, scanTimeDifferenceHours: [Double], direct: Bool = false) {
         let steps = timerange.map { SolarIntegral.Step($0, dtSeconds: timerange.dtSeconds) }
+        let irradiance = timerange.map { time in
+            let radius = time.getSunRadius()
+            return solarConstant / (radius * radius)
+        }
 
-        /// At low solar inclination angles (less than 5 watts), reuse clearness factors from other timesteps
-        let radMinium = 5 / Zensun.solarConstant
-        
         let minimumProjection = sin(sunDeclinationCutOffDegrees.degreesToRadians)
-        let minimumScanProjection = max(minimumProjection, radMinium)
+        let minimumScanProjection = max(minimumProjection, 5 / solarConstant)
 
         for (i, gridpoint) in locationRange.enumerated() {
             guard !scanTimeDifferenceHours[i].isNaN else { continue }
@@ -400,47 +409,34 @@ public enum Zensun {
                 let pos = i * timerange.count + t
                 let step = steps[t]
                 let solar = SolarIntegral(location: location, step: step)
-                let daylight = solar.projection(minimumProjection: minimumProjection)
-                guard daylight.width > 0 else {
+                // Normalize over the entire interval, including the time below the cutoff.
+                let mean = solar.clearSkyIntegral(direct: direct, minimumProjection: minimumProjection) / step.width
+                guard mean > 0 else {
                     data[pos] = 0
                     ktPrevious = .nan
                     continue
                 }
-                let zzBackwards = daylight.value / step.width
-                // SARAH-3 already shows 0 watts close to sunset even at zzInstant > 0
-                // Additionally very old files have missing some timesteps. Use kt to backfill data
-                if (data[pos] == 0 || data[pos].isNaN) && zzBackwards > radMinium && ktPrevious.isFinite {
-                    // condition at sunset, use previous kt index to estimate solar radiation
-                    data[pos] = ktPrevious * zzBackwards
+                // SARAH can report zero before sunset. Bridge at most one missing scan.
+                if (data[pos] == 0 || data[pos].isNaN) && ktPrevious.isFinite {
+                    let scale = direct ? solar.boundedBeamScale(ktPrevious, meanProfile: mean, minimumProjection: minimumProjection) : ktPrevious
+                    data[pos] = scale * irradiance[t] * mean
                     ktPrevious = .nan
                     continue
                 }
-                if data[pos].isNaN {
-                    continue
-                }
-                guard zzBackwards > radMinium else {
-                    data[pos] = 0
-                    ktPrevious = .nan
-                    continue
-                }
+                if data[pos].isNaN { continue }
                 let utScan = timestamp.add(scanOffset).hourWithFraction
                 let p1Scan = (-15 * (utScan - 12 + step.equationOfTime)).degreesToRadians
-                let zzInstant = solar.a + solar.b * cos(p1Scan - solar.longitude)
-                if zzInstant <= minimumScanProjection {
+                let mu = solar.a + solar.b * cos(p1Scan - solar.longitude)
+                let instant = SolarIntegral.clearSkyProfile(mu: mu, direct: direct)
+                // Avoid amplifying a near-zero retrieval by more than 20 times.
+                guard mu > minimumScanProjection, instant > 0, instant >= 0.05 * mean else {
                     data[pos] = 0
                     ktPrevious = .nan
                     continue
                 }
-                let factor = zzInstant / zzBackwards
-                if factor < 0.05 {
-                    data[pos] = 0
-                    ktPrevious = .nan
-                    continue
-                }
-                let instant = data[pos]
-                let backwards = instant / factor
-                data[pos] = backwards
-                ktPrevious = (instant / zzInstant)
+                let scale = max(data[pos], 0) / (instant * irradiance[t])
+                ktPrevious = direct ? solar.boundedBeamScale(scale, meanProfile: mean, minimumProjection: minimumProjection) : scale
+                data[pos] = ktPrevious * irradiance[t] * mean
             }
         }
     }
