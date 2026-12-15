@@ -3,6 +3,7 @@ import Foundation
 /// A generic reader that caches all file system reads
 final class GenericReaderCached<Domain: GenericDomain, Variable: GenericVariable>: GenericReaderProtocol where Variable: Hashable {
     private var cache: [VariableAndTime: DataAndUnit]
+    private var prefetched: Set<VariableAndTime>
     let reader: GenericReader<Domain, Variable>
 
     /// Used as key for cache
@@ -43,6 +44,7 @@ final class GenericReaderCached<Domain: GenericDomain, Variable: GenericVariable
     public init(reader: GenericReader<Domain, Variable>) {
         self.reader = reader
         self.cache = .init()
+        self.prefetched = .init()
     }
 
     func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
@@ -58,6 +60,11 @@ final class GenericReaderCached<Domain: GenericDomain, Variable: GenericVariable
     }
 
     func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {
+        let key = VariableAndTime(variable: variable, time: time)
+        guard cache[key] == nil, !prefetched.contains(key) else {
+            return
+        }
         try await reader.prefetchData(variable: variable, time: time)
+        prefetched.insert(key)
     }
 }
