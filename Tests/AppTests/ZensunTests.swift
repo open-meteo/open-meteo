@@ -580,10 +580,13 @@ import Testing
         let directRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 680.0, 681.0, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let time = TimerangeDt(start: Timestamp(2022, 7, 31), nTime: 24, dtSeconds: 3600)
         let dni = Zensun.calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time, samples: 4)
-        // At low sample counts, DNI is not calculated correctly, but we keep tests simple
-        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 95.380585, 500.32706, 725.3677, 837.43677, 889.46246, 908.03, 911.1817, 842.72986, 747.9915, 659.72754, 389.60968, 33.874287, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 77.79974, 499.25357, 725.3108, 837.4682, 889.51294, 908.0846, 911.23645, 842.777, 748.01825, 659.6652, 388.58652, 36.875454, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
-        /// Analytical solution is fairly close to supersampled solution. Smaller difference at sun rise/set
+        // Compare the default one-minute sampling with one-second midpoint integration.
+        let minute = Zensun.calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time)
+        #expect(arraysEqual(minute, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 82.933975, 498.24548, 725.05145, 837.364, 889.4587, 908.04474, 911.1972, 842.7229, 747.9188, 659.3303, 387.58478, 38.774693, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.02))
+
+        // The analytical mean assumes a constant beam during daylight.
         let dni2 = Zensun.calculateBackwardsDNI(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time)
         #expect(arraysEqual(dni2, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 94.93736, 525.62555, 730.0353, 838.7034, 889.7469, 908.0077, 911.1668, 843.0275, 749.208, 665.61444, 414.2495, 43.6649, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
         
@@ -591,6 +594,12 @@ import Testing
         #expect(arraysEqual(dniInstant, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 402.2485, 643.1061, 787.03864, 869.0189, 904.44324, 911.2451, 903.5685, 823.096, 711.03357, 584.20636, 209.68172, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
     }
     
+    @Test func dniSupersampledMissingAndDark() {
+        let time = TimerangeDt(start: Timestamp(2026, 3, 20), nTime: 3, dtSeconds: 3600)
+        let dni = Zensun.calculateBackwardsDNISupersampled(directRadiation: [1, .nan, 0], latitude: 0, longitude: 0, timerange: time)
+        #expect(arraysEqual(dni, [0, .nan, 0]))
+    }
+
     @Test func dNI2() {
         let directRadiation: [Float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0, 19.0, 33.0, 49.0, 66.0, 86.0, 107.0, 130.0, 155.0, 182.0, 211.0, 242.0, 275.0, 309.0, 345.0, 381.0, 418.0, 454.0, 491.0, 527.0, 562.0, 595.0, 626.0, 654.0, 678.0, 699.0, 717.0, 731.0, 741.0, 747.0, 750.0, 750.0, 747.0, 740.0, 730.0, 716.0, 700.0, 680.0, 657.0, 632.0, 605.0, 575.0, 544.0, 510.0, 475.0, 438.0, 401.0, 362.0, 323.0, 284.0, 245.0, 205.0, 166.0, 128.0, 93.0, 59.0, 27.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let time = TimerangeDt(start: Timestamp(2026, 7, 30), nTime: 24*4, dtSeconds: 900)

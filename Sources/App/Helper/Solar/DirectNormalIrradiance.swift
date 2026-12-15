@@ -45,24 +45,24 @@ extension Zensun {
         return out
     }
 
-    /// Calculate DNI using super sampling
+    /// Reference mean DNI using one-minute samples for hourly inputs by default.
+    /// Sample each Meinel subinterval at its midpoint to avoid an endpoint time shift.
     public static func calculateBackwardsDNISupersampled(directRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt, samples: Int = 60) -> [Float] {
-        // Shift timerange by dt and increase time resolution
-        let dtNew = timerange.dtSeconds / samples
-        let timeSuperSampled = timerange.range.add(-timerange.dtSeconds + dtNew).range(dtSeconds: dtNew)
-        let dhiBackwardsSuperSamled = directRadiation.interpolate(type: .solar_direct_backwards_averaged, timeOld: timerange, timeNew: timeSuperSampled, latitude: latitude, longitude: longitude, scalefactor: 1000)
-
-        let averagedToInstant = backwardsAveragedToInstantFactor(time: timeSuperSampled, latitude: latitude, longitude: longitude)
-        let dhiSuperSamled = zip(dhiBackwardsSuperSamled, averagedToInstant).map(*)
-
-        let dniSuperSampled = calculateInstantDNI(directRadiation: dhiSuperSamled, latitude: latitude, longitude: longitude, timerange: timeSuperSampled)
-
-        /// return instant values
-        // return (0..<timerange.count).map { dhiBackwardsSuperSamled[Swift.min($0 * samples + samples, dhiBackwardsSuperSamled.count-1)] }
-
-        let dni = dniSuperSampled.mean(by: samples)
-
-        return dni
+        precondition(samples > 0 && timerange.dtSeconds.isMultiple(of: samples), "Samples must split the interval into whole seconds")
+        let dt = timerange.dtSeconds / samples
+        let fine = TimerangeDt(start: timerange.range.lowerBound.add(dt - timerange.dtSeconds), nTime: timerange.count * samples, dtSeconds: dt)
+        let horizontal = directRadiation.interpolate(type: .solar_direct_backwards_averaged, timeOld: timerange, timeNew: fine, latitude: latitude, longitude: longitude, scalefactor: 1000)
+        let radians = Double.pi / 180
+        let cutoff = cos(87 * radians)
+        let width = Double(dt) * radians / 240
+        let dni = zip(horizontal, fine).map { mean, timestamp -> Float in
+            if mean.isNaN { return .nan }
+            guard mean > 0 else { return 0 }
+            let sun = SolarBeamInterval(timestamp: timestamp, latitude: Double(latitude) * radians, longitude: Double(longitude) * radians, width: width)
+            let mu = sun.a + sun.b * cos(sun.end - width / 2)
+            return Float(sun.beam(mean, at: mu) * mu / max(mu, cutoff))
+        }
+        return dni.mean(by: samples)
     }
 
     /// Convert a mean direct horizontal irradiance over the preceding interval to DNI.
@@ -139,15 +139,19 @@ extension Zensun {
             min(Double(horizontal) * width / projection, maximumBeam)
         }
 
-        /// Normalize the Meinel profile to the horizontal input and evaluate it at the endpoint.
         func instantBeam(_ horizontal: Float) -> Double {
+            beam(horizontal, at: mu)
+        }
+
+        /// Normalize the Meinel profile to the interval mean and evaluate it at the given projection.
+        func beam(_ horizontal: Float, at mu: Double) -> Double {
             guard mu > 0, horizontal > 0 else { return 0 }
             let integral = daylightIntegral { angle in
                 directHorizontalProfile(a + b * cos(angle))
             }
             guard integral > 0 else { return 0 }
-            let endpoint = directHorizontalProfile(mu) / mu
-            return min(Double(horizontal) * endpoint * width / integral, maximumBeam)
+            let transmission = directHorizontalProfile(mu) / mu
+            return min(Double(horizontal) * transmission * width / integral, maximumBeam)
         }
 
         /// Include the previous sunset when the interval crosses solar midnight.
