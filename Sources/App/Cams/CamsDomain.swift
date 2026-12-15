@@ -372,7 +372,8 @@ enum CamsVariable: String, CaseIterable, GenericVariable, GenericVariableMixable
     }
 
     func convertCamsEuropeForecastUnits(_ data: inout [Float]) {
-        // ecCodes can report unknown units for CAMS mass density (kg/m³). Pollen is already in grains/m³.
+        // Use the target unit because ecCodes can report unknown source units.
+        // Convert mass concentrations from kg/m³ to µg/m³. Pollen is already in grains/m³.
         if unit == .microgramsPerCubicMetre {
             data.multiplyAdd(multiply: 1e9, add: 0)
         }
