@@ -11,9 +11,9 @@ extension Array where Element == Float {
         case .hermite(let bounds):
             return interpolateHermite(timeOld: timeOld, timeNew: timeNew, scalefactor: scalefactor, bounds: bounds)
         case .solar_backwards_averaged, .solar_backwards_missing_not_averaged:
-            return interpolateSolarBackwards(timeOld: timeOld, timeNew: timeNew, latitude: latitude, longitude: longitude, direct: false)
+            return interpolateSolarBackwards(timeOld: timeOld, timeNew: timeNew, latitude: latitude, longitude: longitude, scalefactor: scalefactor, direct: false)
         case .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged:
-            return interpolateSolarBackwards(timeOld: timeOld, timeNew: timeNew, latitude: latitude, longitude: longitude, direct: true)
+            return interpolateSolarBackwards(timeOld: timeOld, timeNew: timeNew, latitude: latitude, longitude: longitude, scalefactor: scalefactor, direct: true)
         case .backwards_sum:
             return backwardsSum(timeOld: timeOld, timeNew: timeNew)
         case .backwards, .backwards_max:
@@ -21,84 +21,85 @@ extension Array where Element == Float {
         }
     }
 
-    /// Interpolate clearness relative to Meinel for direct radiation and Haurwitz otherwise.
-    /// Normalize over the complete source interval even for a partial output request.
-    /// Keep fractional watts so aggregating the shorter steps recovers the input mean.
-    private func interpolateSolarBackwards(timeOld: TimerangeDt, timeNew: TimerangeDt, latitude: Float, longitude: Float, direct: Bool) -> [Float] {
-        guard timeNew.count > 0 else { return [] }
-        let location = Zensun.SolarIntegral.Location(latitude: latitude, longitude: longitude)
-        let dt = timeNew.dtSeconds
-        let sourceDt = timeOld.dtSeconds
+    func interpolateSolarBackwards(timeOld timeLow: TimerangeDt, timeNew time: TimerangeDt, latitude: Float, longitude: Float, scalefactor: Float, direct: Bool) -> [Float] {
+        // Interpolate the clearness index at the midpoints of the averaging intervals.
+        let position = RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: longitude, dx: 1, dy: 1)
+        let solarLow = Zensun.calculateClearSkyRadiationBackwardsAveraged(grid: position, locationRange: 0..<1, timerange: timeLow, direct: direct).data
+        let solar = Zensun.calculateClearSkyRadiationBackwardsAveraged(grid: position, locationRange: 0..<1, timerange: time, direct: direct).data
 
-        // Integrate each full source interval using its endpoint solar geometry, even
-        // for partial requests. In-place interpolation averages finer-step integrals,
-        // so the clearness indices can differ slightly near sunrise and sunset.
-        let clearness = zip(self, timeOld).map { mean, timestamp -> Float in
-            guard mean.isFinite else { return .nan }
-            let step = Zensun.SolarIntegral.Step(timestamp, dtSeconds: sourceDt)
-            let radius = timestamp.getSunRadius()
-            let solar = Zensun.SolarIntegral(location: location, step: step)
-            let factor = solar.clearSkyIntegral(direct: direct) / (radius * radius * step.width)
-            return Zensun.SolarIntegral.solarClearnessIndex(mean: mean, factor: factor)
+        let dt = time.dtSeconds
+        let dtOld = timeLow.dtSeconds
+        let tStart = timeLow.range.lowerBound.timeIntervalSince1970
+
+        // Retain the original upper bound on the clearness index.
+        let radLimit = Zensun.solarConstant * 0.95
+
+        /// At low solar inclination angles (less than 5 watts), reuse clearness factors from other timesteps
+        let radMinimum = 5 / Zensun.solarConstant
+
+        return time.enumerated().map { i, t in
+            // Align interval centres with the same shift used for reader padding.
+            let (index, fraction) = (t.timeIntervalSince1970 - tStart + dtOld / 2 - dt / 2).moduloFraction(dtOld)
+            if !indices.contains(index) {
+                return .nan
+            }
+
+            let indexB = Swift.max(index, 0)
+            let indexA = Swift.max(index - 1, 0)
+            let indexC = Swift.min(index + 1, self.count - 1)
+            let indexD = Swift.min(index + 2, self.count - 1)
+
+            // A missing neighbour only invalidates output intervals that overlap it.
+            let boundary = tStart + indexB * dtOld
+            if (self[indexB].isNaN && t.timeIntervalSince1970 - dt < boundary)
+                || (self[indexC].isNaN && t.timeIntervalSince1970 > boundary) {
+                return .nan
+            }
+            if solar[i] == 0 {
+                return 0 // Night
+            }
+
+            let A = self[indexA]
+            let B = self[indexB]
+            let C = self[indexC]
+            let D = self[indexD]
+
+            let solA = solarLow[indexA]
+            let solB = solarLow[indexB]
+            let solC = solarLow[indexC]
+            let solD = solarLow[indexD]
+
+            var ktA = solA <= radMinimum ? .nan : Swift.min(A / solA, radLimit)
+            var ktB = solB <= radMinimum ? .nan : Swift.min(B / solB, radLimit)
+            var ktC = solC <= radMinimum ? .nan : Swift.min(C / solC, radLimit)
+            var ktD = solD <= radMinimum ? .nan : Swift.min(D / solD, radLimit)
+
+            if ktA.isNaN {
+                ktA = !ktB.isNaN ? ktB : !ktC.isNaN ? ktC : ktD
+            }
+            if ktB.isNaN {
+                ktB = !ktA.isNaN ? ktA : !ktC.isNaN ? ktC : ktD
+            }
+            if ktC.isNaN {
+                ktC = !ktB.isNaN ? ktB : !ktD.isNaN ? ktD : ktA
+            }
+            if ktD.isNaN {
+                ktD = !ktC.isNaN ? ktC : !ktB.isNaN ? ktB : ktA
+            }
+
+            let a = -ktA / 2.0 + (3.0 * ktB) / 2.0 - (3.0 * ktC) / 2.0 + ktD / 2.0
+            let b = ktA - (5.0 * ktB) / 2.0 + 2.0 * ktC - ktD / 2.0
+            let c = -ktA / 2.0 + ktC / 2.0
+            let d = ktB
+            let h = (a * fraction * fraction * fraction + b * fraction * fraction + c * fraction + d) * solar[i]
+            if h < 0 && B >= 0 && C >= 0 {
+                /// Derivatives may trigger negative radiation, if values drop to fast. Fallback to linear interpolation
+                let linear = (ktB * (1 - fraction) + ktC * fraction) * solar[i]
+                return roundf(linear * scalefactor) / scalefactor
+            }
+            /// adjust it to scalefactor, otherwise interpolated values show more level of detail
+            return roundf(h * scalefactor) / scalefactor
         }
-
-        let start = timeNew.range.lowerBound.timeIntervalSince1970 - dt
-        let end = start + timeNew.count * dt
-        var output = [Float](repeating: 0, count: timeNew.count)
-        var weights = [Float]()
-        weights.reserveCapacity(sourceDt / dt + 2)
-        for (i, (mean, timestamp)) in zip(self, timeOld).enumerated() {
-            let hi = timestamp.timeIntervalSince1970
-            let lo = hi - sourceDt
-            guard hi > start, lo < end else { continue }
-
-            // Split at output boundaries, including intervals straddling two input steps.
-            let offset = (lo - start).moduloPositive(dt)
-            let first = (lo - start - offset) / dt
-            if mean.isNaN {
-                let last = (hi - 1 - start) / dt
-                for i in Swift.max(first, 0)...Swift.min(last, output.count - 1) {
-                    output[i] = .nan
-                }
-                continue
-            }
-            guard mean > 0 else { continue }
-            let current = clearness[i]
-            let spline = Zensun.SolarIntegral.useClearnessSpline(mean: mean, index: current)
-                ? Zensun.SolarIntegral.clearnessSpline(
-                    previous: i > 0 ? clearness[i - 1] : .nan,
-                    current: current,
-                    next: i + 1 < clearness.count ? clearness[i + 1] : .nan
-                ) : nil
-            var lower = lo
-            var upper = Swift.min(lo + dt - offset, hi)
-            var sum: Float = 0
-            weights.removeAll(keepingCapacity: true)
-            while lower < hi {
-                let endTime = Timestamp(upper)
-                let step = Zensun.SolarIntegral.Step(endTime, dtSeconds: upper - lower)
-                let solar = Zensun.SolarIntegral(location: location, step: step)
-                let fraction = Float((lower - lo) + (upper - lo)) / (2 * Float(sourceDt))
-                let kt: Float
-                if let spline {
-                    kt = Zensun.SolarIntegral.splineInterpolateCentered(spline, fraction: fraction)
-                } else {
-                    kt = 1
-                }
-                let radius = endTime.getSunRadius()
-                let weight = kt * solar.clearSkyIntegral(direct: direct) / (radius * radius)
-                weights.append(weight)
-                sum += weight
-                lower = upper
-                upper = Swift.min(upper + dt, hi)
-            }
-            guard sum > 0 else { continue }
-            let scale = mean * Float(sourceDt) / Float(dt)
-            for (index, weight) in weights.enumerated() where output.indices.contains(first + index) {
-                output[first + index] += (weight / sum) * scale
-            }
-        }
-        return output
     }
 
     /// Spread each accumulation over the shorter steps preceding and ending at its timestamp.

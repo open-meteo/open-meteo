@@ -16,17 +16,6 @@ public enum Zensun {
         let cosColatitude, cosSun, b, longitude, lower, upper: Float
         var a: Float { cosColatitude * cosSun }
 
-        /// Ignore unreliable low-sun factors and cap at 95% of extraterrestrial radiation.
-        @inlinable static func solarClearnessIndex(mean: Float, factor: Float) -> Float {
-            guard factor > 5 / Zensun.solarConstant, mean.isFinite else { return .nan }
-            return min(max(mean, 0) / factor, Zensun.solarConstant * 0.95)
-        }
-
-        /// Weak interval means follow the clear-sky profile without a spline.
-        @inlinable static func useClearnessSpline(mean: Float, index: Float) -> Bool {
-            mean > 5 && index.isFinite
-        }
-
         /// Build the quadratic Bézier control points once per source interval.
         /// For satellite gaps the central index may itself be missing.
         @inlinable static func clearnessSpline(previous: Float, current: Float, next: Float) -> (start: Float, control: Float, end: Float) {
@@ -186,16 +175,9 @@ public enum Zensun {
         }
     }
 
-    /// Backwards-averaged clear-sky solar factor: average of `μ * exp(-0.057 / μ)` over hour angle
-    /// , divided by `rsun²`. `μ = cos(t0) cos(t1) + sin(t0) sin(t1) cos(p - p0)` is the
-    /// cosine of the solar zenith angle, `exp(-0.057 / μ)` the Haurwitz clear-sky attenuation
-    /// (airmass ≈ 1/μ) and `rsun` the earth-sun distance in AU.
-    /// The integral is clamped to sunrise/sunset (μ > 0), but averaged over the full step width, so
-    /// the night fraction of a step counts as zero. No closed form exists, uses 3-point Gauss-Legendre
-    /// quadrature. Error of the average is below 0.0002 for hourly steps and 0.001 for up to 6 hours
-    /// (~0.06° in equivalent zenith angle). ~28ns per timestep / location.
-    @available(*, deprecated, message: "Solar interpolation now uses ClearSkySolarFactorCache to calculate factors on demand.")
-    public static func calculateClearSkyRadiationBackwardsAveraged(grid: any Gridable, locationRange: some RandomAccessCollection<Int>, timerange: TimerangeDt) -> Array2DFastTime {
+    /// Mean clear-sky factor using Meinel for direct radiation and Haurwitz for shortwave.
+    /// Integrate over daylight and divide by the full step width and squared Earth–Sun distance.
+    public static func calculateClearSkyRadiationBackwardsAveraged(grid: any Gridable, locationRange: some RandomAccessCollection<Int>, timerange: TimerangeDt, direct: Bool = false) -> Array2DFastTime {
         if locationRange.count == 1, let point = locationRange.first {
             let (lat, lon) = grid.getCoordinates(gridpoint: point)
             let location = SolarIntegral.Location(latitude: lat, longitude: lon)
@@ -203,7 +185,7 @@ public enum Zensun {
                 let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
                 let solar = SolarIntegral(location: location, step: step)
                 let radius = timestamp.getSunRadius()
-                return solar.clearSky / (radius * radius * step.width)
+                return solar.clearSkyIntegral(direct: direct) / (radius * radius * step.width)
             }
             return Array2DFastTime(data: data, nLocations: 1, nTime: timerange.count)
         }
@@ -220,7 +202,7 @@ public enum Zensun {
             let location = SolarIntegral.Location(latitude: lat, longitude: lon)
             for (t, geometry) in steps.enumerated() {
                 let solar = SolarIntegral(location: location, step: geometry.step)
-                out[i, t] = solar.clearSky / geometry.scale
+                out[i, t] = solar.clearSkyIntegral(direct: direct) / geometry.scale
             }
         }
         return out

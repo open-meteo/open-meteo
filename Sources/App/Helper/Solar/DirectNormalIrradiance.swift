@@ -51,7 +51,7 @@ extension Zensun {
         precondition(samples > 0 && timerange.dtSeconds.isMultiple(of: samples), "Samples must split the interval into whole seconds")
         let dt = timerange.dtSeconds / samples
         let fine = TimerangeDt(start: timerange.range.lowerBound.add(dt - timerange.dtSeconds), nTime: timerange.count * samples, dtSeconds: dt)
-        let horizontal = directRadiation.interpolate(type: .solar_direct_backwards_averaged, timeOld: timerange, timeNew: fine, latitude: latitude, longitude: longitude, scalefactor: 1000)
+        let horizontal = directRadiation.interpolateSolarBackwards(timeOld: timerange, timeNew: fine, latitude: latitude, longitude: longitude, scalefactor: 1000, direct: true)
         let radians = Double.pi / 180
         let cutoff = cos(87 * radians)
         let width = Double(dt) * radians / 240

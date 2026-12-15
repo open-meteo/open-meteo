@@ -250,8 +250,17 @@ extension TimerangeDt {
 
     /// Adjust time for interpolation. E.g. Reads a bit more data for hermite interpolation
     func forInterpolationTo(modelDt: Int, interpolation: ReaderInterpolation) -> TimerangeDt {
-        let start = range.lowerBound.floor(toNearest: modelDt).add(-1 * modelDt * (interpolation.padding - 1))
-        let end = range.upperBound.ceil(toNearest: modelDt).add(modelDt * (interpolation.padding))
+        // Solar Hermite interpolation aligns the centres of the source and target intervals.
+        let shift: Int
+        switch interpolation {
+        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged,
+             .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged:
+            shift = modelDt / 2 - dtSeconds / 2
+        default:
+            shift = 0
+        }
+        let start = range.lowerBound.add(shift).floor(toNearest: modelDt).add(-modelDt * (interpolation.padding - 1))
+        let end = range.upperBound.add(shift).ceil(toNearest: modelDt).add(modelDt * interpolation.padding)
         return TimerangeDt(start: start, to: end, dtSeconds: modelDt)
     }
 }

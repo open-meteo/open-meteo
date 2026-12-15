@@ -308,12 +308,16 @@ extension Array where Element == Float {
             return
         }
         
+        let radLimit = Zensun.solarConstant * 0.95
+        let radMinimum = 5 / Zensun.solarConstant
         let maximumMissingHours = 12
         let missingSteps = maximumMissingHours * 3600 / time.dtSeconds
         guard missingSteps > 0 else { return }
         
-        /// Which range of hours solar radiation data is required
-        let solarHours = Swift.max(0, firstMissing - missingSteps*2) ..< Swift.min(nTime, lastMissing + missingSteps*2)
+        // The longest source interval includes the missing steps and its endpoint.
+        // Include one neighbouring interval on each side.
+        let padding = missingSteps + 1
+        let solarHours = Swift.max(0, firstMissing - padding) ..< Swift.min(nTime, lastMissing + 2 + padding)
         /// Only calculate solar coefficients for this time-range
         let solarTime = TimerangeDt(
             start: time.range.lowerBound.add(solarHours.lowerBound * time.dtSeconds),
@@ -381,63 +385,59 @@ extension Array where Element == Float {
                     guard posC - t <= missingSteps else { continue }
                     let posB = t - 1
                     let C = self[l * nTime + posC]
-                    // Interpolate between 3 points. Each point is actually an interval mean value.
-                    // It is therefore important to preserve the mean value
                     let width = posC - posB
                     let posA = posB - width
                     let posD = posC + width
-                    // For averaged inputs the first previous interval can start at index zero.
-                    let posBValid = missingValuesAreBackwardsAveraged
-                        ? posA + 1 >= sLow && !self[l * nTime + posB].isNaN
-                        : posA >= sLow && !self[l * nTime + posA].isNaN
+                    let posBValid = posA >= 0 && posA - sLow >= 0 && !self[l * nTime + posA].isNaN
                     let posDValid = posD < nTime && posD - sLow < solarTime.count && !self[l * nTime + posD].isNaN
-                    // For interval means, reuse the cached clear-sky factors for each fine step.
-                    // Hourly to 15-minute interpolation thus uses four sets of solar geometry
-                    // and integration points where read-time interpolation uses one.
-                    let solAvgC = missingValuesAreBackwardsAveraged ? solar.mean(posB + 1 - sLow ..< posC + 1 - sLow) : solar.factor(posC - sLow)
+                    let solC = solar.factor(posC - sLow)
 
-                    let ktC = C > 0 ? Zensun.SolarIntegral.solarClearnessIndex(mean: C, factor: solAvgC) : .nan
-                    // A weak signal cannot constrain a spline. Keep the interval mean
-                    // and distribute it according to the clear-sky profile alone.
-                    if missingValuesAreBackwardsAveraged && !Zensun.SolarIntegral.useClearnessSpline(mean: C, index: ktC) {
-                        for step in t...posC {
-                            let weight = solar.factor(step - sLow)
-                            self[l * nTime + step] = solAvgC > 0 ? (weight / solAvgC) * Swift.max(0, C) : 0
-                        }
-                        continue
-                    }
+                    /// solAvgC is an average of the solar factor from posB until posC
+                    let solAvgC = missingValuesAreBackwardsAveraged ? solar.mean(posB + 1 - sLow ..< posC + 1 - sLow) : solC
 
-                    var ktB = ktC
+                    /// clearness index at point C. At low radiation levels it is impossible to estimate KT indices, set to NaN
+                    let ktC = solAvgC <= radMinimum || C <= 0 ? .nan : Swift.min(C / solAvgC, radLimit)
+
+                    var ktB: Float
                     if posBValid {
                         let B = missingValuesAreBackwardsAveraged ? self[l * nTime + posA + 1 ..< l * nTime + posB + 1].mean() : self[l * nTime + posB]
                         let solAvgB = missingValuesAreBackwardsAveraged ? solar.mean(posA + 1 - sLow ..< posB + 1 - sLow) : solar.factor(posB - sLow)
-                        ktB = Zensun.SolarIntegral.solarClearnessIndex(mean: B, factor: solAvgB)
-                    }
-                    var ktD = ktC
-                    if posDValid {
-                        let D = self[l * nTime + posD]
-                        let solAvgD = missingValuesAreBackwardsAveraged ? solar.mean(posC + 1 - sLow ..< posD + 1 - sLow) : solar.factor(posD - sLow)
-                        ktD = Zensun.SolarIntegral.solarClearnessIndex(mean: D, factor: solAvgD)
+                        ktB = solAvgB <= radMinimum ? ktC : Swift.min(B / solAvgB, radLimit)
+                    } else {
+                        ktB = ktC
                     }
 
-                    let spline = Zensun.SolarIntegral.clearnessSpline(previous: ktB, current: ktC, next: ktD)
-                    // Sample interval means at their midpoints. Satellite observations
-                    // represent individual steps and keep their original endpoints.
-                    let offset: Float = missingValuesAreBackwardsAveraged ? 0.5 : 0
-                    let end = missingValuesAreBackwardsAveraged ? posC + 1 : posC
-                    var sum: Float = 0
-                    for step in t..<end {
-                        let fraction = (Float(step - posB) - offset) / Float(width)
-                        let kt = Zensun.SolarIntegral.splineInterpolateCentered(spline, fraction: fraction)
-                        let weight = kt * solar.factor(step - sLow)
-                        self[l * nTime + step] = weight
-                        sum += weight
+                    var ktD: Float
+                    if posDValid {
+                        let D = self[l * nTime + posD]
+                        /// solD is an average of the solar factor from posC until posD
+                        let solAvgD = missingValuesAreBackwardsAveraged ? solar.mean(posC + 1 - sLow ..< posD + 1 - sLow) : solar.factor(posD - sLow)
+                        ktD = solAvgD <= radMinimum ? ktC : Swift.min(D / solAvgD, radLimit)
+                    } else {
+                        ktD = ktC
                     }
-                    if missingValuesAreBackwardsAveraged && sum > 0 {
-                        let scale = C * Float(width) / sum
-                        for step in t..<end {
-                            self[l * nTime + step] *= scale
+
+                    if ktB.isNaN, ktC.isNaN, ktD.isNaN {
+                        // night time. Does not apply +1 to range, because current value should already be 0
+                        for t in t..<posC {
+                            self[l * nTime + t] = 0
                         }
+                        continue
+                    }
+                    let spline = Zensun.SolarIntegral.clearnessSpline(previous: ktB, current: ktC, next: ktD)
+                    let range = t..<(missingValuesAreBackwardsAveraged ? posC + 1 : posC)
+                    var sum: Float = 0
+                    for step in range {
+                        let fraction = Float(step - posB) / Float(width)
+                        let kt = Zensun.SolarIntegral.splineInterpolateCentered(spline, fraction: fraction)
+                        let value = Swift.max(kt, 0) * solar.factor(step - sLow)
+                        self[l * nTime + step] = value
+                        sum += value
+                    }
+                    // Preserve the original mean only for model averages above 5 W/m².
+                    if missingValuesAreBackwardsAveraged && C > 5 {
+                        let meanPreservationFactor = sum <= 5 ? 0 : C / sum * Float(width)
+                        for step in range { self[l * nTime + step] *= meanPreservationFactor }
                     }
                 }
             }
