@@ -288,8 +288,8 @@ import Testing
             // At 14:00 UTC on Dec 15 the old hourly rescaling produced a
             // 105 W/m² direct drop in one step, followed by only 46 W/m².
             let afternoon: [Float] = isDirect
-                ? [404.0, 394.0, 370.0, 326.0, 263.0, 196.0, 136.0, 92.0, 58.0]
-                : [493.0, 482.0, 463.0, 432.0, 391.0, 345.0, 299.0, 258.0, 217.0]
+                ? [401.0, 390.0, 370.0, 326.0, 263.0, 196.0, 136.0, 92.0, 58.0]
+                : [492.0, 481.0, 463.0, 432.0, 391.0, 345.0, 299.0, 258.0, 217.0]
             #expect(arraysEqual(Array(values[55..<64]), afternoon, accuracy: 0.01))
             #expect(values.allSatisfy { $0 >= 0 })
             if isDirect {
@@ -582,7 +582,7 @@ import Testing
         let interpolated = shortwave.interpolate(type: .solar_backwards_averaged, timeOld: time, timeNew: timeNew, latitude: -22.5, longitude: 17, scalefactor: 1000)
         let averaged = interpolated.mean(by: samples)
 
-        #expect(arraysEqual(averaged, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.3972497, 118.64876, 305.218, 484.64404, 614.4857, 680.3922, 678.1405, 579.0565, 430.74524, 270.19125, 90.775, 3.588, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
+        #expect(arraysEqual(averaged, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.3972497, 118.64876, 305.218, 484.64404, 614.4857, 680.105, 676.857, 579.0565, 430.74524, 270.19125, 90.775, 3.588, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
     }
     
     @Test func polarSolarMidnight() {
@@ -697,13 +697,32 @@ import Testing
         #expect(arraysEqual(solar, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.012618701, 0.060688883, 0.1104959, 0.15968691, 0.20805171, 0.2553846, 0.30148143, 0.34614527, 0.38918778, 0.4304188, 0.46966717, 0.5067633, 0.5415477, 0.57387257, 0.6036, 0.63060194, 0.6547628, 0.6759796, 0.69416225, 0.7092324, 0.72112566, 0.72979206, 0.73519385, 0.73730874, 0.7361272, 0.7316551, 0.7239114, 0.71292967, 0.69875735, 0.681455, 0.66109824, 0.63777256, 0.61157876, 0.58262956, 0.55104864, 0.5169739, 0.48054716, 0.44192877, 0.4012807, 0.35878098, 0.31460992, 0.2689582, 0.22201985, 0.17399698, 0.1250954, 0.075524434, 0.025497437, 1.8446293e-06, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.0001))
         
         let interpolated = shortwave.interpolate(type: .solar_backwards_averaged, timeOld: time, timeNew: timeNew, latitude: 40.4751129, longitude: -7.5, scalefactor: 1)
-        #expect(arraysEqual(interpolated, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 26.0, 69.0, 115.0, 154.0, 186.0, 213.0, 241.0, 271.0, 303.0, 334.0, 362.0, 389.0, 416.0, 439.0, 457.0, 472.0, 482.0, 486.0, 481.0, 468.0, 449.0, 424.0, 395.0, 361.0, 323.0, 286.0, 254.0, 223.0, 194.0, 171.0, 155.0, 145.0, 139.0, 135.0, 130.0, 127.0, 123.0, 118.0, 109.0, 93.0, 77.0, 68.0, 63.0, 56.0, 33.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
-        #expect(arraysEqual(interpolated.mean(by: samples), [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 91.0, 227.75, 347.0, 446.0, 479.25, 407.25, 271.5, 166.25, 132.75, 110.75, 66.0, 9.5, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
+        #expect(arraysEqual(interpolated, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 25.0, 69.0, 115.0, 154.0, 186.0, 213.0, 241.0, 271.0, 303.0, 334.0, 362.0, 389.0, 416.0, 439.0, 457.0, 472.0, 482.0, 486.0, 481.0, 468.0, 449.0, 424.0, 395.0, 361.0, 323.0, 286.0, 254.0, 223.0, 194.0, 171.0, 159.0, 152.0, 144.0, 136.0, 130.0, 127.0, 123.0, 118.0, 109.0, 93.0, 77.0, 68.0, 63.0, 56.0, 33.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
+        #expect(arraysEqual(interpolated.mean(by: samples), [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 90.75, 227.75, 347.0, 446.0, 479.25, 407.25, 271.5, 169.0, 134.25, 110.75, 66.0, 9.5, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
         let partial = TimerangeDt(start: timeNew.range.lowerBound.add(33 * dtNew), nTime: 9, dtSeconds: dtNew)
         let satellite = shortwave.interpolate(type: .solar_backwards_missing_not_averaged, timeOld: time, timeNew: partial, latitude: 40.4751129, longitude: -7.5, scalefactor: 1)
         #expect(arraysEqual(satellite, Array(interpolated[33..<42]), accuracy: 0.001))
     }
     
+    @Test(arguments: [false, true])
+    func solarInterpolationClearnessBounds(direct: Bool) {
+        let hourly = TimerangeDt(start: Timestamp(2026, 3, 20, 11), nTime: 4, dtSeconds: 3600)
+        let fine = TimerangeDt(start: Timestamp(2026, 3, 20, 11, 45), nTime: 4, dtSeconds: 900)
+        let location = Zensun.SolarIntegral.Location(latitude: 0, longitude: 0)
+        let type: ReaderInterpolation = direct ? .solar_direct_backwards_averaged : .solar_backwards_averaged
+        // Equal middle indices should follow the solar profile even when both
+        // neighbouring hours are much darker or brighter.
+        for center in [Float(800), 100] {
+            let outer = 900 - center
+            let input = zip(hourly, [outer, center, center, outer]).map { time, kt in
+                kt * location.clearSkyFactor(at: time, dtSeconds: hourly.dtSeconds, direct: direct)
+            }
+            let values = input.interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 0, longitude: 0, scalefactor: 1000)
+            let expected = fine.map { center * location.clearSkyFactor(at: $0, dtSeconds: fine.dtSeconds, direct: direct) }
+            #expect(arraysEqual(values, expected, accuracy: 0.001))
+        }
+    }
+
     @Test func solarInterpolationNegative() {
         let samples = 4
         // 7 watts at noon is completely unrealistic, but this case may trigger negative values
@@ -714,8 +733,8 @@ import Testing
         #expect(timeNew.range.lowerBound.iso8601_YYYY_MM_dd_HH_mm == "2022-07-30T23:15")
         let interpolated = shortwave.interpolate(type: .solar_backwards_averaged, timeOld: time, timeNew: timeNew, latitude: -22.5, longitude: 17, scalefactor: 10000)
 
-        #expect(arraysEqual(interpolated, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.623, 25.9659, 58.5277, 96.1146, 137.32, 182.6323, 231.284, 281.371, 330.4132, 377.8044, 423.1561, 466.1291, 509.0813, 561.0597, 607.1592, 625.6743, 590.8861, 490.7803, 356.9314, 229.0948, 138.7638, 57.3539, 72.7505, 28.8133, 51.6841, 209.6893, 397.0876, 543.285, 592.9931, 569.9112, 512.8036, 452.6009, 410.6692, 374.7709, 337.5759, 295.9854, 248.6772, 198.5272, 150.0645, 106.4974, 69.1566, 37.3818, 13.3621, 0.9901, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
-        #expect(arraysEqual(interpolated.mean(by: samples), [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.397, 118.649, 305.218, 489.857, 578.625, 195.536, 90.734, 525.819, 437.711, 270.191, 90.775, 3.588, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
+        #expect(arraysEqual(interpolated, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.623, 25.9659, 58.5277, 96.1146, 137.32, 182.6323, 231.284, 281.371, 330.4132, 377.8044, 423.1561, 466.1291, 509.0813, 554.7564, 582.082, 606.2133, 590.8861, 490.7803, 356.9314, 229.0948, 138.7638, 57.3539, 7.0996, 7.0579, 51.6841, 209.6893, 397.0876, 543.285, 570.3469, 546.856, 512.8036, 452.6009, 410.6692, 374.7709, 337.5759, 295.9854, 248.6772, 198.5272, 150.0645, 106.4974, 69.1566, 37.3818, 13.3621, 0.9901, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
+        #expect(arraysEqual(interpolated.mean(by: samples), [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.397225, 118.64865, 305.21817, 488.2807, 567.4904, 195.53596, 68.88272, 514.39386, 437.71115, 270.1914, 90.77508, 3.58805, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.001))
         
         let time2 = TimerangeDt(start: Timestamp(2006, 5, 18), nTime: 24 * 2, dtSeconds: 1800)
         let grid = RegularGrid(nx: 1, ny: 1, latMin: 52.25, lonMin: 21, dx: 1, dy: 1)
@@ -753,11 +772,11 @@ import Testing
         let directRadiation = [Float(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 116.0, 305.0, 485.0, 615.0, 680.0, 681.0, 579.0, 428.0, 272.0, 87.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         let time = TimerangeDt(start: Timestamp(2022, 7, 31), nTime: 24, dtSeconds: 3600)
         let dni = Zensun.calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time, samples: 4)
-        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 55.910053, 499.2151, 725.8759, 836.6867, 889.2297, 909.1607, 907.8904, 842.65845, 752.7663, 654.16754, 396.10678, 35.104233, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
+        #expect(arraysEqual(dni, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 55.918537, 499.2572, 725.8759, 836.5043, 889.0382, 909.1607, 906.92346, 842.65845, 752.9397, 653.05304, 397.39194, 35.31489, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.01))
 
         // Compare the default one-minute sampling with one-second midpoint integration.
         let minute = Zensun.calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time)
-        #expect(arraysEqual(minute, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 59.590717, 498.1699, 725.6174, 836.5227, 889.13666, 909.13824, 907.66187, 842.5758, 752.85114, 653.60785, 395.47156, 36.893787, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.02))
+        #expect(arraysEqual(minute, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 59.594116, 498.2136, 725.61816, 836.3315, 888.9486, 909.10675, 906.7819, 842.5841, 752.954, 652.62115, 396.6734, 37.119827, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], accuracy: 0.02))
 
         // The analytical mean assumes a constant beam during daylight.
         let dni2 = Zensun.calculateBackwardsDNI(directRadiation: directRadiation, latitude: -22.5, longitude: 17, timerange: time)

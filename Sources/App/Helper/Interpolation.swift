@@ -89,11 +89,10 @@ extension Array where Element == Float {
                 ktD = !ktC.isNaN ? ktC : !ktB.isNaN ? ktB : ktA
             }
 
-            var kt = Interpolations.hermite(A: ktA, B: ktB, C: ktC, D: ktD, fraction: fraction)
-            if kt < 0 && self[indexB] >= 0 && self[indexC] >= 0 {
-                // Fall back to linear interpolation if the cubic undershoots.
-                kt = ktB * (1 - fraction) + ktC * fraction
-            }
+            // A sharp cloud transition outside this interval can pull the cubic
+            // beyond either endpoint. Bound clearness before applying solar geometry.
+            let cubic = Interpolations.hermite(A: ktA, B: ktB, C: ktC, D: ktD, fraction: fraction)
+            let kt = Swift.min(Swift.max(cubic, Swift.min(ktB, ktC)), Swift.max(ktB, ktC))
             var radiation = kt * solar
             // Both clear-sky profiles are bounded by the geometric projection.
             if kt > Zensun.solarConstant {
