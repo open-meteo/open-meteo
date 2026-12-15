@@ -35,7 +35,7 @@ extension Array where Element == Float {
             let step = Zensun.SolarIntegral.Step(timestamp, dtSeconds: sourceDt)
             let radius = timestamp.getSunRadius()
             let solar = Zensun.SolarIntegral(location: location, step: step)
-            let factor = (direct ? solar.directClearSky : solar.clearSky) / (radius * radius * step.width)
+            let factor = solar.clearSkyIntegral(direct: direct) / (radius * radius * step.width)
             return Zensun.SolarIntegral.solarClearnessIndex(mean: mean, factor: factor)
         }
 
@@ -61,9 +61,12 @@ extension Array where Element == Float {
             }
             guard mean > 0 else { continue }
             let current = clearness[i]
-            let previous = i > 0 && clearness[i - 1].isFinite ? clearness[i - 1] : current
-            let next = i + 1 < clearness.count && clearness[i + 1].isFinite ? clearness[i + 1] : current
-            let useSpline = mean > 5 && current.isFinite
+            let spline = Zensun.SolarIntegral.useClearnessSpline(mean: mean, index: current)
+                ? Zensun.SolarIntegral.clearnessSpline(
+                    previous: i > 0 ? clearness[i - 1] : .nan,
+                    current: current,
+                    next: i + 1 < clearness.count ? clearness[i + 1] : .nan
+                ) : nil
             var lower = lo
             var upper = Swift.min(lo + dt - offset, hi)
             var sum: Float = 0
@@ -73,9 +76,14 @@ extension Array where Element == Float {
                 let step = Zensun.SolarIntegral.Step(endTime, dtSeconds: upper - lower)
                 let solar = Zensun.SolarIntegral(location: location, step: step)
                 let fraction = Float((lower - lo) + (upper - lo)) / (2 * Float(sourceDt))
-                let kt = useSpline ? splineInterpolateCentered(a: previous, b: current, c: next, fraction: fraction) : 1
+                let kt: Float
+                if let spline {
+                    kt = Zensun.SolarIntegral.splineInterpolateCentered(spline, fraction: fraction)
+                } else {
+                    kt = 1
+                }
                 let radius = endTime.getSunRadius()
-                let weight = kt * (direct ? solar.directClearSky : solar.clearSky) / (radius * radius)
+                let weight = kt * solar.clearSkyIntegral(direct: direct) / (radius * radius)
                 weights.append(weight)
                 sum += weight
                 lower = upper

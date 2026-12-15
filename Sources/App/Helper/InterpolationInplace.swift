@@ -401,7 +401,7 @@ extension Array where Element == Float {
                     let ktC = C > 0 ? Zensun.SolarIntegral.solarClearnessIndex(mean: C, factor: solAvgC) : .nan
                     // A weak signal cannot constrain a spline. Keep the interval mean
                     // and distribute it according to the clear-sky profile alone.
-                    if missingValuesAreBackwardsAveraged && (C <= 5 || !ktC.isFinite) {
+                    if missingValuesAreBackwardsAveraged && !Zensun.SolarIntegral.useClearnessSpline(mean: C, index: ktC) {
                         for step in t...posC {
                             let weight = solar.factor(step - sLow)
                             self[l * nTime + step] = solAvgC > 0 ? (weight / solAvgC) * Swift.max(0, C) : 0
@@ -422,9 +422,7 @@ extension Array where Element == Float {
                         ktD = Zensun.SolarIntegral.solarClearnessIndex(mean: D, factor: solAvgD)
                     }
 
-                    let current = ktC.isFinite ? ktC : ktB.isFinite ? ktB : ktD
-                    let previous = ktB.isFinite ? ktB : current
-                    let next = ktD.isFinite ? ktD : current
+                    let spline = Zensun.SolarIntegral.clearnessSpline(previous: ktB, current: ktC, next: ktD)
                     // Sample interval means at their midpoints. Satellite observations
                     // represent individual steps and keep their original endpoints.
                     let offset: Float = missingValuesAreBackwardsAveraged ? 0.5 : 0
@@ -432,7 +430,7 @@ extension Array where Element == Float {
                     var sum: Float = 0
                     for step in t..<end {
                         let fraction = (Float(step - posB) - offset) / Float(width)
-                        let kt = current.isFinite ? splineInterpolateCentered(a: previous, b: current, c: next, fraction: fraction) : 0
+                        let kt = Zensun.SolarIntegral.splineInterpolateCentered(spline, fraction: fraction)
                         let weight = kt * solar.factor(step - sLow)
                         self[l * nTime + step] = weight
                         sum += weight
@@ -469,7 +467,7 @@ private struct ClearSkySolarFactorCache {
         if !cache[index].isNaN { return cache[index] }
         let geometry = sun[index]
         let solar = Zensun.SolarIntegral(location: location, step: geometry.step)
-        let value = (direct ? solar.directClearSky : solar.clearSky) / geometry.denominator
+        let value = solar.clearSkyIntegral(direct: direct) / geometry.denominator
         cache[index] = value
         return value
     }
@@ -479,24 +477,4 @@ private struct ClearSkySolarFactorCache {
         for index in range { sum += factor(index) }
         return sum / Float(range.count)
     }
-}
-
-/// Shifted spline interpolation
-/// fraction 0 = mean(a,b), fraction 1 = mean (b/c)
-func splineInterpolateCentered(a: Float, b: Float, c: Float, fraction: Float) -> Float {
-    // 1. Clamp fraction to valid 0.0...1.0 range
-    let t = max(0.0, min(1.0, fraction))
-    let oneMinusT = 1.0 - t
-    
-    // 2. Define the start and end anchors based on your midpoints
-    let startPoint = (a + b) * 0.5 // mean(a,b)
-    let controlPoint = b           // point b pulls the curve
-    let endPoint = (b + c) * 0.5   // mean(b,c)
-    
-    // 3. Compute Quadratic Bezier formula
-    let term1 = oneMinusT * oneMinusT * startPoint
-    let term2 = 2.0 * oneMinusT * t * controlPoint
-    let term3 = t * t * endPoint
-    
-    return term1 + term2 + term3
 }

@@ -17,9 +17,34 @@ public enum Zensun {
         var a: Float { cosColatitude * cosSun }
 
         /// Ignore unreliable low-sun factors and cap at 95% of extraterrestrial radiation.
-        static func solarClearnessIndex(mean: Float, factor: Float) -> Float {
+        @inlinable static func solarClearnessIndex(mean: Float, factor: Float) -> Float {
             guard factor > 5 / Zensun.solarConstant, mean.isFinite else { return .nan }
             return min(max(mean, 0) / factor, Zensun.solarConstant * 0.95)
+        }
+
+        /// Weak interval means follow the clear-sky profile without a spline.
+        @inlinable static func useClearnessSpline(mean: Float, index: Float) -> Bool {
+            mean > 5 && index.isFinite
+        }
+
+        /// Build the quadratic Bézier control points once per source interval.
+        /// For satellite gaps the central index may itself be missing.
+        @inlinable static func clearnessSpline(previous: Float, current: Float, next: Float) -> (start: Float, control: Float, end: Float) {
+            let b = current.isFinite ? current : previous.isFinite ? previous : next.isFinite ? next : 0
+            let a = previous.isFinite ? previous : b
+            let c = next.isFinite ? next : b
+            return ((a + b) * 0.5, b, (b + c) * 0.5)
+        }
+
+        @inlinable static func splineInterpolateCentered(_ spline: (start: Float, control: Float, end: Float), fraction: Float) -> Float {
+            let t = max(0, min(1, fraction))
+            let u = 1 - t
+            return u * u * spline.start + 2 * u * t * spline.control + t * t * spline.end
+        }
+
+        /// Integrated Meinel direct radiation or Haurwitz global radiation.
+        @inline(__always) func clearSkyIntegral(direct: Bool) -> Float {
+            direct ? directClearSky : clearSky
         }
 
         /// Reuse the site geometry across timestamps.
