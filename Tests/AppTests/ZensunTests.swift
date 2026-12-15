@@ -57,6 +57,23 @@ import Testing
         #expect(isDay == [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     }
 
+    @Test func isDayBeforeUnixEpoch() {
+        let time = TimerangeDt(start: Timestamp(1969, 3, 20), nTime: 5, dtSeconds: 21600)
+        #expect(Timestamp(1969, 3, 20, 12).secondsSinceMidnight == 43200)
+        #expect(Zensun.calculateIsDay(timeRange: time, lat: 0, lon: 0) == [0, 0, 1, 1, 0])
+    }
+
+    @Test func isDayAtDateLine() {
+        // On May 26 at 68°N, 180°E, sunrise is at 00:26 and sunset at 23:53 UTC+12.
+        let rise = TimerangeDt(start: Timestamp(2026, 5, 25, 12, 20), nTime: 4, dtSeconds: 300)
+        // The next local date is polar day. At midnight the sun is back above -0.83333°.
+        let set = TimerangeDt(start: Timestamp(2026, 5, 26, 11, 44), nTime: 5, dtSeconds: 240)
+        for longitude: Float in [180, -180] {
+            #expect(Zensun.calculateIsDay(timeRange: rise, lat: 68, lon: longitude) == [0, 0, 1, 1])
+            #expect(Zensun.calculateIsDay(timeRange: set, lat: 68, lon: longitude) == [1, 1, 1, 0, 1])
+        }
+    }
+
     struct SunReference: Sendable {
         let name: String
         let latitude: Float
@@ -1270,8 +1287,23 @@ import Testing
             let dni = Zensun.calculateInstantDNI(directRadiation: bounded, latitude: latitude, longitude: longitude, timerange: time)
             let diffuse = zip(shortwave, horizontal).map(Zensun.radiationResidual)
             for (output, expected) in [(Zensun.InstantRadiationOutput.direct, bounded), (.dni, dni), (.diffuse, diffuse)] {
-                let values = Zensun.calculateInstantRadiation(beam, shortwave: sw, latitude: latitude, longitude: longitude, timerange: time, output: output)
+                let values = Zensun.calculateInstantRadiation(beam, component: .shortwave(sw), latitude: latitude, longitude: longitude, timerange: time, output: output)
                 #expect(arraysEqual(values, expected))
+            }
+        }
+    }
+
+    @Test func tiltedIrradianceDiffuseInput() {
+        let time = TimerangeDt(start: Timestamp(2026, 3, 20, 12), nTime: 2, dtSeconds: 3600)
+        let direct: [Float] = [200, 300, 100]
+        let diffuse: [Float] = [100, 50, 200]
+        let total: [Float] = [300, 350, 300]
+        for instant in [false, true] {
+            for (beam, sky) in [(direct, diffuse), (Array(direct.dropLast()), diffuse), (direct, Array(diffuse.dropLast()))] {
+                let actual = Zensun.calculateTiltedIrradiance(directRadiation: beam, diffuseRadiation: sky, tilt: 45, azimuth: 0, latitude: 40, longitude: 0, timerange: time, convertBackwardsToInstant: instant)
+                let shortwave = Array(total.prefix(min(beam.count, sky.count)))
+                let expected = Zensun.calculateTiltedIrradiance(directRadiation: beam, shortwaveRadiation: shortwave, tilt: 45, azimuth: 0, latitude: 40, longitude: 0, timerange: time, convertBackwardsToInstant: instant)
+                #expect(actual == expected)
             }
         }
     }

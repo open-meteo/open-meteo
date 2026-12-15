@@ -14,23 +14,28 @@ extension Zensun {
     /// Direct and diffuse radiation must be backwards averaged over `time.dtSeconds`
     /// For convenience, if `convertBackwardsToInstant` is set, output is converted to instantaneous values
     public static func calculateTiltedIrradiance(directRadiation: [Float], diffuseRadiation: [Float], tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
-        let shortwave = zip(directRadiation, diffuseRadiation).map(+)
-        return calculateTiltedIrradiance(directRadiation: directRadiation, shortwaveRadiation: shortwave, tilt: tilt, azimuth: arrayAzimuth, latitude: latitude, longitude: longitude, timerange: timerange, convertBackwardsToInstant: convertBackwardsToInstant)
+        return calculateTiltedIrradiance(directRadiation: directRadiation, component: .diffuse(diffuseRadiation), tilt: tilt, azimuth: arrayAzimuth, latitude: latitude, longitude: longitude, timerange: timerange, convertBackwardsToInstant: convertBackwardsToInstant)
     }
 
     /// Independently interpolated components can exceed the measured shortwave total.
     /// Bound the beam and use the remaining horizontal irradiance as diffuse radiation.
     static func calculateTiltedIrradiance(directRadiation: [Float], shortwaveRadiation: [Float], tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
+        return calculateTiltedIrradiance(directRadiation: directRadiation, component: .shortwave(shortwaveRadiation), tilt: tilt, azimuth: arrayAzimuth, latitude: latitude, longitude: longitude, timerange: timerange, convertBackwardsToInstant: convertBackwardsToInstant)
+    }
+
+    private static func calculateTiltedIrradiance(directRadiation: [Float], component: RadiationComponent, tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
         let radians = Double.pi / 180
         let panel = SolarPanel(tilt: Double(tilt) * radians, azimuth: Double(arrayAzimuth) * radians)
         if convertBackwardsToInstant {
-            return calculateInstantRadiation(directRadiation, shortwave: shortwaveRadiation, latitude: latitude, longitude: longitude, timerange: timerange, output: .tilted(panel))
+            return calculateInstantRadiation(directRadiation, component: component, latitude: latitude, longitude: longitude, timerange: timerange, output: .tilted(panel))
         }
 
         let site = SolarSite(latitude: latitude, longitude: longitude)
         let width = SolarBeamInterval.hourAngleWidth(seconds: timerange.dtSeconds)
-        return zip(zip(directRadiation, shortwaveRadiation), timerange).map { radiation, timestamp in
-            let (direct, total) = radiation
+        let count = min(directRadiation.count, component.count)
+        return zip(0..<count, timerange).map { i, timestamp in
+            let direct = directRadiation[i]
+            let total = component.total(at: i, direct: direct)
             if direct.isNaN || total.isNaN { return .nan }
             guard total > 0 else { return 0 }
 

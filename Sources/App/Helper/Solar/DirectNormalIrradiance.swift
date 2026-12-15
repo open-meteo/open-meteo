@@ -73,23 +73,43 @@ extension Zensun {
         }
     }
 
+    /// The second horizontal component supplied alongside direct radiation.
+    enum RadiationComponent {
+        case diffuse([Float])
+        case shortwave([Float])
+
+        var count: Int {
+            switch self {
+            case .diffuse(let values), .shortwave(let values): return values.count
+            }
+        }
+
+        @inline(__always) func total(at index: Int, direct: Float) -> Float {
+            switch self {
+            case .diffuse(let values): return direct + values[index]
+            case .shortwave(let values): return values[index]
+            }
+        }
+    }
+
     enum InstantRadiationOutput {
         case direct, diffuse, dni, shortwave, tilted(SolarPanel)
     }
 
     /// Walk backwards so the direct and shortwave profiles share one solar position
     /// per timestamp. Only the next clearness index for each profile is needed.
-    static func calculateInstantRadiation(_ means: [Float], shortwave: [Float]? = nil, latitude: Float, longitude: Float, timerange: TimerangeDt, output: InstantRadiationOutput) -> [Float] {
+    static func calculateInstantRadiation(_ means: [Float], component: RadiationComponent? = nil, latitude: Float, longitude: Float, timerange: TimerangeDt, output: InstantRadiationOutput) -> [Float] {
         let site = SolarSite(latitude: latitude, longitude: longitude)
         let width = SolarBeamInterval.hourAngleWidth(seconds: timerange.dtSeconds)
-        let count = min(timerange.count, means.count, shortwave?.count ?? means.count)
+        let count = min(timerange.count, means.count, component?.count ?? means.count)
         var result = [Float](repeating: 0, count: count)
         var next: ClearnessSample?
         var nextShortwave: ClearnessSample?
         let directProfile = if case .shortwave = output { false } else { true }
-        let needsShortwave = !directProfile || shortwave != nil
+        let needsShortwave = !directProfile || component != nil
         let isDNI = if case .dni = output { true } else { false }
-        let available = max(means.count, shortwave?.count ?? 0)
+        // Only an independent shortwave series can provide lookahead beyond direct.
+        let available = if case .shortwave(let values) = component { max(means.count, values.count) } else { means.count }
         for i in (0..<min(count + 1, available)).reversed() {
             let timestamp = timerange.range.lowerBound.add(i * timerange.dtSeconds)
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
@@ -98,16 +118,19 @@ extension Zensun {
                 ? sun.meanProfiles(direct: directProfile, shortwave: needsShortwave)
                 : ProfileMeans(direct: 0, shortwave: 0)
             let profile = directProfile ? profiles.direct : profiles.shortwave
-            let (horizontal, sample) = sun.instantHorizontalIrradiance(means, at: i, direct: directProfile, profile: profile, weight: weight, following: next)
+            // The two inputs may have different lookahead availability.
+            let mean = i < means.count ? means[i] : .nan
+            let (horizontal, sample) = sun.instantHorizontalIrradiance(mean, direct: directProfile, profile: profile, weight: weight, following: next)
             next = sample
-            guard let shortwave else {
+            guard let component else {
                 if i < count {
                     result[i] = Float(isDNI ? sun.instantDNI(horizontal) : horizontal)
                 }
                 continue
             }
 
-            let (total, shortwaveSample) = sun.instantHorizontalIrradiance(shortwave, at: i, direct: false, profile: profiles.shortwave, weight: weight, following: nextShortwave)
+            let totalMean = i < component.count ? component.total(at: i, direct: mean) : .nan
+            let (total, shortwaveSample) = sun.instantHorizontalIrradiance(totalMean, direct: false, profile: profiles.shortwave, weight: weight, following: nextShortwave)
             nextShortwave = shortwaveSample
             guard i < count else { continue }
             switch output {
@@ -253,10 +276,8 @@ extension Zensun {
             endCosZenith > 0 ? smoothstep(minimumCosZenith / sin(3 * Double.pi / 180)) : 0
         }
 
-        @inline(__always) fileprivate func instantHorizontalIrradiance(_ means: [Float], at index: Int, direct: Bool, profile: Double, weight: Double, following: ClearnessSample?) -> (irradiance: Double, sample: ClearnessSample?) {
-            // The two inputs may have different lookahead availability.
-            guard index < means.count, means[index].isFinite else { return (.nan, nil) }
-            let mean = means[index]
+        @inline(__always) fileprivate func instantHorizontalIrradiance(_ mean: Float, direct: Bool, profile: Double, weight: Double, following: ClearnessSample?) -> (irradiance: Double, sample: ClearnessSample?) {
+            guard mean.isFinite else { return (.nan, nil) }
             guard profile > 0 else { return (0, nil) }
             let endpoint = horizontalProfile(endCosZenith, direct: direct)
             guard endpoint > 0 else { return (0, nil) }

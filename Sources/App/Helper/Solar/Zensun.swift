@@ -496,7 +496,7 @@ extension Timestamp {
 
     /// Number of seconds since midnight
     public var secondsSinceMidnight: Int {
-        return timeIntervalSince1970 % (24 * 3600)
+        return timeIntervalSince1970.moduloPositive(86400)
     }
 
     /// Seconds per year if a year has 365.25 days
@@ -506,7 +506,7 @@ extension Timestamp {
 
     /// E.g. 2.5 for 2:30
     public var hourWithFraction: Float {
-        Float(((timeIntervalSince1970 % 86400) + 86400) % 86400) / 3600
+        Float(secondsSinceMidnight) / 3600
     }
 
     @inlinable public func getSunDeclination() -> Float {

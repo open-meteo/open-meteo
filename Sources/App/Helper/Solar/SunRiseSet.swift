@@ -45,10 +45,8 @@ extension Zensun {
     /// Calculate daylight duration. `localMidnight` should be be aligned to 0:00 localtime. E.g. 22 UTC for CEST.
     public static func calculateDaylightDuration(localMidnight: Range<Timestamp>, lat: Float) -> [Float] {
         return localMidnight.stride(dtSeconds: 86400).map { date in
-            let t1 = date.add(12 * 3600).getSunDeclination().degreesToRadians
-            let alpha = Float(0.83333).degreesToRadians
-            let t0 = lat.degreesToRadians
-            let arg = -(sin(alpha) + sin(t0) * sin(t1)) / (cos(t0) * cos(t1))
+            let declination = date.add(12 * 3600).getSunDeclination()
+            let arg = sunTransitHourAngleCosine(latitude: lat, declination: declination)
             guard arg <= 1 && arg >= -1 else {
                 // polar night or day
                 return arg > 1 ? 0 : 24 * 3600
@@ -61,7 +59,7 @@ extension Zensun {
     public enum SunTransit {
         case polarNight
         case polarDay
-        /// Seconds after midnight in local time!
+        /// Seconds relative to the UTC midnight passed to calculateSunTransit.
         case transit(rise: Int, set: Int)
     }
 
@@ -105,30 +103,27 @@ extension Zensun {
 
     /// Calculate if a given timestep has daylight (`1`) or not (`0`) using sun transit calculation
     public static func calculateIsDay(timeRange: TimerangeDt, lat: Float, lon: Float) -> [Float] {
-        let universalUtcOffsetSeconds = Int(lon / 15 * 3600)
-        var lastCalculatedTransit: (date: Timestamp, transit: SunTransit)?
-        return timeRange.map({ time -> Float in
-            // As we iteratate over an hourly range, caculate local-time midnight night for the given timestamp
-            let localMidnight = time.add(universalUtcOffsetSeconds).floor(toNearest: 24 * 3600).add(-1 * universalUtcOffsetSeconds)
-
-            // calculate new transit if required
-            if lastCalculatedTransit?.date != localMidnight {
-                lastCalculatedTransit = (localMidnight, calculateSunTransit(utcMidnight: localMidnight, lat: lat, lon: lon))
+        let offset = Int(lon / 15 * 3600)
+        var cachedDate: Timestamp?
+        var transit = SunTransit.polarNight
+        return timeRange.map { time in
+            // Longitude selects the solar date. calculateSunTransit already shifts noon.
+            let utcMidnight = time.add(offset).floor(toNearest: 86400)
+            if cachedDate != utcMidnight {
+                cachedDate = utcMidnight
+                transit = calculateSunTransit(utcMidnight: utcMidnight, lat: lat, lon: lon)
             }
-            guard let lastCalculatedTransit else {
-                fatalError("Not possible")
-            }
-            switch lastCalculatedTransit.transit {
+            switch transit {
             case .polarNight:
                 return 0
             case .polarDay:
                 return 1
-            case .transit(rise: let rise, set: let set):
-                // Compare in local time
-                let secondsSinceMidnight = time.add(universalUtcOffsetSeconds).secondsSinceMidnight
-                return secondsSinceMidnight > (rise + universalUtcOffsetSeconds) && secondsSinceMidnight < (set + universalUtcOffsetSeconds) ? 1 : 0
+            case .transit(let rise, let set):
+                // The event can fall on the preceding or following UTC date.
+                let seconds = time.timeIntervalSince1970 - utcMidnight.timeIntervalSince1970
+                return seconds > rise && seconds < set ? 1 : 0
             }
-        })
+        }
     }
 
     /// Integrate the 60–180 W/m² sunshine transition around the 120 W/m² threshold.
