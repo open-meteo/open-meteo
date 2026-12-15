@@ -443,7 +443,7 @@ extension Array where Element == Float {
 
 /// Lazy clear-sky calculations used by solar interpolation.
 private struct ClearSkySolarFactorCache {
-    typealias Sun = (step: Zensun.SolarIntegral.Step, denominator: Float)
+    typealias Sun = Zensun.SolarIntegral.ClearSkyStep
     private let sun: [Sun]
     private let location: Zensun.SolarIntegral.Location
     private let direct: Bool
@@ -453,9 +453,7 @@ private struct ClearSkySolarFactorCache {
     static func geometry(time: TimerangeDt, hours: Range<Int>) -> [Sun] {
         hours.map { index in
             let timestamp = time.range.lowerBound.add(index * time.dtSeconds)
-            let step = Zensun.SolarIntegral.Step(timestamp, dtSeconds: time.dtSeconds)
-            let radius = timestamp.getSunRadius()
-            return (step, radius * radius * step.width)
+            return Sun(timestamp, dtSeconds: time.dtSeconds)
         }
     }
 
@@ -469,9 +467,7 @@ private struct ClearSkySolarFactorCache {
     // Normalize the daylight integral by the full step, including any darkness.
     mutating func factor(_ index: Int) -> Float {
         if !cache[index].isNaN { return cache[index] }
-        let geometry = sun[index]
-        let solar = Zensun.SolarIntegral(location: location, step: geometry.step)
-        let value = solar.clearSkyIntegral(direct: direct) / geometry.denominator
+        let value = sun[index].factor(at: location, direct: direct)
         cache[index] = value
         return value
     }

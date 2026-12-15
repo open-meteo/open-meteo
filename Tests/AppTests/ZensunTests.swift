@@ -506,10 +506,10 @@ import Testing
         // At midday both intervals are fully sunlit. A zero following mean halves
         // the normalized irradiance at their shared endpoint for every step size.
         let time = TimerangeDt(start: Timestamp(2026, 3, 20, 12), nTime: 1, dtSeconds: dtSeconds)
-        let total = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: [300], latitude: 0, longitude: 0, timerange: time)
+        let total = Zensun.calculateInstantRadiation([300], latitude: 0, longitude: 0, timerange: time, output: .shortwave)
         let dni = Zensun.calculateBackwardsDNI(directRadiation: [200], latitude: 0, longitude: 0, timerange: time, convertToInstant: true)
         let tilted = Zensun.calculateTiltedIrradiance(directRadiation: [200], shortwaveRadiation: [300], tilt: 45, azimuth: 0, latitude: 0, longitude: 0, timerange: time, convertBackwardsToInstant: true)
-        let fallingTotal = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: [300, 0], latitude: 0, longitude: 0, timerange: time)
+        let fallingTotal = Zensun.calculateInstantRadiation([300, 0], latitude: 0, longitude: 0, timerange: time, output: .shortwave)
         let fallingDni = Zensun.calculateBackwardsDNI(directRadiation: [200, 0], latitude: 0, longitude: 0, timerange: time, convertToInstant: true)
         let fallingTilted = Zensun.calculateTiltedIrradiance(directRadiation: [200, 0], shortwaveRadiation: [300, 0], tilt: 45, azimuth: 0, latitude: 0, longitude: 0, timerange: time, convertBackwardsToInstant: true)
         #expect(arraysEqual(fallingTotal, [total[0] / 2], accuracy: 0.001))
@@ -742,10 +742,10 @@ import Testing
         for center in [Float(800), 100] {
             let outer = 900 - center
             let input = zip(hourly, [outer, center, center, outer]).map { time, kt in
-                kt * location.clearSkyFactor(at: time, dtSeconds: hourly.dtSeconds, direct: direct)
+                kt * Zensun.SolarIntegral.ClearSkyStep(time, dtSeconds: hourly.dtSeconds).factor(at: location, direct: direct)
             }
             let values = input.interpolate(type: type, timeOld: hourly, timeNew: fine, latitude: 0, longitude: 0, scalefactor: 1000)
-            let expected = fine.map { center * location.clearSkyFactor(at: $0, dtSeconds: fine.dtSeconds, direct: direct) }
+            let expected = fine.map { center * Zensun.SolarIntegral.ClearSkyStep($0, dtSeconds: fine.dtSeconds).factor(at: location, direct: direct) }
             #expect(arraysEqual(values, expected, accuracy: 0.001))
         }
     }
@@ -972,7 +972,7 @@ import Testing
         let instant = Zensun.calculateBackwardsDNI(directRadiation: hourly, latitude: latitude, longitude: longitude, timerange: time, convertToInstant: true)
         #expect(arraysEqual(instant, [197.07846, 419.3894, 568.01917, 672.2759, 742.2587, 789.26245, 819.3811, 833.3808, 833.213, 818.50977, 790.1891, 747.4355, 676.9088, 556.7209, 366.34995, 81.15347, 0.0], accuracy: 0.01))
 
-        let direct = Zensun.calculateInstantDirectRadiation(directRadiation: hourly, latitude: latitude, longitude: longitude, timerange: time)
+        let direct = Zensun.calculateInstantRadiation(hourly, latitude: latitude, longitude: longitude, timerange: time, output: .direct)
         #expect(arraysEqual(direct, [29.283337, 122.55888, 248.45169, 386.02176, 514.61835, 620.8506, 694.64215, 727.18823, 716.0333, 662.19574, 572.87897, 458.16162, 325.33652, 187.5779, 70.23063, 4.449201, 0.0], accuracy: 0.01))
         #expect(arraysEqual(Zensun.calculateInstantDNI(directRadiation: direct, latitude: latitude, longitude: longitude, timerange: time), instant, accuracy: 0.01))
 
@@ -1060,7 +1060,7 @@ import Testing
         #expect(arraysEqual(dni, [0, 1.4343927e-06], accuracy: 0.0000001))
         #expect(arraysEqual(instant, [0, 0.0010272535], accuracy: 0.00001))
 
-        let direct = Zensun.calculateInstantDirectRadiation(directRadiation: [1, 1], latitude: 0, longitude: longitude, timerange: time)
+        let direct = Zensun.calculateInstantRadiation([1, 1], latitude: 0, longitude: longitude, timerange: time, output: .direct)
         #expect(arraysEqual(direct, [0.0, 6.0225034], accuracy: 0.01))
         #expect(arraysEqual(Zensun.calculateInstantDNI(directRadiation: direct, latitude: 0, longitude: longitude, timerange: time), instant, accuracy: 0.01))
 
@@ -1079,7 +1079,7 @@ import Testing
         let longitude = 5 - 15 * end.getSunEquationOfTime()
         let time = TimerangeDt(start: end, nTime: 1, dtSeconds: 900)
         let mu = sin(Float(5).degreesToRadians) * cos(end.getSunDeclination().degreesToRadians)
-        let total = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: [60], latitude: 0, longitude: longitude, timerange: time)[0]
+        let total = Zensun.calculateInstantRadiation([60], latitude: 0, longitude: longitude, timerange: time, output: .shortwave)[0]
         let dni = Zensun.calculateBackwardsDNI(directRadiation: [30], latitude: 0, longitude: longitude, timerange: time, convertToInstant: true)[0]
         let tracker = Zensun.calculateTiltedIrradiance(directRadiation: [30], shortwaveRadiation: [60], tilt: .nan, azimuth: .nan, latitude: 0, longitude: longitude, timerange: time, convertBackwardsToInstant: true)
         let skyView = (1 + mu) / 2
@@ -1108,10 +1108,10 @@ import Testing
         let cases: [(elevation: Float, ratio: Float)] = [(-1, 1), (0, 1), (1.5, 0.75), (3, 0.5), (5, 0.5)]
         for (elevation, ratio) in cases {
             let longitude = -elevation - 15 * end.getSunEquationOfTime()
-            let direct = Zensun.calculateInstantDirectRadiation(directRadiation: [1], latitude: 0, longitude: longitude, timerange: time)
-            let total = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: [1], latitude: 0, longitude: longitude, timerange: time)
-            let fallingDirect = Zensun.calculateInstantDirectRadiation(directRadiation: [1, 0], latitude: 0, longitude: longitude, timerange: time)
-            let fallingTotal = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: [1, 0], latitude: 0, longitude: longitude, timerange: time)
+            let direct = Zensun.calculateInstantRadiation([1], latitude: 0, longitude: longitude, timerange: time, output: .direct)
+            let total = Zensun.calculateInstantRadiation([1], latitude: 0, longitude: longitude, timerange: time, output: .shortwave)
+            let fallingDirect = Zensun.calculateInstantRadiation([1, 0], latitude: 0, longitude: longitude, timerange: time, output: .direct)
+            let fallingTotal = Zensun.calculateInstantRadiation([1, 0], latitude: 0, longitude: longitude, timerange: time, output: .shortwave)
             #expect(abs(fallingDirect[0] / direct[0] - ratio) < 0.001)
             #expect(abs(fallingTotal[0] / total[0] - ratio) < 0.001)
         }
@@ -1123,13 +1123,13 @@ import Testing
         let time = TimerangeDt(start: Timestamp(2026, 6, 26, 3), nTime: 1, dtSeconds: 3600)
         let limit = Zensun.extraTerrestrialRadiationInstant(latitude: latitude, longitude: longitude, timerange: time)
         // Berlin at 03:00 UTC. The unbounded Haurwitz ratio amplified 2 W/m² to 92 W/m².
-        let sunrise = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: [2, 10], latitude: latitude, longitude: longitude, timerange: time)
+        let sunrise = Zensun.calculateInstantRadiation([2, 10], latitude: latitude, longitude: longitude, timerange: time, output: .shortwave)
         #expect(arraysEqual(sunrise, [0.11590403], accuracy: 0.001))
         for input: [Float] in [[2], [2, .nan]] {
-            let isolated = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: input, latitude: latitude, longitude: longitude, timerange: time)
+            let isolated = Zensun.calculateInstantRadiation(input, latitude: latitude, longitude: longitude, timerange: time, output: .shortwave)
             #expect(arraysEqual(isolated, limit, accuracy: 0.001))
         }
-        let zero = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: [0, 10], latitude: latitude, longitude: longitude, timerange: time)
+        let zero = Zensun.calculateInstantRadiation([0, 10], latitude: latitude, longitude: longitude, timerange: time, output: .shortwave)
         #expect(arraysEqual(zero, [0]))
     }
 
@@ -1230,8 +1230,8 @@ import Testing
         let total: [Float] = [1, 10, .nan, 277, 429, 575]
         // Compare with separate conversions when either input lacks the next hour.
         for (beam, sw) in [(direct, total), (Array(direct.dropLast()), total), (direct, Array(total.dropLast()))] {
-            let horizontal = Zensun.calculateInstantDirectRadiation(directRadiation: beam, latitude: latitude, longitude: longitude, timerange: time)
-            let shortwave = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: sw, latitude: latitude, longitude: longitude, timerange: time)
+            let horizontal = Zensun.calculateInstantRadiation(beam, latitude: latitude, longitude: longitude, timerange: time, output: .direct)
+            let shortwave = Zensun.calculateInstantRadiation(sw, latitude: latitude, longitude: longitude, timerange: time, output: .shortwave)
             let bounded = zip(horizontal, shortwave).map { direct, total in total.isNaN ? direct : min(direct, total) }
             let dni = Zensun.calculateInstantDNI(directRadiation: bounded, latitude: latitude, longitude: longitude, timerange: time)
             let diffuse = zip(shortwave, horizontal).map(Zensun.radiationResidual)

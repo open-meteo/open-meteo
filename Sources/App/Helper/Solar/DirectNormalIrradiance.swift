@@ -25,8 +25,12 @@ extension Zensun {
             if mean.isNaN { return .nan }
             guard mean > 0 else { return 0 }
             let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
-            let mu = sun.midpoint
-            return Float(sun.limitedDNI(sun.beam(mean, at: mu), at: mu))
+            let mu = sun.a + sun.b * cos(sun.end - width / 2)
+            guard mu > 0 else { return 0 }
+            let profile = sun.meanProfile(direct: true)
+            guard profile > 0 else { return 0 }
+            let beam = min(Double(mean) * meinelTransmission(mu) / profile, sun.maximumBeam)
+            return Float(sun.limitedDNI(beam, at: mu))
         }
         return dni.mean(by: samples)
     }
@@ -57,14 +61,6 @@ extension Zensun {
             }
             return Float(energy / width)
         }
-    }
-
-    static func calculateInstantDirectRadiation(directRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
-        calculateInstantRadiation(directRadiation, latitude: latitude, longitude: longitude, timerange: timerange, output: .direct)
-    }
-
-    static func calculateInstantShortwaveRadiation(shortwaveRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt) -> [Float] {
-        calculateInstantRadiation(shortwaveRadiation, latitude: latitude, longitude: longitude, timerange: timerange, output: .shortwave)
     }
 
     enum InstantRadiationOutput {
@@ -163,10 +159,20 @@ extension Zensun {
             if minimumProjection >= 0 {
                 return a * width + b * (sin(end) - sin(start))
             }
-            return positiveSolarIntegral(a: a, b: b, start: start, end: end)
+            guard a + b > 0 else { return 0 }
+            let limit = acos(-a / b)
+            let lo = max(start, -limit)
+            let hi = min(end, limit)
+            var integral = hi > lo ? a * (hi - lo) + b * (sin(hi) - sin(lo)) : 0
+            // An interval crossing solar midnight can also include the previous sunset.
+            if start < -.pi {
+                let previous = max(start + 2 * .pi, -limit)
+                if previous < limit {
+                    integral += a * (limit - previous) + b * (sin(limit) - sin(previous))
+                }
+            }
+            return integral
         }
-
-        var midpoint: Double { a + b * cos(end - width / 2) }
 
         /// Include solar midnight when the interval crosses it.
         var minimumProjection: Double {
@@ -202,9 +208,9 @@ extension Zensun {
             next = nil
             guard mean.isFinite else { return .nan }
             guard mu > 0 else { return 0 }
-            let endpoint = direct ? directHorizontalProfile(mu) : haurwitzProfile(mu)
+            let endpoint = horizontalProfile(mu, direct: direct)
             guard endpoint > 0 else { return 0 }
-            let profile = direct ? meanDirectProfile : meanShortwaveProfile
+            let profile = meanProfile(direct: direct)
             guard profile > 0 else { return 0 }
             let scale = Double(max(0, mean)) / profile
             if weight > 0 {
@@ -229,24 +235,9 @@ extension Zensun {
             return min(limited + (horizontal - limited) * smoothstep(signal / 5), limit)
         }
 
-        /// Normalize the Meinel profile to the interval mean and evaluate it at the given projection.
-        func beam(_ horizontal: Float, at mu: Double) -> Double {
-            guard mu > 0, horizontal > 0 else { return 0 }
-            let profile = meanDirectProfile
-            guard profile > 0 else { return 0 }
-            let transmission = meinelTransmission(mu)
-            return min(Double(horizontal) * transmission / profile, maximumBeam)
-        }
-
-        var meanShortwaveProfile: Double {
+        @inline(__always) func meanProfile(direct: Bool) -> Double {
             daylightIntegral { angle in
-                haurwitzProfile(a + b * cos(angle))
-            } / width
-        }
-
-        var meanDirectProfile: Double {
-            daylightIntegral { angle in
-                directHorizontalProfile(a + b * cos(angle))
+                horizontalProfile(a + b * cos(angle), direct: direct)
             } / width
         }
 
@@ -287,18 +278,16 @@ extension Zensun {
         }
     }
 
-    @inline(__always) static func haurwitzProfile(_ mu: Double) -> Double {
-        Double(SolarIntegral.clearSkyProfile(mu: Float(mu), direct: false))
+    @inline(__always) static func horizontalProfile(_ mu: Double, direct: Bool) -> Double {
+        if direct { return mu * meinelTransmission(mu) }
+        let projection = Float(mu)
+        return projection < 0.005 ? 0 : Double(projection * exp(-0.057 / projection))
     }
 
     /// Meinel & Meinel (1976) direct-beam transmission with relative air mass 1/mu.
     private static func meinelTransmission(_ mu: Double) -> Double {
         guard mu > 0 else { return 0 }
         return pow(0.7, pow(1 / mu, 0.678))
-    }
-
-    static func directHorizontalProfile(_ mu: Double) -> Double {
-        mu * meinelTransmission(mu)
     }
 
     /// Three-point Gauss-Legendre quadrature over the sunlit hour angles.
@@ -311,25 +300,5 @@ extension Zensun {
         let middle = integrand(center)
         let right = integrand(center + offset)
         return halfWidth * (5 * (left + right) + 8 * middle) / 9
-    }
-
-    /// Integral of max(a + b cos(h), 0) over the hour-angle interval.
-    private static func positiveSolarIntegral(a: Double, b: Double, start: Double, end: Double) -> Double {
-        guard a + b > 0 else { return 0 }
-        if a >= b {
-            return a * (end - start) + b * (sin(end) - sin(start))
-        }
-        let limit = acos(-a / b)
-        let lo = max(start, -limit)
-        let hi = min(end, limit)
-        var integral = hi > lo ? a * (hi - lo) + b * (sin(hi) - sin(lo)) : 0
-        // An interval crossing solar midnight can also include the previous sunset.
-        if start < -.pi {
-            let previous = max(start + 2 * .pi, -limit)
-            if previous < limit {
-                integral += a * (limit - previous) + b * (sin(limit) - sin(previous))
-            }
-        }
-        return integral
     }
 }

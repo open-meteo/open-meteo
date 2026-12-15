@@ -46,14 +46,12 @@ public enum Zensun {
         /// Integrated Meinel direct radiation or Haurwitz global radiation.
         @inline(__always) func clearSkyIntegral(direct: Bool, minimumProjection: Float = 0) -> Float {
             let (first, second) = daylight(minimumProjection: minimumProjection)
-            if direct { return directIntegral(first) + directIntegral(second) }
-            return clearSkyIntegral(first) + clearSkyIntegral(second)
+            return clearSkyIntegral(first, direct: direct) + clearSkyIntegral(second, direct: direct)
         }
 
         /// Use the same horizontal profile at acquisition time and in the integral.
         @inline(__always) static func clearSkyProfile(mu: Float, direct: Bool) -> Float {
-            if direct { return Float(directHorizontalProfile(Double(mu))) }
-            return mu < 0.005 ? 0 : mu * exp(-0.057 / mu)
+            Float(horizontalProfile(Double(mu), direct: direct))
         }
 
         /// Reuse the site geometry across timestamps.
@@ -66,12 +64,21 @@ public enum Zensun {
                 sinColatitude = sin(colatitude)
                 self.longitude = longitude.degreesToRadians
             }
+        }
 
-            @inline(__always) func clearSkyFactor(at timestamp: Timestamp, dtSeconds: Int, direct: Bool) -> Float {
-                let step = Step(timestamp, dtSeconds: dtSeconds)
-                let solar = SolarIntegral(location: self, step: step)
+        /// Normalize clear-sky integrals by Earth–Sun distance squared and the full step width.
+        struct ClearSkyStep {
+            let step: Step
+            let denominator: Float
+
+            init(_ timestamp: Timestamp, dtSeconds: Int) {
+                step = Step(timestamp, dtSeconds: dtSeconds)
                 let radius = timestamp.getSunRadius()
-                return solar.clearSkyIntegral(direct: direct) / (radius * radius * step.width)
+                denominator = radius * radius * step.width
+            }
+
+            @inline(__always) func factor(at location: Location, direct: Bool) -> Float {
+                SolarIntegral(location: location, step: step).clearSkyIntegral(direct: direct) / denominator
             }
         }
 
@@ -155,23 +162,20 @@ public enum Zensun {
             return min(scale, maximum / meanProfile)
         }
 
-        private func directIntegral(_ interval: Range<Float>?) -> Float {
-            guard let interval else { return 0 }
-            let center = (interval.lowerBound + interval.upperBound) * 0.5 - longitude
-            let halfWidth = (interval.upperBound - interval.lowerBound) * 0.5
-            let offset = halfWidth * 0.77459667
-            let left = directHorizontalProfile(Double(a + b * cos(center - offset)))
-            let middle = directHorizontalProfile(Double(a + b * cos(center)))
-            let right = directHorizontalProfile(Double(a + b * cos(center + offset)))
-            return halfWidth * Float((5 * (left + right) + 8 * middle) / 9)
-        }
-
-        // Three-point Gauss-Legendre integration of the Haurwitz profile.
-        private func clearSkyIntegral(_ interval: Range<Float>?) -> Float {
+        /// Three-point Gauss-Legendre integration. Keep Meinel in Double
+        /// through the weighted sum and Haurwitz in Float for the grid.
+        @inline(__always) private func clearSkyIntegral(_ interval: Range<Float>?, direct: Bool) -> Float {
             guard let interval else { return 0 }
             let center = (interval.lowerBound + interval.upperBound) * 0.5
             let halfWidth = (interval.upperBound - interval.lowerBound) * 0.5
             let offset = halfWidth * 0.77459667
+            if direct {
+                let angle = center - longitude
+                let left = horizontalProfile(Double(a + b * cos(angle - offset)), direct: true)
+                let middle = horizontalProfile(Double(a + b * cos(angle)), direct: true)
+                let right = horizontalProfile(Double(a + b * cos(angle + offset)), direct: true)
+                return halfWidth * Float((5 * (left + right) + 8 * middle) / 9)
+            }
             return halfWidth * ((5 / 9) * (haurwitz(center - offset) + haurwitz(center + offset)) + (8 / 9) * haurwitz(center))
         }
 
@@ -187,24 +191,19 @@ public enum Zensun {
             let (lat, lon) = grid.getCoordinates(gridpoint: point)
             let location = SolarIntegral.Location(latitude: lat, longitude: lon)
             let data = timerange.map { timestamp in
-                location.clearSkyFactor(at: timestamp, dtSeconds: timerange.dtSeconds, direct: direct)
+                SolarIntegral.ClearSkyStep(timestamp, dtSeconds: timerange.dtSeconds).factor(at: location, direct: direct)
             }
             return Array2DFastTime(data: data, nLocations: 1, nTime: timerange.count)
         }
 
         var out = Array2DFastTime(nLocations: locationRange.count, nTime: timerange.count)
         guard !locationRange.isEmpty, timerange.count > 0 else { return out }
-        let steps = timerange.map { timestamp in
-            let step = SolarIntegral.Step(timestamp, dtSeconds: timerange.dtSeconds)
-            let radius = timestamp.getSunRadius()
-            return (step: step, scale: radius * radius * step.width)
-        }
+        let steps = timerange.map { SolarIntegral.ClearSkyStep($0, dtSeconds: timerange.dtSeconds) }
         for (i, point) in locationRange.enumerated() {
             let (lat, lon) = grid.getCoordinates(gridpoint: point)
             let location = SolarIntegral.Location(latitude: lat, longitude: lon)
             for (t, geometry) in steps.enumerated() {
-                let solar = SolarIntegral(location: location, step: geometry.step)
-                out[i, t] = solar.clearSkyIntegral(direct: direct) / geometry.scale
+                out[i, t] = geometry.factor(at: location, direct: direct)
             }
         }
         return out

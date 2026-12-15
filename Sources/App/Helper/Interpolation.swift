@@ -49,11 +49,9 @@ extension Array where Element == Float {
                 || (self[indexC].isNaN && offset > boundary) {
                 return .nan
             }
-            let step = Zensun.SolarIntegral.Step(t, dtSeconds: dt)
-            let geometry = Zensun.SolarIntegral(location: location, step: step)
-            let radius = t.getSunRadius()
-            let denominator = radius * radius * step.width
-            let solar = geometry.clearSkyIntegral(direct: direct) / denominator
+            let target = Zensun.SolarIntegral.ClearSkyStep(t, dtSeconds: dt)
+            let geometry = Zensun.SolarIntegral(location: location, step: target.step)
+            let solar = geometry.clearSkyIntegral(direct: direct) / target.denominator
             guard solar > 0 else { return 0 }
 
             // Roll the four Hermite samples forward, skipping unused intervals after night.
@@ -65,7 +63,7 @@ extension Array where Element == Float {
                 cachedC = cachedD
                 if nextSource < sourceCount {
                     let timestamp = timeLow.range.lowerBound.add(nextSource * dtOld)
-                    let factor = location.clearSkyFactor(at: timestamp, dtSeconds: dtOld, direct: direct)
+                    let factor = Zensun.SolarIntegral.ClearSkyStep(timestamp, dtSeconds: dtOld).factor(at: location, direct: direct)
                     cachedD = Zensun.SolarIntegral.clearnessIndex(self[nextSource], factor: factor)
                 }
                 nextSource += 1
@@ -96,7 +94,7 @@ extension Array where Element == Float {
             var radiation = kt * solar
             // Both clear-sky profiles are bounded by the geometric projection.
             if kt > Zensun.solarConstant {
-                radiation = Swift.min(radiation, geometry.horizontalLimit(denominator: denominator))
+                radiation = Swift.min(radiation, geometry.horizontalLimit(denominator: target.denominator))
             }
             return roundf(radiation * scalefactor) / scalefactor
         }

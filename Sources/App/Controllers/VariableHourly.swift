@@ -1834,7 +1834,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 return nil
             }
             return .one(.mapped(radiation), padding: .nextStep) { sw, time in
-                let instant = Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: sw.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
+                let instant = Zensun.calculateInstantRadiation(sw.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, output: .shortwave)
                 return DataAndUnit(instant, sw.unit)
             }
         case .direct_normal_irradiance_instant, .direct_radiation_instant, .diffuse_radiation_instant:

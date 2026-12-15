@@ -29,9 +29,7 @@ import Testing
         for hour in [6, 17] {
             let time = Timestamp(2022, 8, 17, hour)
             let range = TimerangeDt(start: time, nTime: 1, dtSeconds: 3600)
-            let instant = direct
-                ? Zensun.calculateInstantDirectRadiation(directRadiation: [50], latitude: 47, longitude: 4.5, timerange: range)
-                : Zensun.calculateInstantShortwaveRadiation(shortwaveRadiation: [50], latitude: 47, longitude: 4.5, timerange: range)
+            let instant = Zensun.calculateInstantRadiation([50], latitude: 47, longitude: 4.5, timerange: range, output: direct ? .direct : .shortwave)
             let model = await converter.convert(data: instant, variable: direct ? "direct" : "shortwave",
                 member: 0, grid: grid, time: time, dtSeconds: 3600, direct: direct)
             var satellite = instant
