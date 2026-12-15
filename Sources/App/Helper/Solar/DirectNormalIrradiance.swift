@@ -65,98 +65,100 @@ extension Zensun {
         return dni
     }
 
-    /// Calculate DNI based on zenith angle
+    /// Convert a mean direct horizontal irradiance over the preceding interval to DNI.
     public static func calculateBackwardsDNI(directRadiation: [Float], latitude: Float, longitude: Float, timerange: TimerangeDt, convertToInstant: Bool = false) -> [Float] {
-        
-        /// Limit DNI to 87° zenith, as it is very unstable close to sunrise/set, and usually not useful for solar applications. Can get close to 0 if limited by sunrise/set
-        let zenithCutOff = Float(3).degreesToRadians
-        let zenithCutOffSin = sin(zenithCutOff)
-        
-        //print(directRadiation, latitude, longitude, timerange.prettyString())
-        // return calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: latitude, longitude: longitude, timerange: timerange)
+        // For the backwards mean, assume horizontal irradiance varies with
+        // z = max(cos(zenith), 0). Normalize by its integral to preserve the input mean.
+        // Apply the same 87° zenith limit as calculateInstantDNI at every instant:
+        // mean DNI = mean horizontal * integral(z / max(z, cutoff)) / integral(z).
+        let radians = Double.pi / 180
+        let cutoff = cos(87 * radians)
+        let lat = Double(latitude) * radians
+        let width = Double(timerange.dtSeconds) * radians / 240
 
-        return zip(directRadiation, timerange).map { dhi, timestamp in
-            if dhi.isNaN {
-                return .nan
-            }
-            if dhi <= 0 {
-                return 0
-            }
+        return zip(directRadiation, timerange).map { horizontal, timestamp in
+            if horizontal.isNaN { return .nan }
+            guard horizontal > 0 else { return 0 }
 
-            let decang = timestamp.getSunDeclination()
-            let eqtime = timestamp.getSunEquationOfTime()
-
-            let latsun = decang
-            /// universal time
-            let ut = timestamp.hourWithFraction
-            let t1 = (90 - latsun).degreesToRadians
-
-            let lonsun = -15.0 * (ut - 12.0 + eqtime)
-
-            /// longitude of sun
-            let p1 = lonsun.degreesToRadians
-
-            let ut0 = ut - (Float(timerange.dtSeconds) / 3600)
-            let lonsun0 = -15.0 * (ut0 - 12.0 + eqtime)
-
-            let p10 = lonsun0.degreesToRadians
-
-            let t0 = (90 - latitude).degreesToRadians
-
-            /// longitude of point
-            var p0 = longitude.degreesToRadians
-            if p0 < p1 - .pi {
-                p0 += 2 * .pi
-            }
-            if p0 > p1 + .pi {
-                p0 -= 2 * .pi
-            }
-
-            // limit p1 and p10 to sunrise/set
-            let arg = -(cos(t0) * cos(t1)) / (sin(t0) * sin(t1))
-            let carg = arg > 1 || arg < -1 ? .pi : (acos(arg) - zenithCutOff)
-            let sunrise = p0 + carg
-            let sunset = p0 - carg
-            let p1_l = min(sunrise, p10)
-            let p10_l = max(sunset, p1)
-            if p10 < sunset || p1 > sunrise {
-                return 0
-            }
-
-            // solve integral to get sun elevation dt
-            // integral(cos(t0) cos(t1) + sin(t0) sin(t1) cos(p - p0)) dp = sin(t0) sin(t1) sin(p - p0) + p cos(t0) cos(t1) + constant
-            let left = sin(t0) * sin(t1) * sin(p1_l - p0) + p1_l * cos(t0) * cos(t1)
-            let right = sin(t0) * sin(t1) * sin(p10_l - p0) + p10_l * cos(t0) * cos(t1)
-            /// Only consider sun angle during sunshine time, because DNI is only available during sunshine time. Can get close to 0 if limited by sunrise/set
-            let pDelta = p1_l - p10_l
-            let zzDaylight = (left - right) / (pDelta < 0 ? min(-0.001, pDelta) : max(0.001, pDelta))
-            
-            //print("dni \(dhi / zzDaylight) zzDaylight \(zzDaylight) exrad=\(zzDaylight*Zensun.solarConstant) pDelta \(pDelta) (left - right) \((left - right))")
-            //print("t: \(timestamp.iso8601_YYYY_MM_dd_HH_mm), sunrise: \(sunrise.radiansToDegrees), sunset: \(sunset.radiansToDegrees), p1: \(p1.radiansToDegrees), p10: \(p10.radiansToDegrees), p1_l: \(p1_l.radiansToDegrees), p10_l: \(p10_l.radiansToDegrees), left: \(left), right: \(right))")
-
-            let dni = dhi / max(zzDaylight, zenithCutOffSin)
-            
+            let dec = Double(timestamp.getSunDeclination()) * radians
+            let a = sin(lat) * sin(dec)
+            let b = cos(lat) * cos(dec)
+            let hour = Double(timestamp.hourWithFraction) - 12 + Double(timestamp.getSunEquationOfTime())
+            let end = ((15 * hour + Double(longitude)) * radians).remainder(dividingBy: 2 * .pi)
+            let start = end - width
             if convertToInstant {
-                // limit p1 and p10 to sunrise/set
-                // This time without 85° zenith cutoff
-                let arg = -(cos(t0) * cos(t1)) / (sin(t0) * sin(t1))
-                let carg = arg > 1 || arg < -1 ? .pi : acos(arg)
-                let sunrise = p0 + carg
-                let sunset = p0 - carg
-                let p1_l = min(sunrise, p10)
-                let p10_l = max(sunset, p1)
-                
-                let left = sin(t0) * sin(t1) * sin(p1_l - p0) + p1_l * cos(t0) * cos(t1)
-                let right = sin(t0) * sin(t1) * sin(p10_l - p0) + p10_l * cos(t0) * cos(t1)
-                
-                /// sun elevation (`zz = sin(alpha)`) limited to daylight, but scaled correctly for dtSeconds
-                let zzBackwards = abs((left - right) / (p10 - p1))
-                /// Instant sun elevation
-                let zzInstant = cos(t0) * cos(t1) + sin(t0) * sin(t1) * cos(p1 - p0)
-                return dni * max(zzInstant, 0) / zzBackwards
+                // Normalize the modelled horizontal profile to the measured interval mean.
+                // A single horizontal value cannot resolve changes in clouds within the step.
+                let factor = dniInstantFactor(a: a, b: b, start: start, end: end, cutoff: cutoff)
+                // Near sunrise a tiny sunlit fraction can amplify input rounding.
+                // Bound the result by extraterrestrial normal irradiance.
+                let radius = timestamp.getSunRadius()
+                return min(Float(Double(horizontal) * factor), solarConstant / (radius * radius))
             }
-            
-            return dni
+
+            let projection = positiveSolarIntegral(a: a, b: b, start: start, end: end)
+            guard projection > 0 else { return 0 }
+
+            // z / max(z, c) = (z - max(z - c, 0)) / c. Double precision
+            // avoids cancellation when subtracting the two nearly equal integrals.
+            let excess = positiveSolarIntegral(a: a - cutoff, b: b, start: start, end: end)
+            let normal = (projection - excess) / cutoff
+            return Float(Double(horizontal) * normal / projection)
         }
+    }
+
+    /// For a direct beam B(h) = k T(h), the input is the mean of mu(h) B(h).
+    /// Eliminate k with the horizontal integral, then evaluate B at the endpoint.
+    private static func dniInstantFactor(a: Double, b: Double, start: Double, end: Double, cutoff: Double) -> Double {
+        let mu = a + b * cos(end)
+        guard mu > 0 else { return 0 }
+        let daylight = a >= b ? Double.pi : acos(-a / b)
+        var integral = directHorizontalIntegral(a: a, b: b, from: max(start, -daylight), to: end)
+        if start < -.pi {
+            integral += directHorizontalIntegral(a: a, b: b, from: max(start + 2 * .pi, -daylight), to: daylight)
+        }
+        guard integral > 0 else { return 0 }
+        // Match the 87° zenith limit used by calculateInstantDNI.
+        let endpoint = directHorizontalProfile(mu) / max(mu, cutoff)
+        return endpoint * (end - start) / integral
+    }
+
+    /// Meinel & Meinel (1976) direct-beam transmission with relative air mass 1/mu,
+    /// projected onto a horizontal surface. Only the shape within the interval is used.
+    private static func directHorizontalProfile(_ mu: Double) -> Double {
+        guard mu > 0 else { return 0 }
+        return mu * pow(0.7, pow(1 / mu, 0.678))
+    }
+
+    /// Three-point Gauss-Legendre quadrature over the sunlit hour angles.
+    private static func directHorizontalIntegral(a: Double, b: Double, from lo: Double, to hi: Double) -> Double {
+        guard hi > lo else { return 0 }
+        let center = (lo + hi) * 0.5
+        let halfWidth = (hi - lo) * 0.5
+        let offset = halfWidth * sqrt(3.0 / 5.0)
+        let left = directHorizontalProfile(a + b * cos(center - offset))
+        let middle = directHorizontalProfile(a + b * cos(center))
+        let right = directHorizontalProfile(a + b * cos(center + offset))
+        return halfWidth * (5 * (left + right) + 8 * middle) / 9
+    }
+
+    /// Integral of max(a + b cos(h), 0) over the hour-angle interval.
+    private static func positiveSolarIntegral(a: Double, b: Double, start: Double, end: Double) -> Double {
+        guard a + b > 0 else { return 0 }
+        if a >= b {
+            return a * (end - start) + b * (sin(end) - sin(start))
+        }
+        let limit = acos(-a / b)
+        let lo = max(start, -limit)
+        let hi = min(end, limit)
+        var integral = hi > lo ? a * (hi - lo) + b * (sin(hi) - sin(lo)) : 0
+        // An interval crossing solar midnight can also include the previous sunset.
+        if start < -.pi {
+            let previous = max(start + 2 * .pi, -limit)
+            if previous < limit {
+                integral += a * (limit - previous) + b * (sin(limit) - sin(previous))
+            }
+        }
+        return integral
     }
 }
