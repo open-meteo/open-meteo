@@ -54,6 +54,12 @@ struct TimerangeDtAndSettings: Hashable  {
 
     let previousDay: Int
 
+    /// Key of every cached read. Combine one value instead of seven; equality still compares every field.
+    func hash(into hasher: inout Hasher) {
+        let members = ensembleMember &+ ensembleMemberLevel &<< 16 &+ previousDay &<< 32
+        hasher.combine(time.range.lowerBound.timeIntervalSince1970 &+ time.range.upperBound.timeIntervalSince1970 &* 31 &+ time.dtSeconds &* 131 &+ members &<< 20)
+    }
+
     var dtSeconds: Int {
         time.dtSeconds
     }

@@ -46,13 +46,21 @@ final class GenericReaderCached<Domain: GenericDomain, Variable: GenericVariable
     }
 
     func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        if let value = cache[VariableAndTime(variable: variable, time: time)] {
+        let key = VariableAndTime(variable: variable, time: time)
+        if cache.isEmpty {
+            // Requests read tens of raw variables per reader. Avoid growing the table in many small steps.
+            cache.reserveCapacity(Self.initialCapacity)
+        } else if let value = cache[key] {
             return value
         }
         let data = try await reader.get(variable: variable, time: time)
-        cache[VariableAndTime(variable: variable, time: time)] = data
+        cache[key] = data
         return data
     }
+
+    /// Capacity reserved on the first read
+    static var initialCapacity: Int { 48 }
+
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {
         return try await reader.getStatic(type: type)
     }

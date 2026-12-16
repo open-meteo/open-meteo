@@ -690,3 +690,22 @@ struct DomainTimeSeriesMetadata {
         self.updateIntervalSeconds = domain.updateIntervalSeconds
     }
 }
+
+extension DomainRegistry {
+    /// Position of the case in the declaration. A payload-free enum is stored as this index.
+    var caseIndex: Int {
+        withUnsafeBytes(of: self) { bytes in
+            bytes.count == 1 ? Int(bytes[0]) : Int(bytes.loadUnaligned(as: UInt16.self))
+        }
+    }
+
+    /// Compare the case instead of the raw string value. Domains are part of many dictionary keys in the read path.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.caseIndex == rhs.caseIndex
+    }
+
+    /// Hash the case instead of the raw string value
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(caseIndex)
+    }
+}
