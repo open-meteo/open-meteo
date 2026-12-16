@@ -82,6 +82,35 @@ import Testing
         #expect(cache.bytes == bytes)
     }
 
+    /// A request resolves the directory of a variable once, also for missing series and prefetches
+    @Test func seriesIsResolvedOncePerRequest() async throws {
+        let written = try await writeTestData()
+        defer { written.remove() }
+        let cache = DecodedChunkCache()
+        let cached = OmFileSplitter(domain, decodedChunks: cache)
+        let time = written.time.toSettings()
+        let key = DecodedChunkCache.SeriesKey(domain: domain.domainRegistry, variable: written.variable, ensembleMember: 0, previousDay: 0)
+        #expect(cache.series(key) == nil)
+
+        try await cached.willNeed(variable: written.variable, location: 3..<4, level: 0, time: time)
+        let resolved = try #require(cache.series(key))
+        #expect(resolved.file == written.variable.omFileName.file)
+        #expect(resolved.directory?.chunkRange.count == 2)
+        let stored = try await cached.read(variable: written.variable, location: 3..<4, level: 0, time: time)
+        #expect(stored == written.expected(location: 3, time: written.time))
+
+        // Other members and previous days are separate series
+        let member = DecodedChunkCache.SeriesKey(domain: domain.domainRegistry, variable: written.variable, ensembleMember: 1, previousDay: 0)
+        #expect(cache.series(member) == nil)
+        #expect(try await cached.readIfPresent(variable: written.variable, location: 3..<4, level: 0, time: time.with(ensembleMember: 1)) == nil)
+        #expect(try #require(cache.series(member)).directory == nil)
+
+        // The first resolved series of a key is kept
+        let replaced = cache.insert(key, .init(file: "other", directory: nil))
+        #expect(replaced.file == written.variable.omFileName.file)
+        #expect(try await cached.resolveSeries(variable: written.variable, time: time).directory?.chunkRange.count == 2)
+    }
+
     /// Readers created with the same options share the cache and return the same values as readers without it
     @Test func readersShareDecodedChunks() async throws {
         let written = try await writeTestData()

@@ -78,16 +78,41 @@ struct OmFileSplitter {
         return (y, x)
     }
 
+    /// File name and series directory of a variable. Resolved once per request if `decodedChunks` is set.
+    func resolveSeries<Variable: GenericVariable>(variable: Variable, time: TimerangeDtAndSettings) async throws -> DecodedChunkCache.ResolvedSeries {
+        guard let decodedChunks else {
+            let file = variable.omFileName.file
+            let directory = try await OmFileSystemManager.instance.getSeriesDirectory(domain: domain, variable: file, ensembleMember: time.ensembleMember, previousDay: time.previousDay)
+            return .init(file: file, directory: directory)
+        }
+        let key = DecodedChunkCache.SeriesKey(domain: domain, variable: variable, ensembleMember: time.ensembleMember, previousDay: time.previousDay)
+        if let series = decodedChunks.series(key) {
+            return series
+        }
+        let file = variable.omFileName.file
+        let directory = try await OmFileSystemManager.instance.getSeriesDirectory(domain: domain, variable: file, ensembleMember: time.ensembleMember, previousDay: time.previousDay)
+        return decodedChunks.insert(key, .init(file: file, directory: directory))
+    }
+
+    /// Prefetch all required data into memory
+    func willNeed<Variable: GenericVariable>(variable: Variable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil) async throws {
+        if run != nil {
+            try await willNeed(variable: variable.omFileName.file, location: location, level: level, time: time, run: run)
+            return
+        }
+        guard let directory = try await resolveSeries(variable: variable, time: time).directory else {
+            return
+        }
+        try await willNeed(directory: directory, location: location, level: level, time: time)
+    }
+
     /// Prefetch all required data into memory
     func willNeed(variable: String, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil) async throws {
         // TODO: maybe we can keep the file handles better in scope
-        let indexTime = time.time.toIndexTime()
-        let nTime = indexTime.count
-        /// If yearly files are present, the start parameter is moved to read fewer files later
-        var start = indexTime.lowerBound
-        
         /// Read individual runs from dedicated database
         if let run {
+            let indexTime = time.time.toIndexTime()
+            let nTime = indexTime.count
             let file = OmFileType.run(domain: domain, variable: variable, run: run)
             try await OmFileSystemManager.instance.with(file: file) { omFile in
                 guard let timestamps = omFile.timestamps else {
@@ -112,6 +137,15 @@ struct OmFileSplitter {
         guard let directory = try await OmFileSystemManager.instance.getSeriesDirectory(domain: domain, variable: variable, ensembleMember: time.ensembleMember, previousDay: time.previousDay) else {
             return
         }
+        try await willNeed(directory: directory, location: location, level: level, time: time)
+    }
+
+    /// Prefetch the files of a series directory
+    private func willNeed(directory: OmFileSystemManager.SeriesDirectory, location: Range<Int>, level: Int, time: TimerangeDtAndSettings) async throws {
+        let indexTime = time.time.toIndexTime()
+        let nTime = indexTime.count
+        /// If yearly files are present, the start parameter is moved to read fewer files later
+        var start = indexTime.lowerBound
 
         if let masterTimeRange {
             let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
@@ -248,7 +282,8 @@ struct OmFileSplitter {
             return out
         }
 
-        guard let directory = try await OmFileSystemManager.instance.getSeriesDirectory(domain: domain, variable: variable.omFileName.file, ensembleMember: time.ensembleMember, previousDay: time.previousDay) else {
+        let series = try await resolveSeries(variable: variable, time: time)
+        guard let directory = series.directory else {
             return nil
         }
         /// Without master, yearly or rolling files, only time chunks can contain data
@@ -314,7 +349,7 @@ struct OmFileSplitter {
                 continue
             }
             if let decodedChunks, location.count == 1, nMembers <= 1 {
-                try await readChunkSegment(directory: directory, decodedChunks: decodedChunks, variable: variable.omFileName.file, time: time, timeChunk: timeChunk, location: location.lowerBound, level: level, timeOffsets: (offsets.file, offsets.array.add(delta)), into: &out, nTime: nTime)
+                try await readChunkSegment(directory: directory, decodedChunks: decodedChunks, variable: series.file, time: time, timeChunk: timeChunk, location: location.lowerBound, level: level, timeOffsets: (offsets.file, offsets.array.add(delta)), into: &out, nTime: nTime)
                 continue
             }
             try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile in

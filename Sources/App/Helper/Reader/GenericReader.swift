@@ -163,7 +163,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {
         guard variable.supportsTimeRange(time.time) else { return }
         if time.dtSeconds == domain.dtSeconds {
-            try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
+            try await omFileSplitter.willNeed(variable: variable, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
             return
         }
 
@@ -172,7 +172,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
             time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: interpolationType) :
             time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
 
-        try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time.with(time: timeRead), run: run)
+        try await omFileSplitter.willNeed(variable: variable, location: position..<position + 1, level: time.ensembleMemberLevel, time: time.with(time: timeRead), run: run)
     }
 
     /// Read. Returns nil if the domain does not store this variable for the requested time

@@ -327,6 +327,14 @@ struct WeatherApiController {
                 }
                 OmMetrics.recordModelRequest(models: domains, locationCount: coordinates.count)
                 let isSingleLocation = coordinates.count == 1
+                // The sources of a model do not depend on the location. Errors are thrown where they were before, for the first location.
+                let mappings: [Result<MultiDomains.DomainReaderMapping?, any Error>] = await domains.asyncMap { domain in
+                    do {
+                        return .success(try await domain.getDomainAndVariable(include15Min: include15Min))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
                 locations = try await coordinates.asyncMap { prepared in
                     let coordinates = prepared.coordinate
                     let timezone = prepared.timezone
@@ -334,11 +342,11 @@ struct WeatherApiController {
                         try params.validateSingleRunAggregationsAlignWithLocalPeriodStart(timezone: timezone)
                     }
                     let time = try params.getTimerange2(timezone: timezone, current: currentTime, forecastDaysDefault: forecastDayDefault, forecastDaysMax: forecastDaysMax, startEndDate: prepared.startEndDate, allowedRange: allowedRange, pastDaysMax: pastDaysMax)
-                    let readers: [MultiDomainsReader] = try await domains.asyncCompactMap { domain in
+                    let readers: [MultiDomainsReader] = try await zip(domains, mappings).asyncCompactMap { domain, mapping in
                         let run = (domain.useLatestRun && run == nil) ? try await domain.getDomainAndVariable()?.gridForBoundingBoxRequests?.getLatestFullRun()?.toIsoDateTime() : run
                         var options = options
                         options.run = run
-                        guard let r = try await domain.getReaders(lat: coordinates.latitude, lon: coordinates.longitude, elevation: coordinates.elevation, mode: cellSelection, options: options, biasCorrection: biasCorrection, include15Min: include15Min) else {
+                        guard let r = try await domain.getReaders(mapping: mapping.get(), lat: coordinates.latitude, lon: coordinates.longitude, elevation: coordinates.elevation, mode: cellSelection, options: options, biasCorrection: biasCorrection, include15Min: include15Min) else {
                             return nil
                         }
                         if isSingleLocation && domains.count == 1 && r.hourly == nil && r.daily == nil && r.weekly == nil && r.monthly == nil {
@@ -2012,8 +2020,15 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
     }
 
     func getReaders(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions, biasCorrection: Bool, include15Min: Bool) async throws -> ForecastReaderResult? {
-        if let d = try await getDomainAndVariable(include15Min: include15Min) {
-            return try await d.getReaders(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+        let mapping = try await getDomainAndVariable(include15Min: include15Min)
+        return try await getReaders(mapping: mapping, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options, biasCorrection: biasCorrection, include15Min: include15Min)
+    }
+
+    /// `mapping` must be `getDomainAndVariable(include15Min:)` of this model. Requests with many locations resolve it once:
+    /// it loads grids and allocates a closure per source.
+    func getReaders(mapping: DomainReaderMapping?, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions, biasCorrection: Bool, include15Min: Bool) async throws -> ForecastReaderResult? {
+        if let mapping {
+            return try await mapping.getReaders(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         }
         
         switch self {
