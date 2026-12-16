@@ -54,6 +54,7 @@ extension ForecastapiResult {
                         b.buffer.writeString(",")
                     }
                     try await location.streamJsonResponse(to: &b, timeformat: timeformat, variables: variables, fixedGenerationTime: fixedGenerationTime)
+                    location.releaseCache()
                 }
                 if isMultiPoint {
                     b.buffer.writeString("]")

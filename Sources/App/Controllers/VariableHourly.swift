@@ -684,6 +684,10 @@ struct GenericReaderProtocolOptionally<Reader: GenericReaderProtocol>: GenericRe
     func prefetchData(variable: ForecastVariable, time: TimerangeDtAndSettings) async throws -> Bool {
         return try await reader.prefetchData(mixed: variable.rawValue, time: time)
     }
+
+    func releaseCache() {
+        reader.releaseCache()
+    }
     
     var modelLat: Float {
         reader.modelLat

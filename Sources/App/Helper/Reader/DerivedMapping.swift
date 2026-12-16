@@ -191,6 +191,10 @@ protocol GenericDeriverProtocol: GenericReaderOptionalProtocol {
 }
 
 extension GenericDeriverProtocol {
+    func releaseCache() {
+        reader.releaseCache()
+    }
+
     var modelLat: Float {
         reader.modelLat
     }

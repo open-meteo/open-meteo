@@ -29,6 +29,12 @@ struct GenericReaderMulti<Variable: GenericVariableMixable>: GenericReaderOption
         return try await reader.first?.getStatic(type: type)
     }
 
+    func releaseCache() {
+        for reader in reader {
+            reader.releaseCache()
+        }
+    }
+
     func prefetchData(variables: [Variable], time: TimerangeDtAndSettings) async throws {
         for variable in variables {
             let _ = try await prefetchData(variable: variable, time: time)
@@ -113,6 +119,12 @@ struct GenericReaderMultiSameType<Variable: GenericVariableMixable>: GenericRead
 
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {
         return try await reader.last?.getStatic(type: type)
+    }
+
+    func releaseCache() {
+        for reader in reader {
+            reader.releaseCache()
+        }
     }
 
     func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws -> Bool {

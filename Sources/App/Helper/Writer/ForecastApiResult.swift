@@ -33,6 +33,9 @@ protocol ModelFlatbufferSerialisable {
 
     func prefetch(currentVariables: [HourlyVariable]?, minutely15Variables: [HourlyVariable]?, hourlyVariables: [HourlyVariable]?, dailyVariables: [DailyVariable]?, weeklyVariables: [WeeklyVariable]?, monthlyVariables: [MonthlyVariable]?) async throws -> Void
 
+    /// Free data cached by the readers. Called once all sections of this location are written
+    func releaseCache()
+
     func current(variables: [HourlyVariable]?) async throws -> ApiSectionSingle<HourlyVariable>?
     func hourly(variables: [HourlyVariable]?) async throws -> ApiSection<HourlyVariable>?
     func minutely15(variables: [HourlyVariable]?) async throws -> ApiSection<HourlyVariable>?
@@ -61,6 +64,8 @@ extension ModelFlatbufferSerialisable {
         return 0
     }
 
+    func releaseCache() {}
+
     /// e.g. `52.52N13.42E38m`
     var formatedCoordinatesFilename: String {
         let lat = latitude < 0 ? "\(abs(latitude).formatted(decimals: 2))S" : "\(latitude.formatted(decimals: 2))N"
@@ -85,6 +90,11 @@ struct ForecastapiResult<Model: ModelFlatbufferSerialisable>: ForecastapiRespond
         let dailyVariables: [Model.DailyVariable]?
         let weeklyVariables: [Model.WeeklyVariable]?
         let monthlyVariables: [Model.MonthlyVariable]?
+
+        /// Number of requested sections. Used to free the cache of a location after its last section is written
+        var sectionCount: Int {
+            [currentVariables != nil, minutely15Variables != nil, hourlyVariables != nil, dailyVariables != nil, weeklyVariables != nil, monthlyVariables != nil].count(where: { $0 })
+        }
     }
     let variables: RequestVariables
 
@@ -104,6 +114,13 @@ struct ForecastapiResult<Model: ModelFlatbufferSerialisable>: ForecastapiRespond
 
         var utc_offset_seconds: Int {
             timezone.utcOffsetSeconds
+        }
+
+        /// Free data cached by the readers of all models. Call it once this location is written
+        func releaseCache() {
+            for model in results {
+                model.releaseCache()
+            }
         }
 
         func runAllSections(variables: RequestVariables) async throws -> [ApiSectionString] {
