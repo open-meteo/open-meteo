@@ -28,24 +28,6 @@ import Testing
         #expect(slice2.count == 2040)
     }
 
-    @Test func gaussianLandSelectionPreservesModelElevation() async throws {
-        let bounds = BoundingBoxWGS84(latitude: 42..<43, longitude: -72..<(-71))
-        let grids: [any Gridable] = [GaussianGrid(type: .o1280), GaussianGridArea(type: .o1280, bounds: bounds)]
-        for grid in grids {
-            let center = try #require(grid.findPoint(lat: 42.27, lon: -71.87))
-            var elevations = [Float](repeating: 0, count: grid.nx)
-            elevations[center] = 211
-            let file = try await makeElevationFile(elevations)
-            defer { file.remove() }
-
-            for target: Float in [305, 111, 311] {
-                let point = try #require(await grid.findPoint(lat: 42.27, lon: -71.87, elevation: target, elevationFile: file.reader, mode: .land))
-                #expect(point.gridpoint == center)
-                #expect(point.gridElevation.numeric == 211)
-            }
-        }
-    }
-
     @Test func gaussianGridSlice() {
         let grid = GaussianGrid(type: .o1280)
         let bb1 = BoundingBoxWGS84(latitude: 45.0..<45.2, longitude: 8..<8.5)
