@@ -1,3 +1,4 @@
+import OmFileIO
 import Foundation
 import Vapor
 import OmFileFormat
@@ -41,6 +42,9 @@ struct GfsDownload: AsyncCommand {
         @Option(name: "upload-s3-bucket", help: "Upload open-meteo database to an S3 bucket after processing")
         var uploadS3Bucket: String?
 
+        @Option(name: "upload-s3-rolling-bucket", help: "Upload generated products, including ensemble rolling.om files but excluding spatial files, to these S3 buckets.")
+        var uploadS3RollingBucket: String?
+
         @Flag(name: "upload-s3-only-probabilities", help: "Only upload probabilities files to S3")
         var uploadS3OnlyProbabilities: Bool
 
@@ -59,22 +63,23 @@ struct GfsDownload: AsyncCommand {
     }
 
     func run(using context: CommandContext, signature: Signature) async throws {
+        let resolvedUploadQueues = await context.application.s3SyncManager.getQueues(bucketsOpt: signature.uploadS3Bucket, rollingBucketsOpt: signature.uploadS3RollingBucket, onlyProbabilityTimeSeries: signature.uploadS3OnlyProbabilities)
         let domain = try GfsDomain.load(rawValue: signature.domain)
         disableIdleSleep()
 
         if let timeinterval = signature.timeinterval {
             for run in try Timestamp.parseRange(yyyymmdd: timeinterval).toRange(dt: 86400).with(dtSeconds: 86400 / domain.runsPerDay) {
-                try await downloadRun(using: context, signature: signature, run: run, domain: domain)
+                try await downloadRun(using: context, signature: signature, run: run, domain: domain, uploadQueues: resolvedUploadQueues)
             }
             return
         }
 
         /// 18z run is available the day after starting 05:26
         let run = try signature.run.flatMap(Timestamp.fromRunHourOrYYYYMMDD) ?? domain.lastRun
-        try await downloadRun(using: context, signature: signature, run: run, domain: domain)
+        try await downloadRun(using: context, signature: signature, run: run, domain: domain, uploadQueues: resolvedUploadQueues)
     }
 
-    func downloadRun(using context: CommandContext, signature: Signature, run: Timestamp, domain: GfsDomain) async throws {
+    func downloadRun(using context: CommandContext, signature: Signature, run: Timestamp, domain: GfsDomain, uploadQueues: [S3UploadQueue]) async throws {
         let start = DispatchTime.now()
         let logger = context.application.logger
         disableIdleSleep()
@@ -107,15 +112,22 @@ struct GfsDownload: AsyncCommand {
                 preconditionFailure("Unhandled atmospheric GFS-family domain")
             }
 
-            let handles = try await downloadGfs(application: context.application, domain: domain, run: run, variables: variables, secondFlush: signature.secondFlush, maxForecastHour: signature.maxForecastHour, skipMissing: signature.skipMissing, downloadFromAws: signature.downloadFromAws, uploadS3Bucket: signature.uploadS3Bucket)
+            // The surface job owns GEFS metadata, including the generated ensemble mean.
+            let isPressureOnlyEnsembleDownload = domain == .gfs05_ens && variables.allSatisfy {
+                if case .pressure = $0.downloadField { return true }
+                return false
+            }
+            let writeUpdateJson = !isPressureOnlyEnsembleDownload
+
+            let handles = try await downloadGfs(application: context.application, domain: domain, run: run, variables: variables, secondFlush: signature.secondFlush, maxForecastHour: signature.maxForecastHour, skipMissing: signature.skipMissing, downloadFromAws: signature.downloadFromAws, uploadQueues: uploadQueues)
 
             let nConcurrent = signature.concurrent ?? 4
-            try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadS3Bucket: signature.uploadS3Bucket, uploadS3OnlyProbabilities: signature.uploadS3OnlyProbabilities, generateFullRun: generateFullRun)
+            try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: writeUpdateJson, uploadQueues: uploadQueues, generateFullRun: generateFullRun)
         case .gfswave025, .gfswave025_ens, .gfswave016:
             let variables: [any GfsVariableDownloadable] = GfsWaveVariable.allCases
-            let handles = try await downloadGfs(application: context.application, domain: domain, run: run, variables: variables, secondFlush: signature.secondFlush, maxForecastHour: signature.maxForecastHour, skipMissing: signature.skipMissing, downloadFromAws: signature.downloadFromAws, uploadS3Bucket: signature.uploadS3Bucket)
+            let handles = try await downloadGfs(application: context.application, domain: domain, run: run, variables: variables, secondFlush: signature.secondFlush, maxForecastHour: signature.maxForecastHour, skipMissing: signature.skipMissing, downloadFromAws: signature.downloadFromAws, uploadQueues: uploadQueues)
             let nConcurrent = signature.concurrent ?? 1
-            try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadS3Bucket: signature.uploadS3Bucket, uploadS3OnlyProbabilities: signature.uploadS3OnlyProbabilities, generateFullRun: generateFullRun, generateTimeSeries: !signature.skipTimeseries)
+            try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: uploadQueues, generateFullRun: generateFullRun, generateTimeSeries: !signature.skipTimeseries)
         case .gefs025_ensemble_mean, .gefs05_ensemble_mean, .gefswave025_ensemble_mean:
             fatalError("Ensemble mean domains cannot be downloaded directly")
         }
@@ -150,7 +162,7 @@ struct GfsDownload: AsyncCommand {
         return surface
     }
 
-    func downloadNcepElevation(application: Application, url: [String], surfaceElevationFileOm: OmFileType, grid: any Gridable, isGlobal: Bool, uploadS3Bucket: String?) async throws {
+    func downloadNcepElevation(application: Application, url: [String], surfaceElevationFileOm: OmFileType, grid: any Gridable, isGlobal: Bool, uploadQueues: [S3UploadQueue]) async throws {
         let logger = application.logger
 
         /// download seamask and height
@@ -204,18 +216,18 @@ struct GfsDownload: AsyncCommand {
             height.data[i] = landmask.data[i] == 1 ? height.data[i] : -999
         }
 
-        try await height.data.writeStaticOmFile(file: surfaceElevationFileOm, grid: grid, application: application, uploadS3Bucket: uploadS3Bucket, createNetCdf: false)
+        try await height.data.writeStaticOmFile(file: surfaceElevationFileOm, grid: grid, application: application, uploadQueues: uploadQueues, createNetCdf: false)
     }
 
     /// download GFS025 and NAM CONUS
-    func downloadGfs(application: Application, domain: GfsDomain, run: Timestamp, variables: [any GfsVariableDownloadable], secondFlush: Bool, maxForecastHour: Int?, skipMissing: Bool, downloadFromAws: Bool, uploadS3Bucket: String?) async throws -> [GenericVariableHandle] {
+    func downloadGfs(application: Application, domain: GfsDomain, run: Timestamp, variables: [any GfsVariableDownloadable], secondFlush: Bool, maxForecastHour: Int?, skipMissing: Bool, downloadFromAws: Bool, uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
         let logger = application.logger
 
         // GFS025 ensemble does not have elevation information, use non-ensemble version
         let elevationUrl = (domain == .gfs025_ens ? GfsDomain.gfs025 : domain).getGribUrl(run: run, forecastHour: 0, member: 0, useAws: downloadFromAws)
         if ![GfsDomain.hrrr_conus_15min, .gfswave025, .gfswave025_ens, .gfswave016].contains(domain) {
             // 15min hrrr data uses hrrr domain elevation files
-            try await downloadNcepElevation(application: application, url: elevationUrl, surfaceElevationFileOm: domain.surfaceElevationFileOm, grid: domain.grid, isGlobal: domain.isGlobal, uploadS3Bucket: uploadS3Bucket)
+            try await downloadNcepElevation(application: application, url: elevationUrl, surfaceElevationFileOm: domain.surfaceElevationFileOm, grid: domain.grid, isGlobal: domain.isGlobal, uploadQueues: uploadQueues)
         }
 
         let deadLineHours: Double
@@ -248,11 +260,13 @@ struct GfsDownload: AsyncCommand {
         
         /// Domain elevation field. Used to calculate sea level pressure from surface level pressure in ICON EPS and ICON EU EPS
         let domainElevation = await {
-            guard let elevation = try? await domain.getStaticFile(type: .elevation, httpClient: curl.client, logger: logger)?.read() else {
+            guard let elevation = try? await domain.getStaticFile(type: .elevation)?.read() else {
                 fatalError("cannot read elevation for domain \(domain)")
             }
             return elevation
         }()
+
+        let solarConverter = InstantaneousSolarRadiationConverter<GfsSurfaceField>()
 
         // Download HRRR 15 minutes data
         if domain == .hrrr_conus_15min {
@@ -271,7 +285,13 @@ struct GfsDownload: AsyncCommand {
                 let writer = OmSpatialMultistepWriter(domain: domain, run: run, storeOnDisk: true, realm: nil, logger: logger)
 
                 let url = domain.getGribUrl(run: run, forecastHour: forecastHour, member: 0, useAws: downloadFromAws)
-                for (variable, message) in try await curl.downloadIndexedGrib(url: url, variables: variables, errorOnMissing: !skipMissing) {
+                let messages = try await curl.downloadIndexedGrib(url: url, variables: variables, errorOnMissing: !skipMissing)
+                // Inventories need not order the four subhourly samples chronologically.
+                for (variable, message) in messages.sorted(by: { ($0.variable.timestep ?? 0) < ($1.variable.timestep ?? 0) }) {
+                    // Timestep 0 contains analysis which is instantaneous
+                    if variable.timestep == 0 && variable.variable.downloadField == .surface(.shortwave_radiation) {
+                        continue
+                    }
                     var grib2d = try message.to2D(nx: nx, ny: ny, shift180LongitudeAndFlipLatitudeIfRequired: false)
                     guard let timestep = variable.timestep else {
                         continue
@@ -292,13 +312,10 @@ struct GfsDownload: AsyncCommand {
 
                     // HRRR_15min data has backwards averaged radiation, but diffuse radiation is still instantanous
                     if variable.variable.downloadField == .surface(.diffuse_radiation) {
-                        let factor = Zensun.backwardsAveragedToInstantFactor(grid: domain.grid, locationRange: 0..<domain.grid.count, timerange: TimerangeDt(start: timestamp, nTime: 1, dtSeconds: domain.dtSeconds))
-                        for i in grib2d.array.data.indices {
-                            if factor.data[i] < 0.05 {
-                                continue
-                            }
-                            grib2d.array.data[i] /= factor.data[i]
-                        }
+                        grib2d.array.data = await solarConverter.convert(data: grib2d.array.data, variable: .diffuse_radiation, member: 0,
+                            grid: domain.grid, time: timestamp, dtSeconds: domain.dtSeconds)
+                        // Analysis seeds KT but has no preceding forecast interval to store.
+                        if timestamp == run { continue }
                     }
                     try await writer.write(time: timestamp, member: 0, variable: variable.variable, data: grib2d.array.data)
                 }
@@ -307,7 +324,7 @@ struct GfsDownload: AsyncCommand {
                 }
                 let completed = forecastHour == 18
                 let validTimes = TimerangeDt(start: run, nTime: (forecastHour+1)*4, dtSeconds: 900).map({$0})
-                return try await writer.finalise(application: application, completed: completed, validTimes: validTimes, uploadS3Bucket: uploadS3Bucket)
+                return try await writer.finalise(application: application, completed: completed, validTimes: validTimes, uploadQueues: uploadQueues)
             }
             await curl.printStatistics()
             return handles
@@ -397,7 +414,7 @@ struct GfsDownload: AsyncCommand {
                     /// Generate land mask from regular data for GFS Wave013
                     if domain == .gfswave016 && !domain.surfaceElevationFileOm.exists() {
                         let height = Array2D(data: grib2d.array.data.map { $0.isNaN ? 0 : -999 }, nx: domain.grid.nx, ny: domain.grid.ny)
-                        try await height.data.writeStaticOmFile(file: domain.surfaceElevationFileOm, grid: domain.grid, application: application, uploadS3Bucket: uploadS3Bucket, createNetCdf: false)
+                        try await height.data.writeStaticOmFile(file: domain.surfaceElevationFileOm, grid: domain.grid, application: application, uploadQueues: uploadQueues, createNetCdf: false)
                     }
                     
                     // Deaccumulate precipitation
@@ -432,13 +449,10 @@ struct GfsDownload: AsyncCommand {
                     // HRRR contains instantanous values for solar flux. Convert it to backwards averaged.
                     if case .surface(let surface) = variable.variable.downloadField {
                         if domain == .hrrr_conus && [GfsSurfaceField.shortwave_radiation, .diffuse_radiation].contains(surface) {
-                            let factor = Zensun.backwardsAveragedToInstantFactor(grid: domain.grid, locationRange: 0..<domain.grid.count, timerange: TimerangeDt(start: timestamp, nTime: 1, dtSeconds: domain.dtSeconds))
-                            for i in grib2d.array.data.indices {
-                                if factor.data[i] < 0.05 {
-                                    continue
-                                }
-                                grib2d.array.data[i] /= factor.data[i]
-                            }
+                            grib2d.array.data = await solarConverter.convert(data: grib2d.array.data, variable: surface, member: member,
+                                grid: domain.grid, time: timestamp, dtSeconds: domain.dtSeconds)
+                            // Analysis seeds KT but has no preceding forecast interval to store.
+                            if timestamp == run { continue }
                         }
                     }
                     
@@ -496,7 +510,14 @@ struct GfsDownload: AsyncCommand {
                         // do not write pressure to disk
                         continue
                     }
-                    try await writer.write(member: member, variable: variable.variable, data: grib2d.array.data)
+                    // Keep new NAM downloads compatible with historical files containing swapped U/V.
+                    let storageVariable: any GenericVariable
+                    if let namVariable = variable.variable as? NamDownloadSurfaceVariable {
+                        storageVariable = namVariable.legacyStorageVariable
+                    } else {
+                        storageVariable = variable.variable
+                    }
+                    try await writer.write(member: member, variable: storageVariable, data: grib2d.array.data)
                 }
                 if let snowfallOutputVariable {
                     try await inMemory.calculateSnowfallAmount(precipitation: .precipitation, frozen_precipitation_percent: .frozen_precipitation_percent, outVariable: snowfallOutputVariable, writer: writer)
@@ -512,7 +533,7 @@ struct GfsDownload: AsyncCommand {
                 )
             }
             let completed = i == timestamps.count - 1
-            return try await writer.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadS3Bucket: uploadS3Bucket) + (try await writerProbabilities?.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadS3Bucket: uploadS3Bucket) ?? [])
+            return try await writer.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadQueues: uploadQueues) + (try await writerProbabilities?.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadQueues: uploadQueues) ?? [])
         }
         await curl.printStatistics()
         return handles

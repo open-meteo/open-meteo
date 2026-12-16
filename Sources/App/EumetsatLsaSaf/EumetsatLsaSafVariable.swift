@@ -15,8 +15,10 @@ enum EumetsatLsaSafVariable: String, CaseIterable, GenericVariable, GenericVaria
 
     var interpolation: ReaderInterpolation {
         switch self {
-        case .shortwave_radiation, .direct_radiation:
+        case .shortwave_radiation:
             return .solar_backwards_missing_not_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_missing_not_averaged
         }
     }
 

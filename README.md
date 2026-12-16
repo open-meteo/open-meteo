@@ -51,27 +51,40 @@ Apps:
 - [Alpine Conditions](https://www.alpineconditions.com) Allows a user to compare multiple models at once & create ensemble forecasts for any location
 - [BusyRunner](https://busyrunner.com/) Allows users to plan their weekly runs based on the weather.
 - [Breezy Weather](https://github.com/breezy-weather/breezy-weather) A feature-rich, free and open source Material 3 Expressive Android weather app.
+- [Breether](https://mountain-cairn.github.io/breether.github.io) A fork of Breezy Weather for the web with multiple features added.
+- [Calendrier Tempo](https://www.calendrier-tempo.fr/) Forecasts the EDF Tempo day colour (blue, white or red), which sets the electricity price for Tempo customers in France, up to 15 days ahead, using Open-Meteo forecasts for 9 French cities. Free, French-language site.
 - [Calima Canarias](https://calimacanarias.com) Real-time Saharan dust (calima) forecast and air quality monitoring for the Canary Islands and the rest of Spain.
 - [Cirrus](https://github.com/woheller69/omweather) Android Weather App
+- [ClearSkys](https://clearskys.app) Free stargazing forecast and astronomy planning tool that combines Open-Meteo weather data with cloud cover, visibility, darkness, astronomical events and celestial object tracking to help users find the best nights for observing the night sky. Features location-specific forecasts, satellite and planetary visibility, and a simple rating to show whether conditions are worth heading outside for.
+- [Cli Mate](https://climatemate.app) Free, ad-free weather and climate app for young people, with a globe you can look through to see today's weather and how your town's climate has changed since 1950, plus free climate change lessons for schools. No account needed.
 - [Clima](https://f-droid.org/packages/co.prestosole.clima/) Beautiful, minimal, and fast weather app
+- [Costaviva](https://costaviva.org) Fishing conditions hour by hour for anglers in Spain, Portugal and New Zealand: tides, waves, swell, wind and a fishing index for each spot, from Open-Meteo weather and marine forecasts.
 - [CycleWeather](https://cycleweather.app) CycleWeather is a free iOS weather app for cyclists, showing a color-coded 7-day hourly forecast — temperature (feels-like), precipitation, wind, air quality, and UV — with rain alerts and radar, all in one glanceable view.
 - [Drizz.li](https://drizz.li) Open-source and statically-hosted weather site that turns Open-Meteo API data into detailed, localized forecasts with custom charts and an embedded weather map.
 - [DroneWeather](https://play.google.com/store/apps/details?id=xyz.droneweather.app) Weather forecasts, satellite count, and KP index for drone pilots.
 - [duskline](https://dusklineweather.pages.dev/) Installable PWA with worldwide search, 10-day forecasts, air quality, NWS alerts for the U.S., and 30 interface languages — no account, no backend, no tracking.
 - [Emojiton Weather](https://emojiton.com/weather) Get the local weather forecast for your location with fun emoji representations
+- [Enfilade](https://enfilade.guide/en) Hand-edited museum guide that uses the hourly forecast to say whether today or tomorrow is a day for the open-air museums of a city: parks, gardens, cemeteries.
 - [Evaporative Cooler Forecaster](https://SwampCooler.app) Swamp cooler effectiveness forecast with cost & energy savings, Android/iOS app
 - [FlyDecision](https://flydecision.com/) Automated weather forecast analysis and flight condition scoring for paragliding pilots, with interactive takeoff mapping.
+- [Frontside](https://frontside.live) Ranks every surf break near you on one map from Open-Meteo marine and wind forecasts, scored per break, so you know which one is worth the drive today. Free web app, no login.
 - [Going Blue](https://going.blue/) Expedition weather forecasts via satellite, with a custom codec that packs hundreds of forecast data points into each message.
 - [Heat Rules](https://heatrules.com/) A free browser-based calculator for occupational heat exposure limits. Inputs: location, work intensity, acclimatization status. Outputs: work/rest schedule, water intake, and the standard each number comes from.
+- [Heliora](https://heliora.app/) Free browser planner for the Sun, Moon and Milky Way against the real terrain horizon. Shows forecast cloud cover for the next 16 days and 20-year ERA5 clear-sky odds for any pin and date.
 - [Home Assistant](https://www.home-assistant.io/integrations/open_meteo/) A popular open source smart home platform.
+- [huckepack](https://huckepack.me) Compare official long-distance hiking trails worldwide: each trail page shows the climate at the route's high and low points by month (day highs, night lows, wet, snow and frost days, wind), averaged over 30 years of Open-Meteo's ERA5 open data.
+- [Horizonte Aparente](https://horizonteaparente.com/) A Spanish-language astronomy website offering interactive astronomical resources for the Dominican Republic, using Open-Meteo for current weather conditions and nighttime astronomical observing forecasts.
 - [Lively Weather](https://www.rocksdanister.com/weather) Windows native weather app powered by DirectX12 animations.
-- [LunaLink](https://www.lunalink.de) A site for hunters, fishermen and nature observers: It provides sun and moon values (including moon brightness) as well as the weather for individual locations in Central Europe.
+- [LSPC Weather](https://amelia-m.github.io/lspc-weather/) Skydiving weather dashboard for one drop zone (Lincoln Sport Parachute Club, Nebraska): winds aloft by altitude for freefall drift, cloud cover and a 10-day outlook from Open-Meteo beside the NWS forecast and the nearest METAR. Free, open source, no account. ([source](https://github.com/amelia-m/lspc-weather)).
+- [LunaLink](https://www.lunalink.de/) Sun and moon calendar for hunters, anglers and nature observers: hour-by-hour moon brightness, twilight and solunar times next to a 10-day hourly weather forecast for any location in Europe, from the Mediterranean to the North Pole. Free, no account, available in 24 languages.
 - [Meteo-Fly](https://meteo-fly.com) Free flight-weather charts for paraglider & hang-glider pilots.
+- [Meteogram](https://meteogram.dev) Free iPhone and iPad weather app that shows the forecast as a classic meteogram: temperature, rain, clouds, wind with gusts and pressure on one time axis. Shows which weather model each hour comes from and lets you pick the model. Widgets, 16 languages, no ads, no account, no tracking.
 - [Meteograph](https://github.com/timbortnik/widget) Open-source Android home-screen weather widget showing a meteogram with 48-hour and 7-day forecasts; no ads, no tracking, no account. ([Google Play](https://play.google.com/store/apps/details?id=org.bortnik.meteogram))
 - [MeteoHist](https://yotka.org/meteo-hist) A web app to create interactive temperature and precipitation graphs for places around the world
 - [monkeysnow](https://github.com/kcluit/monkeysnow) The most customizable resort/snow forecast website for ski and board!
 - [Mousam](https://amit9838.github.io/mousam/) A weather app for GNU/Linux that displays the weather at a glance
 - [Munetios Weather](https://weather.munetios.com) A privacy-first, non-commercial weather web app using Open-Meteo data with no tracking.
+- [OnSun](https://onsun.app/) Solar forecast app for iOS and Android that shows how much power a home's solar panels will make and when, through each day of the week ahead, and suggests when to run the dishwasher, washing machine or EV charger on your own solar. No hardware or account needed.
 - [OSS Weather](https://github.com/Akylas/oss-weather) - Multi-model/multi-provider Open Source Android/iOS Weather app
 - [Overmorrow](https://github.com/bmaroti9/Overmorrow) A modern material design Android weather app.
 - [PointWx](https://hh.guidocioni.it/pointwx/) Dash application with interactive plots (from beginner-friendly to weather-enthusiast level) easily deployable
@@ -83,8 +96,11 @@ Apps:
 - [Rapid Update Wind Map](https://wind.zink.tv) Hourly updated short term wind forecasts. Based on rapid update models. Also for wind sports.
 - [Road Vagabond](https://roadvagabond.com) A camping destination discovery app showing zones within your drive time with weather-based filtering.
 - [Seantral](https://seantral.com) Sea conditions hour by hour along the Italian coast, with a 0-10 score per activity (swimming, snorkelling, diving, SUP, kayak, boat, sailing, fishing) from Open-Meteo wind and wave data and measured coast shelter. Free web app.
+- [ShackScreen](https://github.com/maxhayim/ShackScreen) Free, open-source launcher dashboard for the TV in a ham radio shack (Android TV, Google TV, Fire TV and tablets). Its Weather widget shows current conditions, the next hours, sunrise or sunset and UV from Open-Meteo.
 - [SkyMuse](https://github.com/cakephone/skymuse) Minimal, privacy-respecting weather app. Built with web technologies.
 - [Slideshow](https://slideshow.digital/) Digital Signage app for Android
+- [Snowlist](https://snowlist.org) Ski resort ratings from open data, with snow forecasts and ERA5 snowfall history for 150+ resorts.
+- [Snow Now](https://snow-now.com/) Free snow and mountain forecasts for ski resorts and 10,800 mountains, in 14 languages.
 - [solXpect](https://github.com/woheller69/solxpect) Android app which forecasts the output of your solar power plant
 - [ThaiFloodRisk](https://thaifloodrisk.com/en) Flood risk scores and daily flood odds for Bangkok and Thailand, built on Open-Meteo forecast, historical weather, river discharge (Flood API) and marine data.
 - [The Weather](https://weather.jamesdinovo.com) A detailed, installable, progressive web application
@@ -92,15 +108,20 @@ Apps:
 - [Typhoon](https://archisman-panigrahi.github.io/typhoon) A stylish weather app for GNU/Linux that acts as a desktop widget
 - [UVI Today](https://uvi.today) UV index forecasts with WHO sun protection guidelines, using CAMS air quality data via Open-Meteo.
 - [Weather Please](https://github.com/ggaidelevicius/weather-please/) Clean and minimal new tab replacement for browsers
+- - [Deniz Hava Pro](https://havadeniz.com) Free marine weather and workability planning for ports, breakwaters and offshore operations (TR/EN/AR)
 - [Weather](https://github.com/GustavLindberg99/AndroidWeather) Free, open source, simple and complete weather app for Android
+- [Weather Pulse](https://weatherpulse.eu/) Weather forecasts in Bulgarian and six other languages: the median of ECMWF, ICON and GFS with a forecast-confidence indicator, mountain passes, ski resorts, sea temperature and air quality for Bulgaria and Europe.
 - [Weather.io](https://weather.roessner.tech) A simple Progressive Web App (PWA) for checking the weather.
 - [WeatherAI](https://play.google.com/store/apps/details?id=com.kingfu.weatherai) WeatherAI offers an intuitive user experience that makes checking the weather a breeze.
 - [WeatherGraph](https://weathergraph.app) Apple Watch App
 - [WeatherMaster](https://github.com/PranshulGG/WeatherMaster) A Weather app for android inspired by the Google Pixel weather app.
 - [Weatherian](https://weatherian.com/) Multi-model meteogram (multi-platform)
 - [Weather Journey](https://weatherjourney.com/) Historical weather records, temperature trends & climate anomalies for 6,000+ cities since 1940.
+- [WeatherVS](https://weathervs.com/) Compare weather conditions between any two cities to evaluate travel comfort and suitability.
 - [weewx-DWD](https://github.com/roe-dl/weewx-DWD) Weather forecasts etc. for WeeWX
 - [WetBulb](https://github.com/Isma1306/wetbulb-forecast) A simple app that shows you the wetbulb temp 24h forecast and tells you if it is dangerous.
+- [WetBulbTracker](https://wetbulbtracker.com) Heat stress (WBGT) forecasts, map and calculator for outdoor work and sports, on the web, iOS and Android.
+- [Where Boats Anchor](https://whereboatsanchor.com) Where boats stayed the night, and in what wind, worldwide from AIS. Open-Meteo gives each bay tonight's forecast and the 7-day wind. Free web app, no login.
 - [WorldWeatherMonitor](https://world-weather-monitor.vercel.app/) An interactive world weather map that displays real-time weather conditions for cities around the globe.
 
 Repositories:

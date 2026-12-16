@@ -1,5 +1,22 @@
 import Foundation
 
+/// Extend dependency reads and prefetches without changing the requested output range.
+enum ReadPadding {
+    case none
+    /// Include the next mean at the requested resolution for endpoint interpolation.
+    case nextStep
+
+    func readTime(_ time: TimerangeDtAndSettings) -> TimerangeDtAndSettings {
+        switch self {
+        case .none:
+            return time
+        case .nextStep:
+            guard !time.range.isEmpty else { return time }
+            return time.with(time: TimerangeDt(start: time.range.lowerBound, to: time.range.upperBound.add(time.dtSeconds), dtSeconds: time.dtSeconds))
+        }
+    }
+}
+
 /**
  Abstract derived variables into a graph. Allows recursive dependencies between variables. There is no protection against circular dependencies. The graph must be constructed without loops.
  */
@@ -10,6 +27,7 @@ indirect enum DerivedMapping<Variable>: GenericVariableMixable {
     }
     
     case direct(Variable)
+    case ensemble(Variable, EnsembleReduction)
     /// Resolve soil type lazily; prefetch only the moisture dependency.
     /// Requires static soil types encoded using the ERA5 classification.
     case soilMoistureIndex(RawOrMapped)
@@ -19,8 +37,8 @@ indirect enum DerivedMapping<Variable>: GenericVariableMixable {
     /// Read additional samples before the requested range and return a trailing mean aligned to the request.
     case runningMean(Variable, windowSeconds: Int, maximumStepSeconds: Int)
     //case independent((TimerangeDtAndSettings) -> DataAndUnit)
-    case one(RawOrMapped, (DataAndUnit, TimerangeDtAndSettings) -> (DataAndUnit))
-    case two(RawOrMapped, RawOrMapped, (DataAndUnit, DataAndUnit, TimerangeDtAndSettings) -> (DataAndUnit))
+    case one(RawOrMapped, padding: ReadPadding = .none, (DataAndUnit, TimerangeDtAndSettings) -> (DataAndUnit))
+    case two(RawOrMapped, RawOrMapped, padding: ReadPadding = .none, (DataAndUnit, DataAndUnit, TimerangeDtAndSettings) -> (DataAndUnit))
     case three(RawOrMapped, RawOrMapped, RawOrMapped, (DataAndUnit, DataAndUnit, DataAndUnit, TimerangeDtAndSettings) -> (DataAndUnit))
     case four(RawOrMapped, RawOrMapped, RawOrMapped, RawOrMapped, (DataAndUnit, DataAndUnit, DataAndUnit, DataAndUnit, TimerangeDtAndSettings) -> (DataAndUnit))
     
@@ -88,18 +106,19 @@ indirect enum DerivedMapping<Variable>: GenericVariableMixable {
     }
     
     /// Optionally rotate grid-relative wind direction to true north using an angle in degrees.
-    static func windDirection(u: Variable?, v: Variable?, trueNorth: Float? = nil) -> Self? {
+    /// Swap legacy storage labels before calculating direction when `swapUVComponents` is set.
+    static func windDirection(u: Variable?, v: Variable?, trueNorth: Float? = nil, swapUVComponents: Bool = false) -> Self? {
         guard let u, let v else {
             return nil
         }
-        return windDirection(u: RawOrMapped.raw(u), v: RawOrMapped.raw(v), trueNorth: trueNorth)
+        return windDirection(u: RawOrMapped.raw(u), v: RawOrMapped.raw(v), trueNorth: trueNorth, swapUVComponents: swapUVComponents)
     }
 
-    static func windDirection(u: RawOrMapped?, v: RawOrMapped?, trueNorth: Float? = nil) -> Self? {
+    static func windDirection(u: RawOrMapped?, v: RawOrMapped?, trueNorth: Float? = nil, swapUVComponents: Bool = false) -> Self? {
         guard let u, let v else {
             return nil
         }
-        return .two(u, v, {u, v, _ in
+        return .two(swapUVComponents ? v : u, swapUVComponents ? u : v, {u, v, _ in
             var direction = Meteorology.windirectionFast(u: u.data, v: v.data)
             if let trueNorth {
                 // Correct for true north in HRRR and NAM
@@ -253,6 +272,11 @@ extension GenericDeriverProtocol {
     
     fileprivate func get(variable: DerivedMapping<Reader.MixingVar>, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
         switch variable {
+        case .ensemble(let input, let reduction):
+            let data = try await reduction.readTimes(time).asyncMap {
+                try await reader.get(variable: input, time: $0)
+            }
+            return reduction.calculate(data)
         case .soilMoistureIndex(let input):
             guard let type = try await reader.getEra5SoilType() else {
                 return DataAndUnit(Array(repeating: .nan, count: time.time.count), .fraction)
@@ -277,12 +301,13 @@ extension GenericDeriverProtocol {
                 ),
                 input.unit
             )
-        case .one(let a, let fn):
-            let a = try await get(mapping: a, time: time)
+        case .one(let a, let padding, let fn):
+            let a = try await get(mapping: a, time: padding.readTime(time))
             return fn(a, time)
-        case .two(let a, let b, let fn):
-            let a = try await get(mapping: a, time: time)
-            let b = try await get(mapping: b, time: time)
+        case .two(let a, let b, let padding, let fn):
+            let inputTime = padding.readTime(time)
+            let a = try await get(mapping: a, time: inputTime)
+            let b = try await get(mapping: b, time: inputTime)
             return fn(a, b, time)
         case .three(let a, let b, let c, let fn):
             let a = try await get(mapping: a, time: time)
@@ -337,6 +362,10 @@ extension GenericDeriverProtocol {
     
     fileprivate func prefetchData(variable: DerivedMapping<Reader.MixingVar>, time: TimerangeDtAndSettings) async throws {
         switch variable {
+        case .ensemble(let input, let reduction):
+            for readTime in reduction.readTimes(time) {
+                try await reader.prefetchData(variable: input, time: readTime)
+            }
         case .soilMoistureIndex(let input):
             try await prefetchData(mapping: input, time: time)
         case .direct(let variable):
@@ -349,11 +378,12 @@ extension GenericDeriverProtocol {
         case .runningMean(let input, let windowSeconds, let maximumStepSeconds):
             let readTime = time.time.runningMeanReadTime(windowSeconds: windowSeconds, maximumStepSeconds: maximumStepSeconds)
             try await prefetchData(variable: input, time: time.with(time: readTime))
-        case .one(let a, _):
-            try await prefetchData(mapping: a, time: time)
-        case .two(let a, let b, _):
-            try await prefetchData(mapping: a, time: time)
-            try await prefetchData(mapping: b, time: time)
+        case .one(let a, let padding, _):
+            try await prefetchData(mapping: a, time: padding.readTime(time))
+        case .two(let a, let b, let padding, _):
+            let inputTime = padding.readTime(time)
+            try await prefetchData(mapping: a, time: inputTime)
+            try await prefetchData(mapping: b, time: inputTime)
         case .three(let a, let b, let c, _):
             try await prefetchData(mapping: a, time: time)
             try await prefetchData(mapping: b, time: time)
@@ -454,6 +484,13 @@ extension GenericDeriverOptionalProtocol {
     
     fileprivate func get(variable: DerivedMapping<ReaderVariable>, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
         switch variable {
+        case .ensemble(let input, let reduction):
+            var data: [DataAndUnit] = []
+            for readTime in reduction.readTimes(time) {
+                guard let member = try await reader.get(variable: input, time: readTime) else { return nil }
+                data.append(member)
+            }
+            return reduction.calculate(data)
         case .soilMoistureIndex(let input):
             guard let type = try await reader.getEra5SoilType() else {
                 return DataAndUnit(Array(repeating: .nan, count: time.time.count), .fraction)
@@ -480,15 +517,16 @@ extension GenericDeriverOptionalProtocol {
                 ),
                 input.unit
             )
-        case .one(let a, let fn):
-            guard let a = try await get(mapping: a, time: time) else {
+        case .one(let a, let padding, let fn):
+            guard let a = try await get(mapping: a, time: padding.readTime(time)) else {
                 return nil
             }
             return fn(a, time)
-        case .two(let a, let b, let fn):
+        case .two(let a, let b, let padding, let fn):
+            let inputTime = padding.readTime(time)
             guard
-                let a = try await get(mapping: a, time: time),
-                let b = try await get(mapping: b, time: time) else {
+                let a = try await get(mapping: a, time: inputTime),
+                let b = try await get(mapping: b, time: inputTime) else {
                 return nil
             }
             return fn(a, b, time)
@@ -554,6 +592,13 @@ extension GenericDeriverOptionalProtocol {
     
     fileprivate func prefetchData(variable: DerivedMapping<ReaderVariable>, time: TimerangeDtAndSettings) async throws -> Bool {
         switch variable {
+        case .ensemble(let input, let reduction):
+            var available = true
+            for readTime in reduction.readTimes(time) {
+                let accepted = try await reader.prefetchData(variable: input, time: readTime)
+                available = available && accepted
+            }
+            return available
         case .soilMoistureIndex(let input):
             return try await prefetchData(mapping: input, time: time)
         case .direct(let variable):
@@ -566,11 +611,12 @@ extension GenericDeriverOptionalProtocol {
         case .runningMean(let input, let windowSeconds, let maximumStepSeconds):
             let readTime = time.time.runningMeanReadTime(windowSeconds: windowSeconds, maximumStepSeconds: maximumStepSeconds)
             return try await prefetchData(variable: input, time: time.with(time: readTime))
-        case .one(let a, _):
-            return try await prefetchData(mapping: a, time: time)
-        case .two(let a, let b, _):
-            let a = try await prefetchData(mapping: a, time: time)
-            let b = try await prefetchData(mapping: b, time: time)
+        case .one(let a, let padding, _):
+            return try await prefetchData(mapping: a, time: padding.readTime(time))
+        case .two(let a, let b, let padding, _):
+            let inputTime = padding.readTime(time)
+            let a = try await prefetchData(mapping: a, time: inputTime)
+            let b = try await prefetchData(mapping: b, time: inputTime)
             return a && b
         case .three(let a, let b, let c, _):
             let a = try await prefetchData(mapping: a, time: time)

@@ -126,6 +126,7 @@ public extension HTTPClient {
         timeoutPerRequest: TimeAmount = .seconds(30),
         backOffSettings: ExponentialBackOff = .init(),
         error404WaitTime: TimeAmount? = nil,
+        handleBadRequest: Bool = false,
         _ body: @escaping (HTTPClientResponse) async throws -> T
     ) async throws -> T {
         var lastPrint = Date(timeIntervalSince1970: 0)
@@ -143,7 +144,7 @@ public extension HTTPClient {
                 let info = try await handle.info()
                 var headers = HTTPHeaders()
                 headers.add(name: "content-length", value: "\(info.size)")
-                headers.lastModified?.value = Date(timeIntervalSince1970: TimeInterval(info.lastDataModificationTime.seconds))
+                headers.add(name: "Last-Modified", value: DateFormatter.httpLastModifiedFormater.string(from: Date(timeIntervalSince1970: TimeInterval(info.lastDataModificationTime.seconds))))
                 let response = HTTPClientResponse(status: .ok, headers: headers, body: .stream(handle.readChunks()))
                 return try await body(response)
             }
@@ -167,7 +168,9 @@ public extension HTTPClient {
                 let response = try await execute(request, timeout: timeoutPerRequest, logger: logger)
                 logger.debug("Response for HTTP request #\(n) returned HTTP status code: \(response.status). URL \(request.url)\(request.headers.rangePrettyPrint)")
                 //print(try await response.readStringImmutable())
-                try await response.throwOnError()
+                if response.status != .badRequest || !handleBadRequest {
+                    try await response.throwOnError()
+                }
                 return try await body(response)
             } catch CurlErrorNonRetry.unauthorized {
                 logger.info("Download failed with 401 Unauthorized error, credentials rejected. Possibly outdated API key. URL \(url)\(request.headers.rangePrettyPrint)")
@@ -225,13 +228,14 @@ public extension HTTPClient {
         )
     }
     
-    /// Download a file and chunk it into 8 MB parts. If HTTP range is set, use this. Otherwise perform a head request, get the content size and divide it info 8MB parts
+    /// Download a file in 8 MB parts. Use the supplied range or listing metadata; otherwise fetch metadata with HEAD.
     /// Returns a HTTPClientResponse with a body stream. The stream does not need to be retried, because each chunk is retried individually
     ///
     /// IMPORTANT: iIt may throw `CurlErrorNonRetry.fileModifiedSinceLastDownload` if the remote file was modified during download
     func executeRetryChunked(
         _ request: HTTPClientRequest,
         logger: Logger,
+        file: S3List.ListV2File? = nil,
         chunkSize: Int = 8*1024*1024,
         nConcurrent: Int = 4,
         range: String? = nil,
@@ -241,7 +245,7 @@ public extension HTTPClient {
         error404WaitTime: TimeAmount? = nil
     ) async throws -> HTTPClientResponse {
         let chunks: [Range<Int>]
-        let responseHeaders: HTTPHeaders
+        let metadata: (lastModified: String?, eTag: String?)
         let length: Int
         if let range = range {
             let parts = range.split(separator: ",")
@@ -255,16 +259,24 @@ public extension HTTPClient {
                 }
             }
             length = chunks.reduce(0, { $0 + $1.count })
-            responseHeaders = HTTPHeaders([("content-length", "\(length)")])
+            metadata = (file?.modificationTime.lastModifiedHttpDateFormat, file?.eTag)
         } else {
-            var request = request
-            request.method = .HEAD
-            let head = try await executeMapRetry(request, logger: logger, deadline: deadline, timeoutPerRequest: timeoutPerRequest, backOffSettings: backOffSettings) {$0}
-            responseHeaders = head.headers
-            guard let lengthHeader = try head.contentLength(), lengthHeader >= nConcurrent else {
+            if let file {
+                length = file.fileSize
+                metadata = (file.modificationTime.lastModifiedHttpDateFormat, file.eTag)
+            } else {
+                var request = request
+                request.method = .HEAD
+                let head = try await executeMapRetry(request, logger: logger, deadline: deadline, timeoutPerRequest: timeoutPerRequest, backOffSettings: backOffSettings) {$0}
+                metadata = (head.headers.first(name: "Last-Modified"), head.headers.first(name: "ETag"))
+                guard let lengthHeader = try head.contentLength() else {
+                    throw CurlError.couldNotGetContentLengthForConcurrentDownload
+                }
+                length = lengthHeader
+            }
+            guard length >= nConcurrent else {
                 throw CurlError.couldNotGetContentLengthForConcurrentDownload
             }
-            length = lengthHeader
             chunks = (0..<length.divideRoundedUp(divisor: chunkSize)).map {
                 return $0 * chunkSize ..< min(($0 + 1) * chunkSize, length)
             }
@@ -278,10 +290,10 @@ public extension HTTPClient {
             var request = request
             request.headers.add(name: "range", value: "bytes=\(range)")
             request.headers.replaceOrAdd(name: "Accept-Encoding", value: "identity")
-            if let lastModified = responseHeaders.first(name: "Last-Modified") {
-                request.headers.replaceOrAdd(name: "Last-Modified", value: lastModified)
+            if let lastModified = metadata.lastModified {
+                request.headers.replaceOrAdd(name: "If-Unmodified-Since", value: lastModified)
             }
-            if let etag = responseHeaders.first(name: "ETag") {
+            if let etag = metadata.eTag {
                 request.headers.replaceOrAdd(name: "If-Match", value: etag)
             }
             return try await self.executeMapRetry(request, logger: logger, deadline: deadline, timeoutPerRequest: timeoutPerRequest, backOffSettings: backOffSettings) { response in
@@ -312,9 +324,16 @@ public extension HTTPClient {
             }
         }
         
+        var headers = HTTPHeaders([("Content-Length", "\(length)")])
+        if let lastModified = metadata.lastModified {
+            headers.add(name: "Last-Modified", value: lastModified)
+        }
+        if let eTag = metadata.eTag {
+            headers.add(name: "ETag", value: eTag)
+        }
         return HTTPClientResponse(
             status: .ok,
-            headers: responseHeaders,
+            headers: headers,
             body: .stream(stream)
         )
     }
@@ -322,20 +341,10 @@ public extension HTTPClient {
 
 fileprivate extension HTTPHeaders {
     var rangePrettyPrint: String {
-        guard let range = self.range else {
+        guard let range = first(name: "Range") else {
             return ""
         }
-        let count = range.ranges.reduce(0, {
-            switch $1 {
-            case .start(value: _):
-                return $0
-            case .tail(value: _):
-                return $0
-            case .within(start: let start, end: let end):
-                return $0 - start + end
-            }
-        })
-        return " [\(count.bytesHumanReadable) Range: \(range.serialize())]"
+        return " [Range: \(range)]"
     }
 }
 

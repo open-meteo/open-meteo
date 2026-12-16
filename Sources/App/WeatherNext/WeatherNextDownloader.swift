@@ -1,3 +1,4 @@
+import OmFileIO
 import Foundation
 import Vapor
 import OmFileFormat
@@ -34,6 +35,9 @@ struct DownloadWeatherNextCommand: AsyncCommand {
         @Option(name: "upload-s3-bucket", help: "Upload open-meteo database to an S3 bucket after processing")
         var uploadS3Bucket: String?
 
+        @Option(name: "upload-s3-rolling-bucket", help: "Upload generated products, including ensemble rolling.om files but excluding spatial files, to these S3 buckets.")
+        var uploadS3RollingBucket: String?
+
         @Flag(name: "upload-s3-only-probabilities", help: "Only upload probabilities files to S3")
         var uploadS3OnlyProbabilities: Bool
     }
@@ -43,6 +47,7 @@ struct DownloadWeatherNextCommand: AsyncCommand {
     }
 
     func run(using context: CommandContext, signature: Signature) async throws {
+        let resolvedUploadQueues = await context.application.s3SyncManager.getQueues(bucketsOpt: signature.uploadS3Bucket, rollingBucketsOpt: signature.uploadS3RollingBucket, onlyProbabilityTimeSeries: signature.uploadS3OnlyProbabilities)
         disableIdleSleep()
 
         let domain = try WeatherNextDomain.load(rawValue: signature.domain)
@@ -58,7 +63,7 @@ struct DownloadWeatherNextCommand: AsyncCommand {
             let deadline = Date().addingTimeInterval(TimeInterval(6 * 3600))
             let server = signature.server ?? "weathernext_2_0_0/zarr/2025_to_present/"
             try await waitForZarrMarker(
-                client: context.application.dedicatedHttpClient,
+                auth: GoogleCloudStorageAuth(client: context.application.dedicatedHttpClient, logger: logger),
                 logger: logger,
                 targetRun: targetRun,
                 deadline: deadline,
@@ -80,8 +85,7 @@ struct DownloadWeatherNextCommand: AsyncCommand {
             run: run,
             server: server,
             concurrent: nConcurrent,
-            uploadS3Bucket: signature.uploadS3Bucket,
-            uploadS3OnlyProbabilities: signature.uploadS3OnlyProbabilities,
+            uploadQueues: resolvedUploadQueues,
             createNetcdf: signature.createNetcdf
         )
     }
@@ -94,8 +98,7 @@ struct DownloadWeatherNextCommand: AsyncCommand {
         run: Timestamp,
         server: String,
         concurrent: Int,
-        uploadS3Bucket: String?,
-        uploadS3OnlyProbabilities: Bool,
+        uploadQueues: [S3UploadQueue],
         createNetcdf: Bool
     ) async throws {
         let logger = application.logger
@@ -124,31 +127,22 @@ struct DownloadWeatherNextCommand: AsyncCommand {
         ]
 
         let zarrRootPath = WeatherNextDomain.zarrRunPath(server: server, run: run)
-        let httpClient = application.dedicatedHttpClient
 
         let allHandles: [GenericVariableHandle] = try await timestamps.enumerated().mapConcurrent(nConcurrent: concurrent) { (timeIdx, timestamp) in
             logger.info("Processing timestep \(timeIdx) / \(timestamps.count): \(timestamp.iso8601_YYYY_MM_dd_HH_mm)")
             do {
 
-            // Fresh token + storage + Zarr group per timestep so the OAuth token
-            // never expires mid-run (token lifetime is 1 hour).
-            let googleToken = try await GoogleCloudStorageAuth(
-                client: httpClient,
-                logger: logger
-            ).getAccessToken()
-            let storage = try S3CompatibleStorage(
-                baseURL: "https://storage.googleapis.com/weathernext",
-                retryingClient: .init(
-                    httpClient: httpClient, 
-                    config: .init(
-                        maxAttempts: 5, 
-                        baseDelay: .milliseconds(500), 
-                        maxDelay: .seconds(60), 
-                        jitter: 0.2, 
-                        timeout: .seconds(180)
-                    ),
-                ),
-                additionalHeaders: ["Authorization": "Bearer \(googleToken)"]
+            // Each timestep uses a fresh token for all of its member and pressure-level reads.
+            let auth = GoogleCloudStorageAuth(client: application.dedicatedHttpClient, logger: logger)
+            let storage = try await auth.storage(
+                bucket: "weathernext",
+                retryConfiguration: .init(
+                    maxAttempts: 5,
+                    baseDelay: .milliseconds(500),
+                    maxDelay: .seconds(60),
+                    jitter: 0.2,
+                    timeout: .seconds(180)
+                )
             )
             let root = try await ZarrGroup(storage: storage, path: zarrRootPath)
 
@@ -371,8 +365,7 @@ struct DownloadWeatherNextCommand: AsyncCommand {
             handles: allHandles,
             concurrent: concurrent,
             writeUpdateJson: true,
-            uploadS3Bucket: uploadS3Bucket,
-            uploadS3OnlyProbabilities: uploadS3OnlyProbabilities,
+            uploadQueues: uploadQueues,
             generateFullRun: false,
             generateTimeSeries: true
         )
@@ -382,7 +375,7 @@ struct DownloadWeatherNextCommand: AsyncCommand {
 
     /// Poll the Zarr `success` marker file.
     func waitForZarrMarker(
-        client: HTTPClient,
+        auth: GoogleCloudStorageAuth,
         logger: Logger,
         targetRun: Timestamp,
         deadline: Date,
@@ -391,10 +384,6 @@ struct DownloadWeatherNextCommand: AsyncCommand {
         let baseInterval: TimeInterval = 60
         let maxInterval: TimeInterval = 300
         var attempt = 0
-        let authProvider = GoogleCloudStorageAuth(
-            client: client,
-            logger: logger
-        )
 
         while true {
             attempt += 1
@@ -404,11 +393,7 @@ struct DownloadWeatherNextCommand: AsyncCommand {
             logger.info("Checking Zarr success marker: \(successPath)")
 
             do {
-                let token = try await authProvider.getAccessToken()
-                let storage = try S3CompatibleStorage(
-                    baseURL: "https://storage.googleapis.com/weathernext",
-                    additionalHeaders: ["Authorization": "Bearer \(token)"]
-                )
+                let storage = try await auth.storage(bucket: "weathernext")
                 if try await storage.exists(path: objectPath) {
                     logger.info("Zarr success marker found for run \(targetRun.iso8601_YYYY_MM_dd_HH_mm). Proceeding.")
                     return

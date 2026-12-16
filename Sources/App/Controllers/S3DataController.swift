@@ -3,7 +3,6 @@ import Vapor
 import AsyncHTTPClient
 import NIOCore
 import NIOFileSystem
-@_spi(Testing) import NIOFileSystem
 import OmFileIO
 
 /**
@@ -33,6 +32,7 @@ struct S3DataController: RouteCollection {
     static let uploadIdRange = 1_000_000_000...Int.max
     static let uploadMaximumFileSize = 500 << 30 // 500GB
     
+    let multipartHashes = S3MultipartHashes()
     let readCredentials: [UploadCredential]
     let uploadCredentials: [UploadCredential]
     
@@ -42,24 +42,22 @@ struct S3DataController: RouteCollection {
     }
     
     func boot(routes: RoutesBuilder) throws {
-        if Self.syncApiKeys.isEmpty && readCredentials.isEmpty && uploadCredentials.isEmpty {
-            return
-        }
-        
+        routes.on(.HEAD, [], use: self.headRoot)
         if !Self.syncApiKeys.isEmpty || !self.readCredentials.isEmpty {
             routes.get("", use: self.list)
             routes.get("index.html", use: self.index)
             routes.get("openmeteo", use: self.list)
             routes.get("openmeteo-local", use: self.list)
-            routes.on(.HEAD, [], use: self.headRoot)
-            for root in ["data", "data_run", "data_spatial"] {
-                routes.on(.HEAD, [PathComponent(stringLiteral: root), .catchall], use: self.get)
-                routes.on(.HEAD, ["openmeteo", PathComponent(stringLiteral: root), .catchall], use: self.get)
-                routes.on(.HEAD, ["openmeteo-local", PathComponent(stringLiteral: root), .catchall], use: self.get)
-                routes.get(PathComponent(stringLiteral: root), "**", use: self.get)
-                routes.get("openmeteo", PathComponent(stringLiteral: root), "**", use: self.get)
-                routes.get("openmeteo-local", PathComponent(stringLiteral: root), "**", use: self.get)
-            }
+        }
+
+        // JSON metadata is public even without credentials. Other downloads authenticate in get.
+        for root in ["data", "data_run", "data_spatial"] {
+            routes.on(.HEAD, [PathComponent(stringLiteral: root), .catchall], use: self.get)
+            routes.on(.HEAD, ["openmeteo", PathComponent(stringLiteral: root), .catchall], use: self.get)
+            routes.on(.HEAD, ["openmeteo-local", PathComponent(stringLiteral: root), .catchall], use: self.get)
+            routes.get(PathComponent(stringLiteral: root), "**", use: self.get)
+            routes.get("openmeteo", PathComponent(stringLiteral: root), "**", use: self.get)
+            routes.get("openmeteo-local", PathComponent(stringLiteral: root), "**", use: self.get)
         }
         
         if !self.uploadCredentials.isEmpty {
@@ -76,7 +74,6 @@ struct S3DataController: RouteCollection {
     }
     
     func headRoot(_ req: Request) throws -> HTTPStatus {
-        try verifyRequestSignature(req: req, body: ByteBuffer(), isRead: true)
         return .ok
     }
     
@@ -123,11 +120,11 @@ struct S3DataController: RouteCollection {
         let localOnly = req.url.path == "/openmeteo-local" || req.url.path == "/openmeteo-local/"
         if params.apikey != nil || req.headers.first(name: .authorization) != nil {
             try authorizeReadRequest(req: req, apikey: params.apikey)
-            return try await params.makeResponse(client: req.application.dedicatedHttpClient, logger: req.logger, localOnly: localOnly)
+            return try await params.makeResponse(localOnly: localOnly)
         } else {
             return try await req.withFreeApiRateLimiter() { _ in
                 try validateAllowedReferer(req)
-                return (1, try await params.makeResponse(client: req.application.dedicatedHttpClient, logger: req.logger, localOnly: localOnly))
+                return (1, try await params.makeResponse(localOnly: localOnly))
             }
         }
     }
@@ -153,23 +150,50 @@ struct S3DataController: RouteCollection {
                 guard path.hasPrefix("data_spatial/") else {
                     throw S3ApiError.forbidden
                 }
-                guard let file = try await OmFileSystemManager.instance.getFile(path: path, client: req.application.dedicatedHttpClient, logger: req.logger, localOnly: localOnly) else {
-                    throw Abort(.notFound)
-                }
-                return (1, try await req.asyncStreamFile(file: file, mediaType: mediaType))
+                return (1, try await req.asyncStreamFile(path: path, localOnly: localOnly, mediaType: mediaType))
             })
         }
         let params = try req.query.decode(DownloadParams.self)
         let path = String(req.url.path.dropFirst(1).dropPrefix("openmeteo/").dropPrefix("openmeteo-local/"))
+
+        // Temporary compatibility workaround: redirect legacy ICON metadata to the native models.
+        let redirectPath: String?
+        switch path {
+        case "data/dwd_icon/static/meta.json":
+            redirectPath = "data/dwd_icon_global_native/static/meta.json"
+        case "data/dwd_icon_eu/static/meta.json":
+            redirectPath = "data/dwd_icon_eu_native/static/meta.json"
+        case "data/dwd_icon_d2/static/meta.json":
+            redirectPath = "data/dwd_icon_d2_native/static/meta.json"
+        case "data/dwd_icon_d2_15min/static/meta.json":
+            redirectPath = "data/dwd_icon_d2_native_15min/static/meta.json"
+        case "data/dwd_icon_eps/static/meta.json":
+            redirectPath = "data/dwd_icon_global_eps_native/static/meta.json"
+        case "data/dwd_icon_eu_eps/static/meta.json":
+            redirectPath = "data/dwd_icon_eu_eps_native/static/meta.json"
+        case "data/dwd_icon_d2_eps/static/meta.json":
+            redirectPath = "data/dwd_icon_d2_eps_native/static/meta.json"
+        case "data/dwd_icon_eps_ensemble_mean/static/meta.json":
+            redirectPath = "data/dwd_icon_global_eps_native_ensemble_mean/static/meta.json"
+        case "data/dwd_icon_eu_eps_ensemble_mean/static/meta.json":
+            redirectPath = "data/dwd_icon_eu_eps_native_ensemble_mean/static/meta.json"
+        case "data/dwd_icon_d2_eps_ensemble_mean/static/meta.json":
+            redirectPath = "data/dwd_icon_d2_eps_native_ensemble_mean/static/meta.json"
+        default:
+            redirectPath = nil
+        }
         
+        if let redirectPath {
+            var location = req.url
+            location.path = String(req.url.path.dropLast(path.count)) + redirectPath
+            return Response(status: .temporaryRedirect, headers: ["Location": location.string])
+        }
+
         if !isJson {
             try authorizeReadRequest(req: req, apikey: params.apikey)
         }
         
-        guard let file = try await OmFileSystemManager.instance.getFile(path: path, client: req.application.dedicatedHttpClient, logger: req.logger, localOnly: localOnly) else {
-            throw Abort(.notFound)
-        }
-        return try await req.asyncStreamFile(file: file, mediaType: mediaType)
+        return try await req.asyncStreamFile(path: path, localOnly: localOnly, mediaType: mediaType)
     }
     
     func putObject(_ req: Request) async throws -> Response {
@@ -192,9 +216,9 @@ struct S3DataController: RouteCollection {
             guard let absolutePath = resolveObjectPath(req.url.path) else {
                 throw S3ApiError.forbidden
             }
-            try await writeMultipartPart(absolutePath: absolutePath, uploadId: uploadId, partNumber: part, body: body)
+            let hash = try await writeMultipartPart(absolutePath: absolutePath, uploadId: uploadId, partNumber: part, body: body)
             try await replicateMultipartPart(req: req, uploadId: uploadId, partNumber: part, body: body)
-            return makeUploadPartResponse(body: body)
+            return makeUploadPartResponse(hash: hash)
         }
         
         try await uploadSinglePut(req: req, body: body)
@@ -230,9 +254,9 @@ struct S3DataController: RouteCollection {
             guard let absolutePath = resolveObjectPath(req.url.path) else {
                 throw S3ApiError.forbidden
             }
-            try await writeMultipartPart(absolutePath: absolutePath, uploadId: uploadId, partNumber: part, body: body)
+            let hash = try await writeMultipartPart(absolutePath: absolutePath, uploadId: uploadId, partNumber: part, body: body)
             try await replicateMultipartPart(req: req, uploadId: uploadId, partNumber: part, body: body)
-            return makeUploadPartResponse(body: body)
+            return makeUploadPartResponse(hash: hash)
         }
         
         if let uploadId = query.uploadId {
@@ -247,12 +271,13 @@ struct S3DataController: RouteCollection {
             }
             let modifiedDate = try req.headers.getXAmzMetaMtime() ?? .now()
             let tempPath = tempUploadPath(finalPath: absolutePath, uploadId: uploadId)
-            if !FileManager.default.fileExists(atPath: tempPath) {
+            do {
+                try await validateMultipartCompletionBody(filePath: tempPath, body: body)
+            } catch let error as FileSystemError where error.code == .notFound {
                 req.logger.warning("Multipart upload completion, but temp file is missing. Validating the destination file instead")
-                try await validateMultipartCompletionBody(filePath: absolutePath, body: body)
+                try await validateAlreadyCompletedUpload(filePath: absolutePath, body: body)
                 return Response(status: .ok)
             }
-            try await validateMultipartCompletionBody(filePath: tempPath, body: body)
             try await replicateMultipartComplete(req: req, uploadId: uploadId, body: body, lastModified: modifiedDate)
             try await finalizeMultipartUpload(req: req, absolutePath: absolutePath, uploadId: uploadId, lastModified: modifiedDate)
             return Response(status: .ok)
@@ -276,6 +301,7 @@ struct S3DataController: RouteCollection {
         }
         let tempPath = tempUploadPath(finalPath: absolutePath, uploadId: uploadId)
         _ = try await FileSystem.shared.removeItem(at: FilePath(tempPath))
+        await multipartHashes.remove(filePath: tempPath)
         try await replicateAbort(req: req, uploadId: uploadId)
         return Response(status: .noContent)
     }
@@ -295,16 +321,14 @@ struct S3DataController: RouteCollection {
             let modifiedDate = try req.headers.getXAmzMetaMtime() ?? .now()
             let ts = FileInfo.Timespec(seconds: Int(modifiedDate.timeIntervalSince1970), nanoseconds: 0)
             try await handle.setLastDataModificationTime(to: ts)
+            try await handle.synchronize()
             return modifiedDate
         }
         try await replicateSinglePut(req: req, body: body, lastModified: modifiedDate)
         try FileManager.default.moveFileOverwrite(from: tempPath, to: absolutePath)
         
-        /// Full path `/somedir/object.ext`
         let path = req.url.path
-        /// Object directory `somedir/`
-        let objectDirectory = path.lastIndex(of: "/").map { String(path[path.index(after: path.startIndex) ... $0]) } ?? ""
-        await OmFileSystemManager.instance.updateLocalDirectory(path: objectDirectory)
+        await OmFileSystemManager.instance.localFileSystem.publishedFile(at: path.dropFirst())
         
         for queue in await lazyReplicationQueues(req) {
             await queue.upload(buffer: body, objectName: String(path.dropFirst(1)), contentType: req.headers.first(name: "content-type") ?? "application/octet-stream", lastModified: modifiedDate)
@@ -342,6 +366,7 @@ struct S3DataController: RouteCollection {
             try await handle.resize(to: .bytes(fileSize))
         }
         
+        await multipartHashes.remove(filePath: tempPath)
         let responseBody = """
         <?xml version=\"1.0\" encoding=\"UTF-8\"?>
         <InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">
@@ -360,27 +385,47 @@ struct S3DataController: RouteCollection {
         )
     }
     
-    private func writeMultipartPart(absolutePath: String, uploadId: Int, partNumber: Int, body: ByteBuffer) async throws {
+    private func writeMultipartPart(absolutePath: String, uploadId: Int, partNumber: Int, body: ByteBuffer) async throws -> String {
         guard body.readableBytes <= Self.multipartChunkSize else {
             throw S3ApiError.chunkSizeExceeds8MB
         }
         let tempPath = tempUploadPath(finalPath: absolutePath, uploadId: uploadId)
-        _ = try await FileSystem.shared.withFileHandle(forWritingAt: FilePath(tempPath), options: .modifyFile(createIfNecessary: false)) { handle in
-            let tempInfo = try await handle.fileHandle.info()
-            
-            let offset = Int64(partNumber - 1) * Int64(Self.multipartChunkSize)
-            let numParts = (Int(tempInfo.size) + Self.multipartChunkSize - 1) / Self.multipartChunkSize
-            let isLastPart = partNumber == numParts
-            guard isLastPart || body.readableBytes == Self.multipartChunkSize else {
-                throw S3ApiError.partSizeNotChunkSize
+        let expectedParts: Int
+        do {
+            expectedParts = try await FileSystem.shared.withFileHandle(forWritingAt: FilePath(tempPath), options: .modifyFile(createIfNecessary: false)) { handle in
+                let tempInfo = try await handle.fileHandle.info()
+
+                let offset = Int64(partNumber - 1) * Int64(Self.multipartChunkSize)
+                let numParts = (Int(tempInfo.size) + Self.multipartChunkSize - 1) / Self.multipartChunkSize
+                let isLastPart = partNumber == numParts
+                guard isLastPart || body.readableBytes == Self.multipartChunkSize else {
+                    throw S3ApiError.partSizeNotChunkSize
+                }
+                guard offset + Int64(body.readableBytes) <= tempInfo.size else {
+                    throw S3ApiError.partExceedsAllocatedFileSize
+                }
+                try await handle.write(contentsOf: body, toAbsoluteOffset: offset)
+                try await handle.synchronize()
+                return numParts
             }
-            guard offset + Int64(body.readableBytes) <= tempInfo.size else {
-                throw S3ApiError.partExceedsAllocatedFileSize
-            }
-            try await handle.write(contentsOf: body, toAbsoluteOffset: offset)
+        } catch let error as FileSystemError where error.code == .notFound {
+            throw S3ApiError.noSuchUpload
         }
+        let hash = body.readableBytesView.sha256Hex
+        await multipartHashes.record(filePath: tempPath, partNumber: partNumber, expectedParts: expectedParts, hash: hash)
+        return hash
     }
     
+    private func validateAlreadyCompletedUpload(filePath: String, body: ByteBuffer) async throws {
+        do {
+            try await validateMultipartCompletionBody(filePath: filePath, body: body)
+        } catch S3ApiError.multipartPartHashMismatch, S3ApiError.invalidNumberOfParts {
+            throw S3ApiError.noSuchUpload
+        } catch let error as FileSystemError where error.code == .notFound {
+            throw S3ApiError.noSuchUpload
+        }
+    }
+
     private func validateMultipartCompletionBody(filePath: String, body: ByteBuffer) async throws {
         guard let completionXML = body.getString(at: body.readerIndex, length: body.readableBytes) else {
             throw S3ApiError.couldNotDecodeCompletionXML
@@ -390,6 +435,32 @@ struct S3DataController: RouteCollection {
         _ = try await FileSystem.shared.withFileHandle(forReadingAt: FilePath(filePath)) { handle in
             let fileSize = try await handle.getFileSize()
             guard fileSize > 0 else {
+                if !parts.isEmpty {
+                    guard parts.count == 1, parts[0].partNumber == 1 else {
+                        throw S3ApiError.invalidNumberOfParts
+                    }
+                    guard parts[0].etagSha256.caseInsensitiveCompare(Data().sha256Hex) == .orderedSame else {
+                        throw S3ApiError.multipartPartHashMismatch
+                    }
+                }
+                return
+            }
+            let expectedParts = Int((fileSize + Int64(Self.multipartChunkSize) - 1) / Int64(Self.multipartChunkSize))
+            guard parts.count == expectedParts else {
+                throw S3ApiError.invalidNumberOfParts
+            }
+            for (index, part) in parts.enumerated() {
+                guard part.partNumber == index + 1 else {
+                    throw S3ApiError.nonContiguousPartNumbers
+                }
+            }
+            let cached = await multipartHashes.hashes(filePath: filePath)
+            if cached.count == expectedParts && cached.allSatisfy({ !$0.isEmpty }) {
+                for part in parts {
+                    guard part.etagSha256.caseInsensitiveCompare(cached[part.partNumber - 1]) == .orderedSame else {
+                        throw S3ApiError.multipartPartHashMismatch
+                    }
+                }
                 return
             }
             var partIndex = 0
@@ -421,16 +492,17 @@ struct S3DataController: RouteCollection {
             try await handle.setLastDataModificationTime(to: ts)
         }
         try FileManager.default.moveFileOverwrite(from: tempPath, to: absolutePath)
+        await multipartHashes.remove(filePath: tempPath)
         
-        /// Full path `/somedir/object.ext`
         let path = req.url.path
-        /// Object directory `somedir/`
-        let objectDirectory = path.lastIndex(of: "/").map { String(path[path.index(after: path.startIndex) ... $0]) } ?? ""
-        await OmFileSystemManager.instance.updateLocalDirectory(path: objectDirectory)
+        await OmFileSystemManager.instance.localFileSystem.publishedFile(at: path.dropFirst())
         
-        for queue in await lazyReplicationQueues(req) {
+        let queues = await lazyReplicationQueues(req)
+        guard !queues.isEmpty else { return }
+        let handle = try Foundation.FileHandle(forReadingFrom: URL(fileURLWithPath: absolutePath))
+        for queue in queues {
             let session = queue.startMultiPartUploads()
-            await session.uploadMultipart(file: absolutePath, objectName: String(path.dropFirst(1)), lastModified: lastModified)
+            await session.uploadMultipart(data: handle, objectName: String(path.dropFirst(1)), lastModified: lastModified)
             await queue.finishMultiPartUploads(session)
         }
     }
@@ -450,9 +522,9 @@ struct S3DataController: RouteCollection {
         }
     }
     
-    private func makeUploadPartResponse(body: ByteBuffer) -> Response {
+    private func makeUploadPartResponse(hash: String) -> Response {
         var headers = HTTPHeaders()
-        headers.add(name: "ETag", value: "\(body.readableBytesView.sha256Hex)")
+        headers.add(name: "ETag", value: hash)
         return Response(status: .ok, headers: headers)
     }
     
@@ -470,7 +542,7 @@ struct S3DataController: RouteCollection {
         guard let host = req.getRefererHost() else {
             throw S3ApiError.forbidden
         }
-        guard host == "localhost" || host == "open-meteo.com" || host.hasSuffix(".open-meteo.com") || host == "drizz.li" || host.hasSuffix(".maps-5aj.pages.dev") else {
+        guard host == "localhost" || host == "open-meteo.com" || host.hasSuffix(".open-meteo.com") || host == "drizz.li" || host.hasSuffix(".maps-5aj.pages.dev") || host.hasSuffix("maps.info-427.workers.dev") else {
             throw S3ApiError.forbidden
         }
     }
@@ -565,6 +637,15 @@ struct S3DataController: RouteCollection {
         }
     }
     
+    /// Preserve a sibling's missing-session response across the forwarding hop.
+    func forwardMultipartRequest(_ request: HTTPClientRequest, req: Request, deadline: Date, timeout: TimeAmount) async throws {
+        do {
+            _ = try await req.application.dedicatedHttpClient.executeRetry(request, logger: req.logger, deadline: deadline, timeoutPerRequest: timeout)
+        } catch CurlErrorNonRetry.other(.gone) {
+            throw S3ApiError.noSuchUpload
+        }
+    }
+
     private func replicateMultipartPart(req: Request, uploadId: Int, partNumber: Int, body: ByteBuffer) async throws {
         let servers = await activeReplicationServers(req)
         if servers.isEmpty { return }
@@ -577,7 +658,7 @@ struct S3DataController: RouteCollection {
             request.body = .bytes(body)
             request.headers.add(name: "x-amz-content-sha256", value: bodyHash)
             request.headers.add(name: "x-replication", value: "false")
-            _ = try await req.application.dedicatedHttpClient.executeRetry(request, logger: req.logger, deadline: .minutes(5), timeoutPerRequest: .seconds(60))
+            try await forwardMultipartRequest(request, req: req, deadline: .minutes(5), timeout: .seconds(60))
         }
     }
     
@@ -596,7 +677,7 @@ struct S3DataController: RouteCollection {
             request.headers.add(name: "x-replication", value: "false")
             request.headers.add(name: .contentType, value: "application/xml")
             request.headers.add(name: "x-om-meta-mtime", value: "\(lastModified.timeIntervalSince1970)")
-            _ = try await req.application.dedicatedHttpClient.executeRetry(request, logger: req.logger, deadline: .minutes(2), timeoutPerRequest: .seconds(5))
+            try await forwardMultipartRequest(request, req: req, deadline: .minutes(2), timeout: .seconds(5))
         }
     }
     
@@ -662,12 +743,12 @@ extension Request {
 }
 
 extension S3List.ListV2Query {
-    func makeResponse(client: HTTPClient, logger: Logger, localOnly: Bool) async throws -> Response {
+    func makeResponse(localOnly: Bool) async throws -> Response {
         let path = self.prefix
         guard self.list_type == 2, self.delimiter == "/", path.hasPrefix("/") == false, (path == "" || path.hasSuffix("/") == true), path.onlyContainsAlphanumericDashSlashDot else {
             throw S3ApiError.forbidden
         }
-        guard let directory = try await OmFileSystemManager.instance.getDirectoryContents(path: path, client: client, logger: logger, localOnly: localOnly) else {
+        guard let directory = try await OmFileSystemManager.instance.getDirectoryContents(path: path, localOnly: localOnly) else {
             throw S3ApiError.forbidden
         }
         // eTag uses "timestamp-filesize" for local files
@@ -716,6 +797,7 @@ enum S3ApiError: AbortError, Equatable {
     case expectedBodyPayload
     case incompleteBodyPayload(expected: Int?, actual: Int)
     case invalidUploadId
+    case noSuchUpload
     case invalidPartNumber
     case expectedCompletionXMLBody
     case unsupportedPostOperation
@@ -739,6 +821,8 @@ enum S3ApiError: AbortError, Equatable {
     
     var status: NIOHTTP1.HTTPResponseStatus {
         switch self {
+        case .noSuchUpload:
+            return .gone
         case .invalidApiKey:
             return .unauthorized
         case .forbidden:
@@ -765,6 +849,8 @@ enum S3ApiError: AbortError, Equatable {
         case .incompleteBodyPayload(let expected, let actual):
             let expectedDescription = expected.map(String.init) ?? "a valid Content-Length"
             return "Incomplete body payload: expected \(expectedDescription) bytes, received \(actual)"
+        case .noSuchUpload:
+            return "NoSuchUpload"
         case .invalidUploadId:
             return "Invalid uploadId"
         case .invalidPartNumber:
@@ -901,18 +987,70 @@ extension StringProtocol {
 }
 
 extension Request {
+    /// Resolve a source before creating the response. Only this preparation phase may
+    /// reopen a stale local file or fall back to remote storage; the body never restarts.
     func asyncStreamFile(
-        file: OmFileSystemManager.FileType,
+        path: String,
+        localOnly: Bool,
+        fileSystem: OmFileSystemManager = .instance,
         chunkSize: Int = NonBlockingFileIO.defaultChunkSize,
         mediaType: HTTPMediaType,
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> () = { _ in }
     ) async throws -> Response {
-        let request = self
-        // Get file attributes for this file.
-//        guard let fileInfo = try await FileSystem.shared.info(forFileAt: .init(path)) else {
-//            throw Abort(.internalServerError)
-//        }
+        if let response = try await fileSystem.localFileSystem.withFile(at: path, fn: { file, directory in
+            try await localFileStreamResponse(file, directory: directory, chunkSize: chunkSize, mediaType: mediaType, onCompleted: onCompleted)
+        }) {
+            return response
+        }
+        guard !localOnly, !OpenMeteo.remotePressureLevelsOnly || path.contains("hPa"),
+              let remote = fileSystem.remoteFileSystem,
+              let file = try await remote.getRoot().getFile(fullPath: path) else {
+            throw Abort(.notFound)
+        }
+        let client = await file.file.makeCachedClient(context: file.context)
+        let cached = OmReaderBlockCache(backend: client, cache: OpenMeteo.dataBlockCache, cacheKey: client.cacheKey)
+        let size = Int64(client.count)
+        return try fileStreamResponse(size: size, modificationTimestamp: client.lastModified,
+                                      mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
+            let end = offset + Int64(byteCount)
+            for block in offset / Int64(chunkSize)..<end.divideRoundedUp(divisor: Int64(chunkSize)) {
+                let blockStart = block * Int64(chunkSize)
+                let blockEnd = min(size, (block + 1) * Int64(chunkSize))
+                let readOffset = max(offset, blockStart)
+                let readEnd = min(end, blockEnd)
+                let chunk = try await cached.getByteBuffer(offset: Int(readOffset), count: Int(readEnd - readOffset))
+                try await stream.writeBuffer(chunk)
+            }
+        }
+    }
 
+    private func localFileStreamResponse(
+        _ file: OmFileSystemLocal.File,
+        directory: OmFileSystemLocal.Directory,
+        chunkSize: Int,
+        mediaType: HTTPMediaType,
+        onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> ()
+    ) async throws -> Response {
+        let opened = try await file.openWithMetadata(in: directory)
+        return try fileStreamResponse(size: opened.size, modificationTimestamp: opened.modificationTimestamp,
+                                      mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
+            let chunks = opened.fd.readChunks(in: offset..<(offset + Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))
+            for try await chunk in chunks {
+                try await stream.writeBuffer(chunk)
+            }
+        }
+    }
+
+    /// The source and headers are fixed before the body runs. Failures terminate the stream
+    /// without appending diagnostic text to binary file contents or switching sources.
+    private func fileStreamResponse(
+        size: Int64,
+        modificationTimestamp: Timestamp,
+        mediaType: HTTPMediaType,
+        onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> (),
+        writeBody: @escaping @Sendable (AsyncBodyStreamWriter, Int64, Int) async throws -> Void
+    ) throws -> Response {
+        let request = self
         let contentRange: HTTPHeaders.Range?
         if let rangeFromHeaders = request.headers.range {
             if rangeFromHeaders.unit == .bytes && rangeFromHeaders.ranges.count == 1 {
@@ -929,13 +1067,13 @@ extension Request {
         }
 
         // Generate ETag value, "last modified date in epoch time" + "-" + "file size"
-        let eTag = "\"\(file.modificationTimestamp.timeIntervalSince1970)-\(file.size)\""
+        let eTag = "\"\(modificationTimestamp.timeIntervalSince1970)-\(size)\""
         
         // Create empty headers array.
         var headers: HTTPHeaders = [:]
 
         // Respond with lastModified header
-        headers.replaceOrAdd(name: .lastModified, value: file.modificationTimestamp.lastModifiedHttpDateFormat)
+        headers.replaceOrAdd(name: .lastModified, value: modificationTimestamp.lastModifiedHttpDateFormat)
 
         headers.replaceOrAdd(name: .eTag, value: eTag)
         headers.contentType = mediaType
@@ -950,21 +1088,19 @@ extension Request {
             // Per RFC 9110 here: https://www.rfc-editor.org/rfc/rfc9110.html#status.304
             // and here: https://www.rfc-editor.org/rfc/rfc9110.html#name-content-encoding
             // A 304 response MUST include the ETag header and a Content-Length header matching what the original resource's content length would have been were this a 200 response.
-            headers.replaceOrAdd(name: .contentLength, value: file.size.description)
+            headers.replaceOrAdd(name: .contentLength, value: size.description)
             return Response(status: .notModified, version: .http1_1, headersNoUpdate: headers, body: .empty)
         }
         
         // Ensure that file has NOT been modified
         if let ifMatch = request.headers.first(name: .ifMatch), eTag != ifMatch {
-            headers.replaceOrAdd(name: .contentLength, value: file.size.description)
-            headers.replaceOrAdd(name: .eTag, value: eTag)
-            return Response(status: .preconditionFailed, version: .http1_1, headersNoUpdate: headers, body: .empty)
+            return Response(status: .preconditionFailed, headers: headers)
         }
         
         // Check `If-Unmodified-Since` header and return precondition failed if modified
         if let ifUnmodifiedSince = try request.headers.first(name: .ifUnmodifiedSince)?.parseLastModifiedDate() {
-            guard ifUnmodifiedSince >= file.modificationTimestamp else {
-                return Response(status: .preconditionFailed, version: .http1_1, headersNoUpdate: headers, body: .empty)
+            guard ifUnmodifiedSince >= modificationTimestamp else {
+                return Response(status: .preconditionFailed, headers: headers)
             }
         }
 
@@ -977,62 +1113,34 @@ extension Request {
             response.headers.add(name: .acceptRanges, value: contentRange.unit.serialize())
             if let firstRange = contentRange.ranges.first {
                 do {
-                    let range = try firstRange.asResponseContentRange(limit: Int(file.size))
+                    let range = try firstRange.asResponseContentRange(limit: Int(size))
                     response.headers.contentRange = HTTPHeaders.ContentRange(unit: contentRange.unit, range: range)
-                    (offset, byteCount) = try firstRange.asByteBufferBounds(withMaxSize: Int(file.size), logger: request.logger)
+                    (offset, byteCount) = try firstRange.asByteBufferBounds(withMaxSize: Int(size), logger: request.logger)
                 } catch {
                     throw Abort(.badRequest)
                 }
             } else {
                 offset = 0
-                byteCount = Int(file.size)
+                byteCount = Int(size)
             }
         } else {
             offset = 0
-            byteCount = Int(file.size)
+            byteCount = Int(size)
         }
                 
-        switch file {
-        case .local(let fileEntry):
-            // Read file from disk using the open file handle and SwiftNIO async reader
-            response.body = .init(asyncStream: { stream in
-                // TODO: `SystemFileHandle(takingOwnershipOf:` is used from testing SPI. Maybe not ideal
-                let handle = SystemFileHandle(takingOwnershipOf: FileDescriptor(rawValue: fileEntry.fd.fileDescriptor), path: "", materialization: nil, threadPool: .singleton)
-                let chunks = handle.readChunks(in: offset..<(offset+Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))
-                do {
-                    for try await chunk in chunks {
-                        try await stream.writeBuffer(chunk)
-                    }
-                    let _ = try handle.detachUnsafeFileDescriptor()
-                    try await stream.write(.end)
-                    try await onCompleted(.success(()))
-                } catch {
-                    let _ = try? handle.detachUnsafeFileDescriptor()
-                    try? await stream.write(.error(error))
-                    try await onCompleted(.failure(error))
-                }
-            }, count: byteCount, byteBufferAllocator: request.byteBufferAllocator)
-        case .remote(let cached):
-            // Return cached data or stream from network
-            response.body = .init(asyncStream: { stream in
-                do {
-                    let end = offset + Int64(byteCount)
-                    for block in offset / Int64(chunkSize) ..< (offset + Int64(byteCount)).divideRoundedUp(divisor: Int64(chunkSize)) {
-                        let blockStart = block * Int64(chunkSize)
-                        let blockEnd = min(file.size, (block+1)*Int64(chunkSize))
-                        let readOffset = max(offset, blockStart)
-                        let readEnd = min(end, blockEnd)
-                        let chunk = try await cached.getByteBuffer(offset: Int(readOffset), count: Int(readEnd - readOffset))
-                        try await stream.writeBuffer(chunk)
-                    }
-                    try await stream.write(.end)
-                    try await onCompleted(.success(()))
-                } catch {
-                    try? await stream.write(.error(error))
-                    try await onCompleted(.failure(error))
-                }
-            }, count: byteCount, byteBufferAllocator: request.byteBufferAllocator)
-        }
+        response.body = .init(asyncStream: { stream in
+            do {
+                try await writeBody(stream, offset, byteCount)
+                try await stream.write(.end)
+            } catch {
+                OmMetrics.streamingErrors.record(error)
+                request.logger.info("Error during file streaming. Error \(error)")
+                try? await stream.write(.error(error))
+                try await onCompleted(.failure(error))
+                return
+            }
+            try await onCompleted(.success(()))
+        }, count: byteCount, byteBufferAllocator: request.byteBufferAllocator)
         return response
     }
 }
@@ -1079,6 +1187,37 @@ extension HTTPHeaders.Range.Value {
                     throw Abort(.badRequest)
                 }
                 return (offset: numericCast(start), byteCount: byteCount)
+        }
+    }
+}
+
+/// A best-effort cache; missing hashes are validated by reading the uploaded file.
+actor S3MultipartHashes {
+    private var entries: [String: (recordedAt: Date, hashes: [String])] = [:]
+
+    func record(filePath: String, partNumber: Int, expectedParts: Int, hash: String, now: Date = Date()) {
+        expire(now: now)
+        if entries[filePath] == nil {
+            entries[filePath] = (recordedAt: now, hashes: Array(repeating: "", count: max(1, expectedParts)))
+        }
+        guard partNumber >= 1, partNumber <= entries[filePath]!.hashes.count else { return }
+        entries[filePath]!.hashes[partNumber - 1] = hash
+    }
+
+    func hashes(filePath: String, now: Date = Date()) -> [String] {
+        expire(now: now)
+        return entries[filePath]?.hashes ?? []
+    }
+
+    func remove(filePath: String, now: Date = Date()) {
+        expire(now: now)
+        entries.removeValue(forKey: filePath)
+    }
+
+    private func expire(now: Date) {
+        let cutoff = now.addingTimeInterval(-3600)
+        for filePath in entries.compactMap({ $0.value.recordedAt < cutoff ? $0.key : nil }) {
+            entries.removeValue(forKey: filePath)
         }
     }
 }

@@ -177,8 +177,8 @@ extension Curl {
     /**
      Get GRIB data from the CDS API
      */
-    func withCdsApi<Query: Encodable, T>(dataset: String, query: Query, apikey: String, server: String = "https://cds.climate.copernicus.eu/api", body: (AnyAsyncSequence<GribMessage>) async throws -> (T)) async throws -> T {
-        let job = try await startCdsApiJob(dataset: dataset, query: query, apikey: apikey, server: server)
+    func withCdsApi<Query: Encodable, T>(dataset: String, query: Query, apikey: String, server: String = "https://cds.climate.copernicus.eu/api", retryInvalidSelection: Bool = false, body: (AnyAsyncSequence<GribMessage>) async throws -> (T)) async throws -> T {
+        let job = try await startCdsApiJob(dataset: dataset, query: query, apikey: apikey, server: server, retryInvalidSelection: retryInvalidSelection)
         let results = try await waitForCdsJob(job: job, apikey: apikey, server: server)
         let result = try await withGribStream(url: results.asset.value.href, bzip2Decode: false, body: body)
         try await cleanupCdsApiJob(job: job, apikey: apikey, server: server)
@@ -196,7 +196,7 @@ extension Curl {
     }
 
     /// Start a new job using POST
-    fileprivate func startCdsApiJob<Query: Encodable>(dataset: String, query: Query, apikey: String, server: String) async throws -> CdsApiResponse {
+    fileprivate func startCdsApiJob<Query: Encodable>(dataset: String, query: Query, apikey: String, server: String, retryInvalidSelection: Bool = false) async throws -> CdsApiResponse {
         // var request = HTTPClientRequest(url: "\(server)/resources/\(dataset)")
         var request = HTTPClientRequest(url: "\(server)/retrieve/v1/processes/\(dataset)/execute")
 
@@ -205,9 +205,16 @@ extension Curl {
         request.headers.add(name: "content-type", value: "application/json")
         request.body = .bytes(ByteBuffer(data: try JSONEncoder().encode(["inputs": query])))
 
-        let response = try await client.executeRetry(request, logger: logger, deadline: .hours(6))
-        if response.status.code == 400, let errorJson = try await response.readJSONDecodable(CdsApiErrorResponse.self), errorJson.detail.contains("Request has not produced a valid combination of values") {
-            throw CdsApiError.invalidCombinationOfValues
+        let response = try await client.executeMapRetry(request, logger: logger, deadline: .hours(6), handleBadRequest: retryInvalidSelection) { response in
+            if response.status == .badRequest {
+                let body = try await response.readStringImmutable()
+                if let body, let rejection = try? JSONDecoder().decode(CdsApiErrorResponse.self, from: Data(body.utf8)),
+                   rejection.detail.hasPrefix("Request has not produced a valid combination of values") {
+                    throw CdsApiError.invalidCombinationOfValues
+                }
+                throw CurlErrorNonRetry.badRequest(body: body)
+            }
+            return response
         }
         guard let job = try await response.checkCode200AndReadJSONDecodable(CdsApiResponse.self) else {
             let error = try await response.readStringImmutable() ?? ""

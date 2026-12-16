@@ -1,22 +1,37 @@
 import Foundation
 
-public enum TimeError: Error {
+public enum TimeError: Error, Equatable {
     case InvalidDateFromat
     case InvalidDate
+    case invalidRunSelection(String)
     case endDateMustBeLargerEqualsThanStartDate
     case startAndEndDateCountMustBeTheSame
     
-    var reason: String {
+    public var reason: String {
         switch self {
         case .InvalidDateFromat:
             return "Invalid date format. Make sure to use 'YYYY-MM-DD'"
         case .InvalidDate:
             return "Invalid date"
+        case .invalidRunSelection(let reason):
+            return reason
         case .endDateMustBeLargerEqualsThanStartDate:
             return "End-date must be larger or equals than start-date"
         case .startAndEndDateCountMustBeTheSame:
             return "Parameter 'start_date' and 'end_date' must have the same number of elements"
         }
+    }
+}
+
+/// Number of days in a month of the Gregorian calendar
+func daysInMonth(year: Int, month: Int) -> Int {
+    switch month {
+    case 2:
+        return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 ? 29 : 28
+    case 4, 6, 9, 11:
+        return 30
+    default:
+        return 31
     }
 }
 

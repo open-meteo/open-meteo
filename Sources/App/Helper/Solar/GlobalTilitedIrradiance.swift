@@ -12,123 +12,133 @@ extension Zensun {
     /// Azimuth 0°  south, -90° = east, +90° = west
     /// Tilt should be from 0° horizontal to 90° vertical
     /// Direct and diffuse radiation must be backwards averaged over `time.dtSeconds`
-    /// For convenience, if `convertBackwardsToInstant` is set, output is converted to instantanous values
+    /// For convenience, if `convertBackwardsToInstant` is set, output is converted to instantaneous values
     public static func calculateTiltedIrradiance(directRadiation: [Float], diffuseRadiation: [Float], tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
-        // return calculateBackwardsDNISupersampled(directRadiation: directRadiation, latitude: latitude, longitude: longitude, timerange: timerange)
+        return calculateTiltedIrradiance(directRadiation: directRadiation, component: .diffuse(diffuseRadiation), tilt: tilt, azimuth: arrayAzimuth, latitude: latitude, longitude: longitude, timerange: timerange, convertBackwardsToInstant: convertBackwardsToInstant)
+    }
 
-        return zip(zip(directRadiation, diffuseRadiation), timerange).map { arg0, timestamp in
-            let (direct, diffuse) = arg0
-            if direct.isNaN || diffuse.isNaN {
-                return .nan
+    /// Independently interpolated components can exceed the measured shortwave total.
+    /// Bound the beam and use the remaining horizontal irradiance as diffuse radiation.
+    static func calculateTiltedIrradiance(directRadiation: [Float], shortwaveRadiation: [Float], tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
+        return calculateTiltedIrradiance(directRadiation: directRadiation, component: .shortwave(shortwaveRadiation), tilt: tilt, azimuth: arrayAzimuth, latitude: latitude, longitude: longitude, timerange: timerange, convertBackwardsToInstant: convertBackwardsToInstant)
+    }
+
+    private static func calculateTiltedIrradiance(directRadiation: [Float], component: RadiationComponent, tilt: Float, azimuth arrayAzimuth: Float, latitude: Float, longitude: Float, timerange: TimerangeDt, convertBackwardsToInstant: Bool) -> [Float] {
+        let radians = Double.pi / 180
+        let panel = SolarPanel(tilt: Double(tilt) * radians, azimuth: Double(arrayAzimuth) * radians)
+        if convertBackwardsToInstant {
+            return calculateInstantRadiation(directRadiation, component: component, latitude: latitude, longitude: longitude, timerange: timerange, output: .tilted(panel))
+        }
+
+        let site = SolarSite(latitude: latitude, longitude: longitude)
+        let width = SolarBeamInterval.hourAngleWidth(seconds: timerange.dtSeconds)
+        let count = min(directRadiation.count, component.count)
+        return zip(0..<count, timerange).map { i, timestamp in
+            let direct = directRadiation[i]
+            let total = component.total(at: i, direct: direct)
+            if direct.isNaN || total.isNaN { return .nan }
+            guard total > 0 else { return 0 }
+
+            let sun = SolarBeamInterval(timestamp: timestamp, site: site, width: width)
+            let projection = sun.daylightProjection.integral
+            guard projection > 0 else { return 0 }
+            // As for mean DNI, use a constant beam over daylight. Evaluate tracking
+            // and panel incidence at each sample and include darkness in the mean.
+            let beam = sun.daylightDNI(min(max(direct, 0), total), projection: projection)
+            let totalScale = Double(total) * width / projection
+            let crossings = beam > 0 ? panel.incidenceCrossings(site: site, sun: sun) : nil
+            var energy = 0.0
+            for (angle, weight) in sun.daylightSamples(beam: beam, panelCrossings: crossings) {
+                let mu = sun.cosZenith(at: angle)
+                let limitedDNI = sun.limitedDNI(beam, at: mu)
+                let diffuse = max(totalScale - limitedDNI, 0) * mu
+                energy += weight * panel.irradiance(hourAngle: angle, site: site, sun: sun, mu: mu, dni: limitedDNI, diffuse: diffuse)
             }
-            if direct + diffuse <= 0 {
-                return 0
+            return Float(energy / width)
+        }
+    }
+
+    struct SolarPanel {
+        let sinTilt, cosTilt, sinAzimuth, cosAzimuth: Double
+
+        init(tilt: Double, azimuth: Double) {
+            sinTilt = sin(tilt)
+            cosTilt = cos(tilt)
+            sinAzimuth = sin(azimuth)
+            cosAzimuth = cos(azimuth)
+        }
+
+        func instantIrradiance(direct: Double, total: Double, site: SolarSite, sun: SolarBeamInterval) -> Float {
+            guard total.isFinite, direct.isFinite else { return .nan }
+            guard sun.endCosZenith > 0, total > 0 else { return 0 }
+            // Keep any excess above the clear-sky limit in the diffuse component.
+            let beam = sun.instantDNI(min(direct, total))
+            let diffuse = max(total - beam * sun.endCosZenith, 0)
+            return Float(irradiance(hourAngle: sun.end, site: site, sun: sun, mu: sun.endCosZenith, dni: beam, diffuse: diffuse))
+        }
+
+        /// Split where the sun moves between the front and back of the panel.
+        fileprivate func incidenceCrossings(site: SolarSite, sun: SolarBeamInterval) -> (Double, Double)? {
+            guard sinAzimuth.isFinite, sinTilt != 0 else { return nil }
+            if sinTilt.isNaN {
+                // Tilt tracking changes the panel normal throughout the step.
+                let middle = (sun.start + sun.end) * 0.5
+                let first = trackingCrossing(from: sun.start, to: middle, site: site, sun: sun)
+                let second = trackingCrossing(from: middle, to: sun.end, site: site, sun: sun)
+                guard let crossing = first ?? second else { return nil }
+                return (crossing, second ?? crossing)
             }
+            // For fixed tilt the signed incidence is offset + cosine * cos(h) + sine * sin(h).
+            let south = sinTilt * cosAzimuth
+            let offset = sun.sinDeclination * (site.sinLatitude * cosTilt - site.cosLatitude * south)
+            let cosine = sun.cosDeclination * (site.cosLatitude * cosTilt + site.sinLatitude * south)
+            let sine = sun.cosDeclination * sinTilt * sinAzimuth
+            let amplitude = hypot(cosine, sine)
+            guard abs(offset) < amplitude else { return nil }
+            let phase = atan2(sine, cosine)
+            let halfSpan = acos(-offset / amplitude)
+            let first = (phase - halfSpan).remainder(dividingBy: 2 * .pi)
+            let second = (phase + halfSpan).remainder(dividingBy: 2 * .pi)
+            return (first, second)
+        }
 
-            /// Limit DNI to 87° zenith, as it is very unstable close to sunrise/set, and usually not useful for solar applications. Can get close to 0 if limited by sunrise/set
-            let zenithCutOff = Float(3).degreesToRadians
-
-            let decang = timestamp.getSunDeclination()
-            let eqtime = timestamp.getSunEquationOfTime()
-
-            let latsun = decang
-            /// universal time
-            let ut = timestamp.hourWithFraction
-            let t1 = (90 - latsun).degreesToRadians
-
-            let lonsun = -15.0 * (ut - 12.0 + eqtime)
-
-            /// longitude of sun
-            let p1 = lonsun.degreesToRadians
-
-            let ut0 = ut - (Float(timerange.dtSeconds) / 3600)
-            let lonsun0 = -15.0 * (ut0 - 12.0 + eqtime)
-
-            let p10 = lonsun0.degreesToRadians
-
-            let t0 = (90 - latitude).degreesToRadians
-
-            /// longitude of point
-            var p0 = longitude.degreesToRadians
-            if p0 < p1 - .pi {
-                p0 += 2 * .pi
+        private func trackingCrossing(from start: Double, to end: Double, site: SolarSite, sun: SolarBeamInterval) -> Double? {
+            var lo = start
+            var hi = end
+            let front = signedIncidence(hourAngle: lo, site: site, sun: sun, mu: max(0, sun.cosZenith(at: lo))) > 0
+            guard front != (signedIncidence(hourAngle: hi, site: site, sun: sun, mu: max(0, sun.cosZenith(at: hi))) > 0) else { return nil }
+            // Bisect only on a change of sign, down to one second of hour angle.
+            while hi - lo > Double.pi / 43200 {
+                let mid = (lo + hi) * 0.5
+                let incidence = signedIncidence(hourAngle: mid, site: site, sun: sun, mu: max(0, sun.cosZenith(at: mid)))
+                if (incidence > 0) == front { lo = mid } else { hi = mid }
             }
-            if p0 > p1 + .pi {
-                p0 -= 2 * .pi
+            return ((lo + hi) * 0.5).remainder(dividingBy: 2 * .pi)
+        }
+
+        private func signedIncidence(hourAngle: Double, site: SolarSite, sun: SolarBeamInterval, mu: Double) -> Double {
+            // Local solar direction in west, south and up coordinates. A missing
+            // panel angle tracks the sun along that axis.
+            let horizontal = sinAzimuth.isNaN || sinTilt.isNaN ? sqrt(max(0, 1 - mu * mu)) : 0
+            let alongPanel: Double
+            if sinAzimuth.isNaN {
+                alongPanel = horizontal
+            } else {
+                let west = sun.cosDeclination * sin(hourAngle)
+                let south = site.sinLatitude * sun.cosDeclination * cos(hourAngle) - site.cosLatitude * sun.sinDeclination
+                alongPanel = west * sinAzimuth + south * cosAzimuth
             }
+            let up = cosTilt.isNaN ? mu : cosTilt
+            let across = sinTilt.isNaN ? horizontal : sinTilt
+            return mu * up + across * alongPanel
+        }
 
-            // limit p1 and p10 to sunrise/set
-            let arg = -(cos(t0) * cos(t1)) / (sin(t0) * sin(t1))
-            let carg = arg > 1 || arg < -1 ? .pi : (acos(arg) - zenithCutOff)
-            let sunrise = p0 + carg
-            let sunset = p0 - carg
-            if p10 < sunset || p1 > sunrise {
-                return 0
-            }
-            let p1_l = min(sunrise, p10)
-            let p10_l = max(sunset, p1)
-
-            // solve integral to get sun elevation dt
-            // integral(cos(t0) cos(t1) + sin(t0) sin(t1) cos(p - p0)) dp = sin(t0) sin(t1) sin(p - p0) + p cos(t0) cos(t1) + constant
-            let left = sin(t0) * sin(t1) * sin(p1_l - p0) + p1_l * cos(t0) * cos(t1)
-            let right = sin(t0) * sin(t1) * sin(p10_l - p0) + p10_l * cos(t0) * cos(t1)
-            /// Only consider sun angle during sunshine time. Can get close to 0 if limited by sunrise/set
-            let pDelta = p1_l - p10_l
-            let zzDaylight = (left - right) / (pDelta < 0 ? min(-0.001, pDelta) : max(0.001, pDelta))
-
-            // let xx = sin(t1) * sin(p1-p0)
-            let xxDaylight = (sin(t1) * (-cos(p1_l - p0)) - sin(t1) * (-cos(p10_l - p0))) / (pDelta < 0 ? min(-0.001, pDelta) : max(0.001, pDelta))
-
-            // let yy = sin(t0) * cos(t1) - cos(t0) * sin(t1) * cos(p1-p0)
-            let yyLeft = p1_l * sin(t0) * cos(t1) - cos(t0) * sin(t1) * sin(p1_l - p0)
-            let yyRight = p10_l * sin(t0) * cos(t1) - cos(t0) * sin(t1) * sin(p10_l - p0)
-            let yyDaylight = (yyLeft - yyRight) / (p1_l - p10_l)
-
-            // Solar zenith and azimuth averaged over the dt (mostly 1h)
-            let zenith = acos(zzDaylight) // radians
-            let azimuth = atan2(xxDaylight, yyDaylight)
-
-            // If azimuth is NaN, use solar azimuth => panel tracking left/right axis
-            let arrayAzimuthRadians = arrayAzimuth.isNaN ? (azimuth + .pi) : arrayAzimuth.degreesToRadians
-            // If tilt is NaN, use zenith -> Panel tracking top/down axis
-            let tiltRadians = tilt.isNaN ? (zenith) : tilt.degreesToRadians
-
-            let skyViewFactor = (1 + cos(tiltRadians)) / 2
-            // Simple isotropic sky model, may be upgraded later to sandia or hay and davis model
-            let moduleDiffuse = skyViewFactor * diffuse
-
-            let albedo: Float = 0.2
-            let moduleAlbedo = (direct + diffuse) * albedo * (1 - skyViewFactor)
-
-            // Prevent possible division by zero
-            // See https://github.com/open-meteo/open-meteo/discussions/395
-            let dni = zzDaylight <= 0.0001 ? direct : direct / zzDaylight
-
-            let angleOfIncidenceCosine = max(cos(zenith) * cos(tiltRadians) + sin(zenith) * sin(tiltRadians) * cos(azimuth - .pi - arrayAzimuthRadians), 0)
-
-            let moduleDirect = dni * angleOfIncidenceCosine
-
-            let gti = moduleDirect + moduleDiffuse + moduleAlbedo
-
-            if convertBackwardsToInstant {
-                // limit p1 and p10 to sunrise/set
-                // This time without 85° zenith cutoff
-                let arg = -(cos(t0) * cos(t1)) / (sin(t0) * sin(t1))
-                let carg = arg > 1 || arg < -1 ? .pi : acos(arg)
-                let sunrise = p0 + carg
-                let sunset = p0 - carg
-                let p1_l = min(sunrise, p10)
-                let p10_l = max(sunset, p1)
-                
-                let left = sin(t0) * sin(t1) * sin(p1_l - p0) + p1_l * cos(t0) * cos(t1)
-                let right = sin(t0) * sin(t1) * sin(p10_l - p0) + p10_l * cos(t0) * cos(t1)
-                
-                /// sun elevation (`zz = sin(alpha)`) limited to daylight, but scaled correctly for dtSeconds
-                let zzBackwards = abs((left - right) / (p10 - p1))
-                let zzInstant = cos(t0) * cos(t1) + sin(t0) * sin(t1) * cos(p1 - p0)
-                return gti * max(zzInstant, 0) / zzBackwards
-            }
-            return gti
+        fileprivate func irradiance(hourAngle: Double, site: SolarSite, sun: SolarBeamInterval, mu: Double, dni: Double, diffuse: Double) -> Double {
+            let incidence = max(0, signedIncidence(hourAngle: hourAngle, site: site, sun: sun, mu: mu))
+            let up = cosTilt.isNaN ? mu : cosTilt
+            let skyView = (1 + up) / 2
+            let reflected = (dni * mu + diffuse) * 0.2 * (1 - skyView)
+            return dni * incidence + diffuse * skyView + reflected
         }
     }
 }

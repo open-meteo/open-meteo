@@ -1,9 +1,177 @@
 import Foundation
+import Synchronization
 @testable import OmFileIO
 import Testing
 import OmFileFormat
 
 @Suite struct OmReaderTests {
+    private func cachedBlocks<Storage>(in coordinator: AtomicCacheCoordinator<Storage>, fileKey: UInt64, fileSize: Int) -> [Int] {
+        (0..<fileSize.divideRoundedUp(divisor: coordinator.cache.blockSize)).filter {
+            coordinator.cache.contains(key: coordinator.calculateCacheKey(fileKey: fileKey, block: $0))
+        }
+    }
+
+    @Test func preloadAgeFiltersAccessCountsWithoutRefreshingHistory() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let cache = try AtomicBlockCache(file: path, blockSize: 64, blockCount: 16)
+        let coordinator = AtomicCacheCoordinator(cache: cache)
+        let reader = OmReaderBlockCache(backend: DataAsClass(data: Data(count: 256)), cache: coordinator, cacheKey: 123)
+        let keys = (0..<4).map { coordinator.calculateCacheKey(fileKey: 123, block: $0) }
+        for key in keys { cache.set(key: key, value: Data(count: 64)) }
+        let now = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
+        let before = cache.data.withMutableUnsafeBytes { bytes in
+            let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
+            for slot in 0..<16 {
+                var entry = entries[slot].load(ordering: .relaxed)
+                guard let block = keys.firstIndex(of: UInt64(entry.first)) else { continue }
+                let time = block < 2 ? now - 1800 * 1_000_000_000 : now
+                let reads: UInt = block.isMultiple(of: 2) ? 51 : 10001
+                entry.second = (time & AtomicBlockCache<MmapFile>.timestampMask) | (reads << 1) | 1
+                entries[slot].store(entry, ordering: .relaxed)
+            }
+            return (0..<16).map { entries[$0].load(ordering: .relaxed).second }
+        }
+        #expect(reader.blocksToPreload(minimumReads: 50) == [2..<4])
+        #expect(reader.blocksToPreload(minimumReads: 50, maxAgeSeconds: .max) == [0..<4])
+        #expect(reader.blocksToPreload(minimumReads: 50, maxAgeSeconds: 0).isEmpty)
+        let after = cache.data.withMutableUnsafeBytes { bytes in
+            let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
+            return (0..<16).map { entries[$0].load(ordering: .relaxed).second }
+        }
+        #expect(after == before)
+    }
+
+    @Test func cachedReadStatistics() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let coordinator = AtomicCacheCoordinator(cache: try AtomicBlockCache(file: path, blockSize: 64, blockCount: 16))
+        let reader = OmReaderBlockCache(backend: DataAsClass(data: Data(count: 129)), cache: coordinator, cacheKey: 123)
+        try await reader.preloadBlocks(blocks: [0..<3])
+        for block in 0..<3 {
+            #expect(coordinator.cache.accessCount(key: coordinator.calculateCacheKey(fileKey: 123, block: block)) == 0)
+        }
+        // Cached-only and ordinary reads share the cache entry's counter.
+        _ = try await reader.getData(offset: 0, count: 1)
+        _ = try reader.cachedOnly().getData(offset: 0, count: 1)
+        #expect(coordinator.cache.accessCount(key: coordinator.calculateCacheKey(fileKey: 123, block: 0)) == 2)
+        #expect(reader.blocksToPreload(minimumReads: 1) == [0..<1])
+        #expect(reader.blocksToPreload(minimumReads: 1) == [0..<1])
+        #expect(coordinator.cache.accessCount(key: coordinator.calculateCacheKey(fileKey: 123, block: 0)) == 2)
+        #expect(reader.deleteCachedBlocks(olderThanSeconds: 0) == 3)
+        #expect(reader.blocksToPreload(minimumReads: 0).isEmpty)
+    }
+
+    @Test func preloadMinimumAccessCount() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let coordinator = AtomicCacheCoordinator(cache: try AtomicBlockCache(file: path, blockSize: 64, blockCount: 16))
+        let reader = OmReaderBlockCache(backend: DataAsClass(data: Data(count: 640)), cache: coordinator, cacheKey: 123)
+        for block in 0..<10 {
+            let key = coordinator.calculateCacheKey(fileKey: 123, block: block)
+            coordinator.cache.set(key: key, value: Data(count: 64))
+            for _ in 0..<(block == 0 ? 15 : 16) {
+                _ = coordinator.cache.get(key: key, count: 1)
+            }
+        }
+        // Exactly 16 qualifies, 15 does not; all eligible blocks are selected (90% here).
+        #expect(reader.blocksToPreload(minimumReads: 16) == [1..<10])
+        #expect(reader.blocksToPreload(minimumReads: 17).isEmpty)
+        _ = coordinator.cache.get(key: coordinator.calculateCacheKey(fileKey: 123, block: 0), count: 1)
+        #expect(reader.blocksToPreload(minimumReads: 16) == [0..<10])
+        #expect(reader.blocksToPreload(minimumReads: 16, scaledToFileSize: 1280) == [0..<20])
+        #expect(reader.blocksToPreload(minimumReads: 16, scaledToFileSize: 0).isEmpty)
+    }
+
+    @Test func rejectsInvalidRangesBeforeReadingOrScheduling() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let cache = AtomicCacheCoordinator(cache: try AtomicBlockCache(file: path, blockSize: 64, blockCount: 2))
+        let reader = OmReaderBlockCache(backend: DataAsClass(data: Data(count: 65)), cache: cache, cacheKey: 123)
+
+        // Warm the partial final block so a cache hit must still respect EOF.
+        #expect(try await reader.getData(offset: 64, count: 1) == Data([0]))
+        for (offset, count) in [(-1, 1), (0, -1), (64, 2), (66, 0), (1, Int.max), (22_263_659_233_280, 64)] {
+            let error = OmReaderCacheError.invalidReadRange(offset: offset, count: count, fileSize: 65)
+            await #expect(throws: error) { try await reader.prefetchData(offset: offset, count: count) }
+            await #expect(throws: error) { try await reader.getData(offset: offset, count: count) }
+            #expect(throws: error) { try reader.cachedOnly().getData(offset: offset, count: count) }
+        }
+        try await reader.prefetchData(offset: 65, count: 0)
+        #expect(try await reader.getData(offset: 65, count: 0).isEmpty)
+    }
+
+    @Test func cacheOnlyReadsNeverFetchMissingBlocks() async throws {
+        let blockSize = 64 * 1024
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let cache = try AtomicBlockCache(file: path, blockSize: blockSize, blockCount: 256)
+        let coordinator = AtomicCacheCoordinator(cache: cache)
+        // A modified HTTP backend throws a different error if any fetch reaches it.
+        let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
+        let backend = OmHttpReaderBackend(context: context, directory: "", objectName: "test.om", count: 130 * blockSize, eTag: "\"new\"", lastModified: .init(0))
+        backend.markModified()
+        let reader = OmReaderBlockCache(backend: backend, cache: coordinator, cacheKey: 123).cachedOnly()
+        for block in [127, 129] {
+            cache.set(key: coordinator.calculateCacheKey(fileKey: 123, block: block), value: Data(repeating: UInt8(block), count: blockSize))
+        }
+        #expect(try await reader.getData(offset: 127 * blockSize + 17, count: 31) == Data(repeating: 127, count: 31))
+        do {
+            _ = try await reader.getData(offset: 127 * blockSize, count: 3 * blockSize)
+            Issue.record("Missing blocks must fail locally")
+        } catch OmReaderCacheError.cacheMiss {}
+        cache.set(key: coordinator.calculateCacheKey(fileKey: 123, block: 128), value: Data(repeating: 128, count: blockSize))
+        let expected = Data(repeating: 127, count: blockSize - 17) + Data(repeating: 128, count: blockSize) + Data(repeating: 129, count: blockSize - 17)
+        #expect(try await reader.getData(offset: 127 * blockSize + 17, count: expected.count) == expected)
+        #expect(try await reader.getData(offset: 130 * blockSize, count: 0).isEmpty)
+    }
+
+    private func waitForPrefetch(sourceLocation: SourceLocation = #_sourceLocation, _ ready: () -> Bool) async throws {
+        // Allow for executor contention from unrelated tests in the full Linux CI suite.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while !ready(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(ready(), "Timed out waiting for background prefetch", sourceLocation: sourceLocation)
+    }
+
+    @Test(arguments: [
+        (640, 1280, [2..<4, 9..<10], [4..<8, 18..<20]),
+        (640, 320, [2..<4, 9..<10], [1..<2, 4..<5]),
+        (640, 640, [2..<4, 9..<10], [2..<4, 9..<10]),
+        (640, 100, [2..<3, 4..<5, 9..<10], [0..<2]),
+        (100, 150, [1..<2], [1..<3]),
+        (640, 0, [2..<4], []),
+        (0, 640, [], [])
+    ])
+    func scalePreloadBlocks(oldSize: Int, newSize: Int, active: [Range<Int>], expected: [Range<Int>]) async throws {
+        let blockSize = 64
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        // Backend fetches require storage that supports concurrent access.
+        let cache = AtomicCacheCoordinator(cache: try AtomicBlockCache(file: path, blockSize: blockSize, blockCount: 128))
+        let old = OmReaderBlockCache(backend: DataAsClass(data: Data(repeating: 1, count: oldSize)), cache: cache, cacheKey: 123)
+        try await old.preloadBlocks(blocks: active)
+        // Preloading alone does not count as access. Read each selected range before
+        // exercising the production counter-based selection and scaling path.
+        for range in active {
+            let offset = range.lowerBound * blockSize
+            _ = try await old.getData(offset: offset, count: min(range.upperBound * blockSize, oldSize) - offset)
+        }
+        #expect(old.blocksToPreload(minimumReads: 0) == active)
+        let scaled = old.blocksToPreload(minimumReads: 0, scaledToFileSize: newSize)
+        #expect(scaled == expected)
+
+        let replacement = OmReaderBlockCache(backend: DataAsClass(data: Data(repeating: 2, count: newSize)), cache: cache, cacheKey: 456)
+        try await replacement.preloadBlocks(blocks: scaled)
+        #expect(cachedBlocks(in: cache, fileKey: replacement.cacheKey, fileSize: newSize) == expected.flatMap { $0 })
+        for range in expected {
+            let offset = range.lowerBound * blockSize
+            let count = min(range.upperBound * blockSize, newSize) - offset
+            #expect(try await replacement.getData(offset: offset, count: count) == Data(repeating: 2, count: count))
+        }
+    }
+
     @Test(arguments: ["read", "preload", "prefetch", "existing"])
     func blockCacheAcrossSuperBlockBoundary(path: String) async throws {
         let blockSize = 64 * 1024
@@ -15,7 +183,8 @@ import OmFileFormat
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("block-cache-\(UUID().uuidString).bin").path
         defer { try? FileManager.default.removeItem(atPath: file) }
         let cache = try AtomicBlockCache(file: file, blockSize: blockSize, blockCount: 256)
-        let reader = OmReaderBlockCache(backend: DataAsClass(data: contents), cache: AtomicCacheCoordinator(cache: cache), cacheKey: 123)
+        let coordinator = AtomicCacheCoordinator(cache: cache)
+        let reader = OmReaderBlockCache(backend: DataAsClass(data: contents), cache: coordinator, cacheKey: 123)
         let offset = blocks.lowerBound * blockSize + 17
         let count = blocks.count * blockSize - 34
         let expected = contents.subdata(in: offset..<offset + count)
@@ -33,16 +202,14 @@ import OmFileFormat
             }
         default:
             try await reader.prefetchData(offset: offset, count: count)
-            // Prefetch returns before its background task commits the blocks.
-            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while reader.listOfActiveBlocks(maxAgeSeconds: 60) != [blocks], ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+        }
+        if path == "prefetch" {
+            try await waitForPrefetch { cachedBlocks(in: coordinator, fileKey: reader.cacheKey, fileSize: reader.count) == Array(blocks) }
         }
 
-        #expect(reader.listOfActiveBlocks(maxAgeSeconds: 60) == [blocks])
+        #expect(cachedBlocks(in: coordinator, fileKey: reader.cacheKey, fileSize: reader.count) == Array(blocks))
         for block in blocks {
-            let cached = try #require(cache.get(key: reader.calculateCacheKey(block: block), count: 1))
+            let cached = try #require(cache.get(key: coordinator.calculateCacheKey(fileKey: reader.cacheKey, block: block), count: 1))
             let cachedAddress = UInt(bitPattern: cached.baseAddress!)
             // A single-block hit must borrow the cache buffer, including after 8 MB.
             try await reader.withData(offset: block * blockSize + 17, count: 31) { data in
@@ -52,55 +219,44 @@ import OmFileFormat
         }
         #expect(try await reader.getData(offset: offset, count: count) == expected)
         #expect(reader.deleteCachedBlocks(olderThanSeconds: 0) == blocks.count)
-        #expect(reader.listOfActiveBlocks(maxAgeSeconds: 60).isEmpty)
+        #expect(reader.countCachedBlocks() == 0)
     }
 
-    /*@Test func metaCache() throws {
-        #expect(MemoryLayout<HttpMetaCache.Entry>.stride == 72)
-        
-        let entry = try HttpMetaCache.Entry(contentLength: 1234, lastModified: Timestamp(252454), lastValidated: Timestamp(34598743), eTagString: "srgkjnsrgasf")
-        #expect(entry.eTag.string.count == 12)
-        #expect(entry.lastModified.timeIntervalSince1970 == 252454)
-        #expect(entry.lastValidated.timeIntervalSince1970 == 34598743)
-        #expect(entry.eTag.string == "srgkjnsrgasf")
-        
-        let entry48 = try HttpMetaCache.Entry(contentLength: 1234, lastModified: Timestamp(252454), lastValidated: Timestamp(34598743), eTagString: "srgkjnsrgasfwfjnwofegne3wognwkjndgwongpwiefngfog")
-        #expect(entry48.eTag.string.count == 48)
-        #expect(entry48.eTag.string == "srgkjnsrgasfwfjnwofegne3wognwkjndgwongpwiefngfog")
-    }*/
-    
     @Test func httpRead() async throws {
-        let object = "data/dwd_icon_d2_eps/static/HSURF.om"
-        let context = S3ServerHealth(logger: .init(label: "logger"), servers: [.init(rawEndpoint: "https://openmeteo.s3.amazonaws.com/", profile: nil)])
-        let readFn = try await OmHttpReaderBackend(context: context, object: object)
+        let directory = "data/dwd_icon_d2_eps/static/"
+        let objectName = "HSURF.om"
+        let context = S3ServerHealth(client: .shared, logger: .init(label: "logger"), servers: [.init(rawEndpoint: "https://openmeteo.s3.amazonaws.com/", profile: nil)])
+        let readFn = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
         let read = try await OmFileReader(fn: readFn).expectArray(of: Float.self)
         let value = try await read.read(range: [250..<251, 420..<421])
         #expect(value.first == 214)
     }
 
     @Test func blockCache() async throws {
-        let object = "data/dwd_icon_d2_eps/static/HSURF.om"
-        let context = S3ServerHealth(logger: .init(label: "logger"), servers: [.init(rawEndpoint: "https://openmeteo.s3.amazonaws.com/", profile: nil)])
-        let readFn = try await OmHttpReaderBackend(context: context, object: object)
+        let directory = "data/dwd_icon_d2_eps/static/"
+        let objectName = "HSURF.om"
+        let context = S3ServerHealth(client: .shared, logger: .init(label: "logger"), servers: [.init(rawEndpoint: "https://openmeteo.s3.amazonaws.com/", profile: nil)])
+        let readFn = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
         let file = "cache64k50.bin"
         try? FileManager.default.removeItem(atPath: file)
         defer { try! FileManager.default.removeItem(atPath: file) }
         let cache = try AtomicBlockCache(file: file, blockSize: 65536, blockCount: 50)
-        let cacheFn = OmReaderBlockCache(backend: readFn, cache: AtomicCacheCoordinator(cache: cache), cacheKey: readFn.cacheKey)
+        let coordinator = AtomicCacheCoordinator(cache: cache)
+        let cacheFn = OmReaderBlockCache(backend: readFn, cache: coordinator, cacheKey: readFn.cacheKey)
         let read = try! await OmFileReader(fn: cacheFn).expectArray(of: Float.self)
         let value = try await read.read(range: [250..<251, 420..<421])
         #expect(value.first == 214)
         
-        let activeBlocks = cacheFn.listOfActiveBlocks(maxAgeSeconds: 10)
-        #expect(activeBlocks == [3..<4, 8..<9])
+        let cached = cachedBlocks(in: coordinator, fileKey: readFn.cacheKey, fileSize: readFn.count)
+        #expect(cached == [3, 8])
         
         let value2 = try await read.read(range: [250..<251, 420..<421])
         #expect(value2.first == 214)
 
         let value3 = try await read.read(range: [120..<121, 420..<421])
         #expect(value3.first == 743)
-        let activeBlocks2 = cacheFn.listOfActiveBlocks(maxAgeSeconds: 10)
-        #expect(activeBlocks2 == [1..<2, 3..<4, 8..<9])
+        let cachedAfterReads = cachedBlocks(in: coordinator, fileKey: readFn.cacheKey, fileSize: readFn.count)
+        #expect(cachedAfterReads == [1, 3, 8])
     }
     
     /// Consecutive reads that are not cached should be merged
@@ -111,11 +267,11 @@ import OmFileFormat
         let cache = try AtomicBlockCache(file: file, blockSize: 20, blockCount: 10)
         let coordinator = AtomicCacheCoordinator(cache: cache)
         // Read 2 blocks, both not cached
-        try await coordinator.get(key: 123, count: 2, provider: { key,count in
+        try await coordinator.checkRead(key: 123, count: 2, allowedWait: .zero, fileKey: 0, provider: { key,count in
             #expect(key == 123)
             #expect(count == 2)
             return (0..<count * cache.blockSize).map{UInt8(truncatingIfNeeded: $0)}
-        }, dataCallback: { key, data in
+        }, check: { key, data in
             switch key {
             case 123:
                 #expect(data[4] == 4)
@@ -126,11 +282,11 @@ import OmFileFormat
             }
         })
         // First block cached, second missing
-        try await coordinator.get(key: 124, count: 2, provider: { key,count in
+        try await coordinator.checkRead(key: 124, count: 2, allowedWait: .zero, fileKey: 0, provider: { key,count in
             #expect(key == 125)
             #expect(count == 1)
             return (0..<count * cache.blockSize).map{UInt8(truncatingIfNeeded: $0)}
-        }, dataCallback: { key, data in
+        }, check: { key, data in
             switch key {
             case 124:
                 #expect(data[4] == 24)
@@ -141,10 +297,10 @@ import OmFileFormat
             }
         })
         // Both blocks cached
-        try await coordinator.get(key: 123, count: 3, provider: { key,count in
+        try await coordinator.checkRead(key: 123, count: 3, allowedWait: .zero, fileKey: 0, provider: { key,count in
             #expect(Bool(false))
             return (0..<count * cache.blockSize).map{UInt8(truncatingIfNeeded: $0)}
-        }, dataCallback: { key, data in
+        }, check: { key, data in
             switch key {
             case 123:
                 #expect(data[4] == 4)
@@ -159,24 +315,26 @@ import OmFileFormat
     }
 
     @Test func blockCacheConcurrent() async throws {
-        let object = "data/dwd_icon_d2_eps/static/HSURF.om"
-        let context = S3ServerHealth(logger: .init(label: "logger"), servers: [.init(rawEndpoint: "https://openmeteo.s3.amazonaws.com/", profile: nil)])
-        let readFn = try await OmHttpReaderBackend(context: context, object: object)
+        let directory = "data/dwd_icon_d2_eps/static/"
+        let objectName = "HSURF.om"
+        let context = S3ServerHealth(client: .shared, logger: .init(label: "logger"), servers: [.init(rawEndpoint: "https://openmeteo.s3.amazonaws.com/", profile: nil)])
+        let readFn = try await OmHttpReaderBackend(context: context, directory: directory, objectName: objectName)
         let file = "cache64k50_2.bin"
         try? FileManager.default.removeItem(atPath: file)
         defer { try! FileManager.default.removeItem(atPath: file) }
         let cache = try AtomicBlockCache(file: file, blockSize: 65536, blockCount: 50)
-        let cacheFn = OmReaderBlockCache(backend: readFn, cache: AtomicCacheCoordinator(cache: cache), cacheKey: readFn.cacheKey)
+        let coordinator = AtomicCacheCoordinator(cache: cache)
+        let cacheFn = OmReaderBlockCache(backend: readFn, cache: coordinator, cacheKey: readFn.cacheKey)
         let read = try await OmFileReader(fn: cacheFn).expectArray(of: Float.self, io_size_max: 4096)
-        #expect(cacheFn.listOfActiveBlocks(maxAgeSeconds: 600) == [8..<9])
+        #expect(cachedBlocks(in: coordinator, fileKey: readFn.cacheKey, fileSize: readFn.count) == [8])
         
         let value = try await read.readConcurrent(range: [0..<257, 511..<513])
         #expect(value[123] == 1218)
-        #expect(cacheFn.listOfActiveBlocks(maxAgeSeconds: 600) == [0..<4, 8..<9])
+        #expect(cachedBlocks(in: coordinator, fileKey: readFn.cacheKey, fileSize: readFn.count) == [0, 1, 2, 3, 8])
 
         let value2 = try await read.readConcurrent(range: [0..<257, 511..<513])
         #expect(value2[123] == 1218)
-        #expect(cacheFn.listOfActiveBlocks(maxAgeSeconds: 600) == [0..<4, 8..<9])
+        #expect(cachedBlocks(in: coordinator, fileKey: readFn.cacheKey, fileSize: readFn.count) == [0, 1, 2, 3, 8])
     }
 
     /*func testRemoteFileManager() async throws {
@@ -191,19 +349,34 @@ import OmFileFormat
         let cache = AtomicBlockCache(data: data, blockSize: 64)
         cache.set(key: 234923, value: Data(repeating: 123, count: 64))
         cache.set(key: 234923+50, value: Data(repeating: 142, count: 64))
-        #expect(cache.get(key: 234923, maxAccessedAgeInSeconds: 10)!.data == Data(repeating: 123, count: 64))
-        #expect(cache.get(key: 234923+50, maxAccessedAgeInSeconds: 10)!.data == Data(repeating: 142, count: 64))
+        #expect(cache.get(key: 234923, count: 1)!.data == Data(repeating: 123, count: 64))
+        #expect(cache.get(key: 234923+50, count: 1)!.data == Data(repeating: 142, count: 64))
         #expect(cache.blockCount == 50)
+
+        // Make the two old entries distinctly older than the replacements. Writes can
+        // otherwise share a timestamp at the packed format's 65.536 µs resolution.
+        let oldTime = UInt((Date().timeIntervalSince1970 - 1) * 1_000_000_000) & AtomicBlockCache<DataAsClass>.timestampMask
+        let blockCount = cache.blockCount
+        data.withMutableUnsafeBytes { bytes in
+            let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
+            for slot in 0..<blockCount {
+                var entry = entries[slot].load(ordering: .relaxed)
+                if entry.second != 0 {
+                    entry.second = oldTime | (entry.second & 0xffff)
+                    entries[slot].store(entry, ordering: .relaxed)
+                }
+            }
+        }
 
         for i in 0..<50 {
             cache.set(key: UInt64(1000+i), value: Data(repeating: UInt8(123+i), count: 64))
         }
         for i in 0..<50 {
-            #expect(cache.get(key: UInt64(1000+i), maxAccessedAgeInSeconds: 10)!.data == Data(repeating: UInt8(123+i), count: 64))
+            #expect(cache.get(key: UInt64(1000+i), count: 1)!.data == Data(repeating: UInt8(123+i), count: 64))
         }
         // Cache got overwritten
-        #expect(cache.get(key: 234923, maxAccessedAgeInSeconds: 10) == nil)
-        #expect(cache.get(key: 234923+50, maxAccessedAgeInSeconds: 10) == nil)
+        #expect(cache.get(key: 234923, count: 1) == nil)
+        #expect(cache.get(key: 234923+50, count: 1) == nil)
 
         // First 23 keys are sequentially in cache
         #expect(cache.get(key: 1000, count: 23) != nil)
@@ -226,6 +399,6 @@ import OmFileFormat
         #expect(cache.get(key: 1048, count: 1) == nil)
         
         cache.set(key: .max, value: Data(repeating: 123, count: 64))
-        #expect(cache.get(key: .max, maxAccessedAgeInSeconds: 10)!.data == Data(repeating: 123, count: 64))
+        #expect(cache.get(key: .max, count: 1)!.data == Data(repeating: 123, count: 64))
     }
 }

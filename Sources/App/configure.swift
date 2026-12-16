@@ -4,8 +4,51 @@ import Synchronization
 @_exported import OmTime
 import OmFileIO
 
+/// Application environment settings. Remote backend, cache, and prefetch configuration
+/// is documented in `docs/remote-data.md` at the repository root.
 enum OpenMeteo {
     static let remotePressureLevelsOnly = Environment.get("REMOTE_PRESSURE_LEVELS_ONLY") == "true"
+
+    /// HTTP/1 connection limit per remote host, with headroom for metadata and health checks.
+    static let remoteDataHTTPConnections: Int = {
+        guard let value = Int(Environment.get("REMOTE_DATA_HTTP_CONNECTIONS") ?? "16"), value > 0 else {
+            fatalError("REMOTE_DATA_HTTP_CONNECTIONS must be a positive integer")
+        }
+        return value
+    }()
+
+    /// Number of locations to prefetch ahead while writing API responses. Zero disables prefetching.
+    static let prefetchLookAhead: Int = {
+        guard let value = Int(Environment.get("PREFETCH_LOOK_AHEAD") ?? "3"), value >= 0 else {
+            fatalError("PREFETCH_LOOK_AHEAD must be a non-negative integer")
+        }
+        return value
+    }()
+
+    /// Only preload blocks accessed within this many seconds. Zero disables preloading.
+    static let remoteDataPreloadMaxAgeSeconds: UInt = {
+        guard let value = UInt(Environment.get("REMOTE_DATA_PRELOAD_MAX_AGE_SECONDS") ?? "900") else {
+            fatalError("REMOTE_DATA_PRELOAD_MAX_AGE_SECONDS must be a non-negative integer")
+        }
+        return value
+    }()
+
+    /// Preload blocks accessed at least this many times within the maximum age.
+    static let remoteDataPreloadMinimumReads: UInt16 = {
+        let maximum = AtomicBlockCache<MmapFile>.maximumAccessCount
+        guard let value = UInt16(Environment.get("REMOTE_DATA_PRELOAD_MINIMUM_READS") ?? "16"), value <= maximum else {
+            fatalError("REMOTE_DATA_PRELOAD_MINIMUM_READS must be an integer between 0 and \(maximum)")
+        }
+        return value
+    }()
+
+    /// Scheduling allowance for replacement-file preloads. Defaults to 10 minutes.
+    static let remoteDataPreloadDeadlineSeconds: Int = {
+        guard let value = Int(Environment.get("REMOTE_DATA_PRELOAD_DEADLINE_SECONDS") ?? "600"), value >= 0 else {
+            fatalError("REMOTE_DATA_PRELOAD_DEADLINE_SECONDS must be a non-negative integer")
+        }
+        return value
+    }()
 
     /// Data directory with trailing slash
     static let dataDirectory = {
@@ -17,6 +60,9 @@ enum OpenMeteo {
         }
         return  "./data/"
     }()
+
+    /// Set `DATA_READ_BACKEND=pread` (default mmap) when the data directory is on a network file system (NFS)
+    static let dataReadBackendPread = Environment.get("DATA_READ_BACKEND") == "pread"
     
     /// Remote data directory like `https://openmeteo.s3.amazonaws.com/data/`. If multiple servers separated by coma are given, requests are hashed between them
     static let remoteDataDirectory: [S3BucketEndpoint]? = {
@@ -42,19 +88,24 @@ enum OpenMeteo {
         let cacheSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("CACHE_SIZE") ?? "10GB")
         let blockSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("BLOCK_SIZE") ?? "64KB")
         let blockCount = cacheSize / (blockSize + 2 * MemoryLayout<Int64>.size)
-        let cache = AtomicCacheCoordinator(cache: try! AtomicBlockCache(file: cacheFile, blockSize: blockSize, blockCount: blockCount))
+        guard let maxConcurrentFetches = Int(Environment.get("REMOTE_DATA_MAX_CONCURRENT_FETCHES") ?? "12"), maxConcurrentFetches > 0 else {
+            fatalError("REMOTE_DATA_MAX_CONCURRENT_FETCHES must be a positive integer")
+        }
+        guard let maxPendingFetches = Int(Environment.get("REMOTE_DATA_MAX_PENDING_FETCHES") ?? "65536"), maxPendingFetches > 0 else {
+            fatalError("REMOTE_DATA_MAX_PENDING_FETCHES must be a positive integer")
+        }
+        guard let preloadQueuePercent = Int(Environment.get("REMOTE_DATA_PRELOAD_QUEUE_PERCENT") ?? "50"), (0...100).contains(preloadQueuePercent) else {
+            fatalError("REMOTE_DATA_PRELOAD_QUEUE_PERCENT must be an integer between 0 and 100")
+        }
+        let cache = AtomicCacheCoordinator(
+            cache: try! AtomicBlockCache(file: cacheFile, blockSize: blockSize, blockCount: blockCount),
+            maxConcurrentFetches: maxConcurrentFetches,
+            maxPendingFetches: maxPendingFetches,
+            preloadQueuePercent: preloadQueuePercent
+        )
         dataBlockCacheInitialized.store(true, ordering: .relaxed)
         return cache
     }()
-    
-    /// Cache remote file meta data if `REMOTE_DATA_DIRECTORY` is set. 1 MB => 12k files
-    /*static let fileMetaCache: AtomicBlockCache<MmapFile> = { () -> AtomicBlockCache<MmapFile> in
-        let cacheFile = Environment.get("CACHE_META_FILE") ?? "\(dataDirectory)/cache_file_meta.bin"
-        let cacheSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("CACHE_META_SIZE") ?? "1MB")
-        let blockSize = MemoryLayout<HttpMetaCache.Entry>.stride
-        let blockCount = cacheSize / (blockSize + 2 * MemoryLayout<Int64>.size)
-        return try! AtomicBlockCache(file: cacheFile, blockSize: blockSize, blockCount: blockCount)
-    }()*/
     
     /// Data directory with trailing slash
     static let dataSpatialDirectory: String? = {
@@ -99,11 +150,6 @@ enum OpenMeteo {
         return (Environment.get("LOCATIONS_LIMIT").map(Int.init) ?? 1000) ?? 1000
     }()
     
-    /// Only attempt to fetch data from the REMOTE_DATA_DIRECTORY older than this age in seconds
-    static let remoteDataDirectoryMinimumAge: Int? = {
-        return Environment.get("REMOTE_DATA_DIRECTORY_MINIMUM_AGE").map(Int.init) ?? nil
-    }()
-
     /// Cache all data access using spare files in this directory
     /*static var cacheDirectory = {
         return Environment.get("CACHE_DIRECTORY")
@@ -166,6 +212,13 @@ extension Application {
             timeout: .init(connect: .seconds(30), read: .minutes(5)),
             connectionPool: .init(idleTimeout: .minutes(10)))
         configuration.httpVersion = httpVersion
+        // Keep AsyncHTTPClient's default unless explicitly configured. HTTP/2
+        // concurrency is controlled by the peer's stream limit instead.
+        let rawLimit = Environment.get("DEDICATED_HTTP_CONNECTIONS") ?? "24"
+        guard let limit = Int(rawLimit), limit > 0 else {
+            fatalError("DEDICATED_HTTP_CONNECTIONS must be a positive integer")
+        }
+        configuration.connectionPool.concurrentHTTP1ConnectionsPerHostSoftLimit = limit
 
         return HTTPClient(
             eventLoopGroupProvider: .shared(eventLoopGroup),
@@ -177,11 +230,14 @@ extension Application {
 // configures your application
 public func configure(_ app: Application) throws {
     TimeZone.ReferenceType.default = TimeZone.gmt
+    app.lifecycle.use(RemoteDataHttpClientLifecycle())
 
     let corsConfiguration = CORSMiddleware.Configuration(
         allowedOrigin: .all,
         allowedMethods: [.GET, .POST, /*.PUT,*/ .OPTIONS /*, .DELETE, .PATCH*/],
-        allowedHeaders: [.accept, .authorization, .contentType, .origin, .xRequestedWith, .userAgent, .accessControlAllowOrigin, .range, .ifMatch, .ifUnmodifiedSince]
+        allowedHeaders: [.accept, .authorization, .contentType, .origin, .xRequestedWith, .userAgent, .accessControlAllowOrigin, .range, .ifMatch, .ifUnmodifiedSince],
+        exposedHeaders: ["X-RateLimit-Cost", "X-RateLimit-Limit", "X-RateLimit-Remaining",
+                         "X-RateLimit-Reset", "X-RateLimit-Window", "Retry-After"].map { HTTPHeaders.Name($0) }
     )
     app.middleware.use(CORSMiddleware(configuration: corsConfiguration))
     app.middleware.use(ErrorMiddleware.custom(environment: app.environment))
@@ -191,6 +247,7 @@ public func configure(_ app: Application) throws {
     app.commands.use(VersionCommand(), as: "version")
     app.asyncCommands.use(MigrationCommand(), as: "migration")
     app.asyncCommands.use(DownloadIconCommand(), as: "download")
+    app.asyncCommands.use(DownloadIconCommand(), as: "download-dwd")
     app.asyncCommands.use(DownloadCmaCommand(), as: "download-cma")
     app.asyncCommands.use(DownloadBomCommand(), as: "download-bom")
     app.asyncCommands.use(DownloadIconWaveCommand(), as: "download-iconwave")
@@ -211,6 +268,7 @@ public func configure(_ app: Application) throws {
     app.asyncCommands.use(GfsDownload(), as: "download-gfs")
     app.asyncCommands.use(GfsGraphCastDownload(), as: "download-gfs-graphcast")
     app.asyncCommands.use(NbmDownload(), as: "download-nbm")
+    app.asyncCommands.use(NcepRrfsDownloader(), as: "download-ncep-rrfs")
     app.asyncCommands.use(JmaDownload(), as: "download-jma")
     app.asyncCommands.use(MetNoDownloader(), as: "download-metno")
     app.asyncCommands.use(GeoSphereDownloader(), as: "download-geosphere")
@@ -228,7 +286,9 @@ public func configure(_ app: Application) throws {
     app.asyncCommands.use(ConvertOmCommand(), as: "convert-om")
     app.asyncCommands.use(ValidateOmFilesCommand(), as: "validate-om-files")
     app.asyncCommands.use(DownloadEcmwfSeasCommand(), as: "download-ecmwf-seas")
+    app.asyncCommands.use(GoesDownloader(), as: "download-goes")
     app.asyncCommands.use(DwdSisDownloader(), as: "download-dwd-sis")
+    app.asyncCommands.use(DownloadWeatherNext3Command(), as: "download-weathernext3")
     app.asyncCommands.use(DownloadWeatherNextCommand(), as: "download-weathernext")
 
     app.http.server.configuration.hostname = "0.0.0.0"
@@ -293,74 +353,88 @@ extension ErrorMiddleware {
         /// The reason for the error.
         var reason: String
     }
-    
+
     public static func custom(environment: Environment) -> ErrorMiddleware {
         return .init { req, error in
-            let status: HTTPResponseStatus, reason: String, source: ErrorSource
-            var headers: HTTPHeaders
-
-            // Inspect the error type and extract what data we can.
-            switch error {
-            case let decodingError as DecodingError:
-                (reason, status, headers, source) = (decodingError.readableDescription, .badRequest, [:], .capture())
-
-            case let debugAbort as (DebuggableError & AbortError):
-                (reason, status, headers, source) = (debugAbort.reason, debugAbort.status, debugAbort.headers, debugAbort.source ?? .capture())
-                
-            case let abort as AbortError:
-                (reason, status, headers, source) = (abort.reason, abort.status, abort.headers, .capture())
-            
-            case let debugErr as DebuggableError:
-                (reason, status, headers, source) = (debugErr.reason, .internalServerError, [:], debugErr.source ?? .capture())
-            
-            default:
-                // In debug mode, provide the error description; otherwise hide it to avoid sensitive data disclosure.
-                reason = environment.isRelease ? "Something went wrong." : String(describing: error)
-                (status, headers, source) = (.internalServerError, [:], .capture())
-            }
-            
-            switch error {
-            case _ as DecodingError:
-                req.logger.info("\(reason)",
-                                metadata: ["method" : "\(req.method.rawValue)",
-                                           "url" : "\(req.url.string)",
-                                           "userAgent" : .array(req.headers["User-Agent"].map { "\($0)" })])
-            case _ as RateLimitError:
-                fallthrough
-            case _ as ApiKeyManagerError, _ as TimeError, _ as ForecastApiError:
-                // Do not log errors
-                break
-            default:
-                // Report the error
-                req.logger.report(error: error,
-                                  metadata: ["method" : "\(req.method.rawValue)",
-                                             "url" : "\(req.url.string)",
-                                             "userAgent" : .array(req.headers["User-Agent"].map { "\($0)" })],
-                                  file: source.file,
-                                  function: source.function,
-                                  line: source.line)
-            }
-            
-            
-            // attempt to serialize the error to json
-            let body: Response.Body
-            do {
-                let encoder = try ContentConfiguration.global.requireEncoder(for: .json)
-                var byteBuffer = req.byteBufferAllocator.buffer(capacity: 0)
-                try encoder.encode(ErrorResponse2(error: true, reason: reason), to: &byteBuffer, headers: &headers)
-                
-                body = .init(
-                    buffer: byteBuffer,
-                    byteBufferAllocator: req.byteBufferAllocator
-                )
-            } catch {
-                body = .init(string: "Oops: \(String(describing: error))\nWhile encoding error: \(reason)", byteBufferAllocator: req.byteBufferAllocator)
-                headers.contentType = .plainText
-            }
-            
-            // create a Response with appropriate status
-            return Response(status: status, headers: headers, body: body)
+            response(for: error, on: req, environment: environment)
         }
+    }
+
+    static func response(for error: Error, on req: Request, environment: Environment) -> Response {
+        let status: HTTPResponseStatus, reason: String, source: ErrorSource
+        var headers: HTTPHeaders
+
+        // Inspect the error type and extract what data we can.
+        switch error {
+        case let rateLimitError as RateLimitError:
+            (reason, status, headers, source) = (rateLimitError.reason, rateLimitError.status, [:], .capture())
+            switch rateLimitError {
+            case .minutelyExceeded(let quota, let retryAfter), .hourlyExceeded(let quota, let retryAfter), .dailyExceeded(let quota, let retryAfter):
+                quota.applyHeaders(to: &headers)
+                headers.replaceOrAdd(name: "Retry-After", value: String(retryAfter))
+            case .tooManyConcurrentRequests, .serviceOverloaded:
+                break
+            }
+
+        case let decodingError as DecodingError:
+            (reason, status, headers, source) = (decodingError.readableDescription, .badRequest, [:], .capture())
+
+        case let debugAbort as (DebuggableError & AbortError):
+            (reason, status, headers, source) = (debugAbort.reason, debugAbort.status, debugAbort.headers, debugAbort.source ?? .capture())
+
+        case let abort as AbortError:
+            (reason, status, headers, source) = (abort.reason, abort.status, abort.headers, .capture())
+
+        case let debugErr as DebuggableError:
+            (reason, status, headers, source) = (debugErr.reason, .internalServerError, [:], debugErr.source ?? .capture())
+
+        default:
+            // In debug mode, provide the error description; otherwise hide it to avoid sensitive data disclosure.
+            reason = environment.isRelease ? "Something went wrong." : String(describing: error)
+            (status, headers, source) = (.internalServerError, [:], .capture())
+        }
+
+        switch error {
+        case _ as DecodingError:
+            req.logger.info("\(reason)",
+                            metadata: ["method" : "\(req.method.rawValue)",
+                                       "url" : "\(req.url.string)",
+                                       "userAgent" : .array(req.headers["User-Agent"].map { "\($0)" })])
+        case _ as RateLimitError:
+            fallthrough
+        case _ as ApiKeyManagerError, _ as TimeError, _ as ForecastApiError:
+            // Do not log errors
+            break
+        default:
+            // Report the error
+            req.logger.report(error: error,
+                              metadata: ["method" : "\(req.method.rawValue)",
+                                         "url" : "\(req.url.string)",
+                                         "userAgent" : .array(req.headers["User-Agent"].map { "\($0)" })],
+                              file: source.file,
+                              function: source.function,
+                              line: source.line)
+        }
+
+
+        // attempt to serialize the error to json
+        let body: Response.Body
+        do {
+            let encoder = try ContentConfiguration.global.requireEncoder(for: .json)
+            var byteBuffer = req.byteBufferAllocator.buffer(capacity: 0)
+            try encoder.encode(ErrorResponse2(error: true, reason: reason), to: &byteBuffer, headers: &headers)
+
+            body = .init(
+                buffer: byteBuffer,
+                byteBufferAllocator: req.byteBufferAllocator
+            )
+        } catch {
+            body = .init(string: "Oops: \(String(describing: error))\nWhile encoding error: \(reason)", byteBufferAllocator: req.byteBufferAllocator)
+            headers.contentType = .plainText
+        }
+
+        // create a Response with appropriate status
+        return Response(status: status, headers: headers, body: body)
     }
 }
 

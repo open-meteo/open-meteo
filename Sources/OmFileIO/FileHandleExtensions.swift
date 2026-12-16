@@ -1,24 +1,78 @@
 import Foundation
+import NIOCore
 import OmTime
+#if os(Linux)
+import Glibc
+import OmFileIOC
+#else
+import Darwin
+#endif
 
 extension FileHandle {
+    private enum FileWriteError: NonRetryError {
+        case failed(errno: Int32)
+    }
+
+    /// Write all bytes at the given offset without changing the file position.
+    public func write(_ bytes: UnsafeRawBufferPointer, atOffset offset: Int) throws {
+        var written = 0
+        while written < bytes.count {
+            let count = pwrite(fileDescriptor, bytes.baseAddress!.advanced(by: written), bytes.count - written, off_t(offset + written))
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { throw FileWriteError.failed(errno: count < 0 ? errno : EIO) }
+            written += count
+        }
+    }
+
+    /// Write the readable bytes without changing the buffer indices or file position.
+    public func write(_ buffer: ByteBuffer, atOffset offset: Int) throws {
+        try buffer.withUnsafeReadableBytes { bytes in
+            try write(bytes, atOffset: offset)
+        }
+    }
+
+    /// Request range writeback without waiting for completion on Linux.
+    /// Other platforms fall back to synchronizing the file.
+    public func requestWriteback(offset: Int, count: Int) throws {
+        precondition(offset >= 0 && count >= 0)
+        guard count > 0 else { return }
+        #if os(Linux)
+        guard om_request_writeback(fileDescriptor, Int64(offset), Int64(count)) == 0 else {
+            throw FileWriteError.failed(errno: errno)
+        }
+        #else
+        try synchronize()
+        #endif
+    }
+
+    /// Best-effort prefetch advice. Call from a file I/O pool, as issuing the hint may block.
+    func willNeed(offset: Int, count: Int) {
+        guard count > 0 else { return }
+        #if os(Linux)
+        _ = posix_fadvise(fileDescriptor, off_t(offset), off_t(count), POSIX_FADV_WILLNEED)
+        #else
+        var advice = radvisory(ra_offset: off_t(offset), ra_count: Int32(clamping: count))
+        _ = fcntl(fileDescriptor, F_RDADVISE, &advice)
+        #endif
+    }
+
     /// Check if the file was deleted on the file system. Linux keep the file alive, as long as some processes have it open.
-    public func wasDeleted() -> Bool {
+    public func wasDeleted() throws -> Bool {
         // This field contains the number of hard links to the file.
-        return fileStats().st_nlink == 0
+        return try fileStats().st_nlink == 0
     }
 
-    public func fileSize() -> Int {
-        return Int(fileStats().st_size)
+    public func fileSize() throws -> Int {
+        return Int(try fileStats().st_size)
     }
 
-    public func fileSizeAndModificationTime() -> (size: Int, modificationTime: Date, creationTime: Date) {
-        let stats = fileStats()
+    public func fileSizeAndModificationTime() throws -> (size: Int, modificationTime: Date, creationTime: Date) {
+        let stats = try fileStats()
         return (Int(stats.st_size), stats.modificationTime, stats.creationTime)
     }
 
     /// Return file `stat` structure
-    public func fileStats() -> stat {
+    public func fileStats() throws -> stat {
         var stats = stat()
         var ret: Int32
         repeat {
@@ -27,7 +81,7 @@ extension FileHandle {
         guard ret != -1 else {
             let failureErrno = errno
             let error = String(cString: strerror(failureErrno))
-            fatalError("fstat failed on open file descriptor. Error \(failureErrno) \(error)")
+            throw FileHandleError.cannotStatFile(errno: failureErrno, error: error)
         }
         return stats
     }
@@ -47,6 +101,7 @@ extension FileHandle {
 }
 
 public enum FileHandleError: Error {
+    case cannotStatFile(errno: Int32, error: String)
     case cannotMoveFile(from: String, to: String, errno: Int32, error: String)
 }
 

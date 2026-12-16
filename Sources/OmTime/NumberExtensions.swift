@@ -92,10 +92,13 @@ public extension Int {
         return((self % devisor) + devisor) % devisor
     }
 
-    /// Devide the current number using integer devision, and report the reaming part as a fraction
-    @inlinable func moduloFraction(_ devisor: Int) -> (quotient: Int, fraction: Float) {
-        let fraction = Float(self.moduloPositive(devisor)) / Float(devisor)
-        return (self / devisor, fraction)
+    /// Divide by a positive divisor and return the floor and a nonnegative fractional part.
+    @inlinable func moduloFraction(_ divisor: Int) -> (quotient: Int, fraction: Float) {
+        let (quotient, remainder) = quotientAndRemainder(dividingBy: divisor)
+        if remainder < 0 {
+            return (quotient - 1, Float(remainder + divisor) / Float(divisor))
+        }
+        return (quotient, Float(remainder) / Float(divisor))
     }
 
     @inlinable func ceil(to toNearest: Int) -> Int {

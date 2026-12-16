@@ -1,6 +1,7 @@
 import Vapor
 import NIO
 import Synchronization
+import Atomics
 import OmFileIO
 
 /// Counters to hold metrics
@@ -11,10 +12,42 @@ enum OmMetrics {
     static let requestsErrorThrownTotal = Atomic(0)
     static let requestsForecastApiTotal = Atomic(0)
     /// Immutable lookup with one atomic counter per API model.
-    static let requestsPerModelTotal = Dictionary(uniqueKeysWithValues: MultiDomains.allCases.map { ($0, ModelRequestCounter()) })
+    static let requestsPerModelTotal = Dictionary(uniqueKeysWithValues: MultiDomains.allCases.map { ($0, Counter()) })
+    static let streamingErrors = StreamingErrorCounts()
 
-    final class ModelRequestCounter: Sendable {
+    final class Counter: Sendable {
         let value = Atomic(0)
+    }
+
+    final class StreamingErrorCounts: Sendable {
+        private final class Categories: AtomicReference, Sendable {
+            let counters: [String: Counter]
+
+            init(_ counters: [String: Counter]) {
+                self.counters = counters
+            }
+        }
+
+        private let categories = ManagedAtomic(Categories([:]))
+
+        func record(_ error: any Error) {
+            let category = String(describing: type(of: error))
+            while true {
+                let current = categories.load(ordering: .acquiring)
+                if let counter = current.counters[category] {
+                    counter.value.add(1, ordering: .relaxed)
+                    return
+                }
+                // Publish a new category only if no other stream has updated the dictionary.
+                var counters = current.counters
+                counters[category] = Counter()
+                _ = categories.compareExchange(expected: current, desired: Categories(counters), ordering: .acquiringAndReleasing)
+            }
+        }
+
+        func snapshot() -> [String: Int] {
+            categories.load(ordering: .acquiring).counters.mapValues { $0.value.load(ordering: .relaxed) }
+        }
     }
 
     /// Count requested locations once for each distinct resolved model.
@@ -42,6 +75,13 @@ struct MetricsController: RouteCollection {
         routes.get("metrics", use: self.metricsHandler)
     }
 
+    private func streamingErrorSample(category: String, count: Int) -> String {
+        let label = category.replacingOccurrences(of: "\\", with: #"\\"#, options: .literal)
+            .replacingOccurrences(of: "\"", with: #"\""#, options: .literal)
+            .replacingOccurrences(of: "\n", with: #"\n"#, options: .literal)
+        return "\nom_streaming_errors_total{category=\"\(label)\"} \(count)"
+    }
+
     @Sendable
     func metricsHandler(_ req: Request) async throws -> Response {
         guard req.remoteAddress?.isLocalhost == true else {
@@ -52,6 +92,10 @@ struct MetricsController: RouteCollection {
             : .zero
 
         let monitored_ips = await ConcurrencyGroupLimiter.instance.numberOfTrackedSlots()
+        let streamingErrorSamples = OmMetrics.streamingErrors.snapshot()
+            .sorted { $0.key < $1.key }
+            .map(streamingErrorSample)
+            .joined()
 
         let body = """
 # TYPE om_file_local_open gauge
@@ -84,6 +128,9 @@ om_file_remote_directories_open \(OmFileSystemMetrics.fileRemoteDirectoriesOpen.
 # TYPE om_file_remote_directory_updated_total counter
 # HELP om_file_remote_directory_updated_total Number of remote directory refreshes
 om_file_remote_directory_updated_total \(OmFileSystemMetrics.fileRemoteDirectoryUpdatedTotal.load(ordering: .relaxed))
+# TYPE om_file_remote_directory_update_running gauge
+# HELP om_file_remote_directory_update_running Number of remote directory loads and revalidations currently running
+om_file_remote_directory_update_running \(OmFileSystemMetrics.fileRemoteDirectoryUpdateRunning.load(ordering: .relaxed))
 # TYPE om_file_remote_directory_update_waiting gauge
 # HELP om_file_remote_directory_update_waiting Number of callers waiting for a remote directory update
 om_file_remote_directory_update_waiting \(OmFileSystemMetrics.fileRemoteDirectoryUpdateWaiting.load(ordering: .relaxed))
@@ -96,6 +143,26 @@ om_file_remote_payload_waiting \(OmFileSystemMetrics.fileRemotePayloadWaiting.lo
 # TYPE om_file_remote_payload_update_waiting gauge
 # HELP om_file_remote_payload_update_waiting Number of callers waiting for a remote payload update to resolve
 om_file_remote_payload_update_waiting \(OmFileSystemMetrics.fileRemotePayloadUpdateWaiting.load(ordering: .relaxed))
+# TYPE om_block_cache_fetches_running gauge
+# HELP om_block_cache_fetches_running Running remote data fetches
+om_block_cache_fetches_running \(OmFileSystemMetrics.blockCacheFetchesRunning.load(ordering: .relaxed))
+# TYPE om_block_cache_fetches_queued gauge
+# HELP om_block_cache_fetches_queued Queued remote data fetches
+om_block_cache_fetches_queued \(OmFileSystemMetrics.blockCacheFetchesQueued.load(ordering: .relaxed))
+# TYPE om_block_cache_queue_full_total counter
+# HELP om_block_cache_queue_full_total Queue full errors
+om_block_cache_queue_full_total \(OmFileSystemMetrics.blockCacheQueueFullTotal.load(ordering: .relaxed))
+# TYPE om_block_cache_fetched_bytes_total counter
+# UNIT om_block_cache_fetched_bytes_total bytes
+# HELP om_block_cache_fetched_bytes_total Remote data fetched bytes
+om_block_cache_fetched_bytes_total \(OmFileSystemMetrics.blockCacheFetchedBytesTotal.load(ordering: .relaxed))
+# TYPE om_block_cache_preloads_bytes_total counter
+# UNIT om_block_cache_preloads_bytes_total bytes
+# HELP om_block_cache_preloads_bytes_total Remote data preloaded bytes
+om_block_cache_preloads_bytes_total \(OmFileSystemMetrics.blockCachePreloadsBytesTotal.load(ordering: .relaxed))
+# TYPE om_block_cache_merged_blocks_total counter
+# HELP om_block_cache_merged_blocks_total Merged blocks
+om_block_cache_merged_blocks_total \(OmFileSystemMetrics.blockCacheMergedBlocksTotal.load(ordering: .relaxed))
 # TYPE om_block_cache_used_bytes gauge
 # UNIT om_block_cache_used_bytes bytes
 # HELP om_block_cache_used_bytes Used cache bytes
@@ -123,6 +190,8 @@ om_requests_queued_requests \(OmMetrics.requestsQueued.load(ordering: .relaxed))
 # TYPE om_requests_error_thrown_total counter
 # HELP om_requests_error_thrown_total Number of API with any error thrown
 om_requests_error_thrown_total \(OmMetrics.requestsErrorThrownTotal.load(ordering: .relaxed))
+# TYPE om_streaming_errors_total counter
+# HELP om_streaming_errors_total Number of failed forecast response streams by Swift error type name\(streamingErrorSamples)
 # TYPE om_requests_too_many_locations_total counter
 # HELP om_requests_too_many_locations_total Number of API calls with too many locations
 om_requests_too_many_locations_total \(OmMetrics.requestsTooManyLocationsTotal.load(ordering: .relaxed))

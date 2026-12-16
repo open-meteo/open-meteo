@@ -112,10 +112,6 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     /// If set, use new data files
     let omFileSplitter: OmFileSplitter
     
-    let logger: Logger
-    
-    let httpClient: HTTPClient?
-
     /// Selected and validated at initialization; shared by every read from this reader.
     let run: IsoDateTime?
 
@@ -126,23 +122,21 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     /// Initialise reader to read a single grid-point
     // TODO: Use decoded cached elevations for icon native domains in both initializers 
     // and getStatic(.elevation) to avoid redundant filesystem-cache access and OM reads.
-    public init(domain: Domain, position: Int, modelCoordinates: (latitude: Float, longitude: Float)? = nil, options: GenericReaderOptions) async throws {
+    public init(domain: Domain, position: Int, modelCoordinates: (latitude: Float, longitude: Float)? = nil, elevation: Float = .nan, options: GenericReaderOptions) async throws {
         try await options.validateRun(domain: domain)
         self.domain = domain
         self.position = position
-        if let elevationFile = await domain.getStaticFile(type: .elevation, httpClient: options.httpClient, logger: options.logger) {
+        if let elevationFile = await domain.getStaticFile(type: .elevation) {
             self.modelElevation = try await domain.grid.readElevation(gridpoint: position, elevationFile: elevationFile)
         } else {
             self.modelElevation = .noData
         }
-        // Grid-point requests use model terrain for elevation-dependent derived variables.
-        self.targetElevation = self.modelElevation.numeric
+        // Mixed sources share a target elevation; standalone grid-point reads use model terrain.
+        self.targetElevation = elevation.isNaN ? self.modelElevation.numeric : elevation
         let coords = modelCoordinates ?? domain.grid.getCoordinates(gridpoint: position)
         self.modelLat = coords.latitude
         self.modelLon = coords.longitude
         self.omFileSplitter = OmFileSplitter(domain)
-        self.logger = options.logger
-        self.httpClient = options.httpClient
         self.run = options.run
     }
 
@@ -150,7 +144,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     public init?(domain: Domain, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws {
         try await options.validateRun(domain: domain)
         // check if coordinates are in domain, otherwise return nil
-        let elevationFile = await domain.getStaticFile(type: .elevation, httpClient: options.httpClient, logger: options.logger)
+        let elevationFile = await domain.getStaticFile(type: .elevation)
         guard let gridpoint = try await domain.grid.findPoint(lat: lat, lon: lon, elevation: elevation, elevationFile: elevationFile, mode: mode) else {
             return nil
         }
@@ -158,8 +152,6 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         self.position = gridpoint.gridpoint
         self.modelElevation = gridpoint.gridElevation
         self.targetElevation = elevation.isNaN ? gridpoint.gridElevation.numeric : elevation
-        self.logger = options.logger
-        self.httpClient = options.httpClient
         self.run = options.run
 
         omFileSplitter = OmFileSplitter(domain)
@@ -169,8 +161,9 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
 
     /// Prefetch data asynchronously. At the time `read` is called, it might already by in the kernel page cache.
     func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {
+        guard variable.supportsTimeRange(time.time) else { return }
         if time.dtSeconds == domain.dtSeconds {
-            try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, logger: logger, httpClient: httpClient, run: run)
+            try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
             return
         }
 
@@ -179,12 +172,12 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
             time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: interpolationType) :
             time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
 
-        try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time.with(time: timeRead), logger: logger, httpClient: httpClient, run: run)
+        try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time.with(time: timeRead), run: run)
     }
 
     /// Read
     private func readRaw(variable: Variable, time: TimerangeDtAndSettings) async throws -> [Float] {
-        return try await omFileSplitter.read(variable: variable, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, logger: logger, httpClient: httpClient, run: run)
+        return try await omFileSplitter.read(variable: variable, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
     }
     
     /// Scale and apply elevation correction. Must be done after temporal interpolation to preserve scaling
@@ -204,6 +197,9 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
 
     /// Read data and interpolate if required
     func readAndInterpolate(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+        guard variable.supportsTimeRange(time.time) else {
+            return DataAndUnit(Array(repeating: .nan, count: time.time.count), variable.unit)
+        }
         if time.dtSeconds == domain.dtSeconds {
             let data = try await readRaw(variable: variable, time: time)
             return scale(data: data, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
@@ -230,7 +226,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     }
 
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {
-        guard let file = await domain.getStaticFile(type: type, httpClient: httpClient, logger: logger) else {
+        guard let file = await domain.getStaticFile(type: type) else {
             return nil
         }
         return try await domain.grid.readFromStaticFile(gridpoint: position, file: file)
@@ -243,7 +239,8 @@ extension TimerangeDt {
         switch interpolation {
         case .linear, .linearDegrees, .hermite:
             return self.with(dtSeconds: modelDt)
-        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged, .backwards_sum, .backwards:
+        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged,
+             .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged, .backwards_sum, .backwards_max, .backwards:
             // Need to read previous timesteps to sum/average the correct value
             let steps = dtSeconds / modelDt
             let backSeconds = -1 * modelDt * (steps - 1)
@@ -253,8 +250,17 @@ extension TimerangeDt {
 
     /// Adjust time for interpolation. E.g. Reads a bit more data for hermite interpolation
     func forInterpolationTo(modelDt: Int, interpolation: ReaderInterpolation) -> TimerangeDt {
-        let start = range.lowerBound.floor(toNearest: modelDt).add(-1 * modelDt * (interpolation.padding - 1))
-        let end = range.upperBound.ceil(toNearest: modelDt).add(modelDt * (interpolation.padding))
+        // Solar Hermite interpolation aligns the centres of the source and target intervals.
+        let shift: Int
+        switch interpolation {
+        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged,
+             .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged:
+            shift = modelDt / 2 - dtSeconds / 2
+        default:
+            shift = 0
+        }
+        let start = range.lowerBound.add(shift).floor(toNearest: modelDt).add(-modelDt * (interpolation.padding - 1))
+        let end = range.upperBound.add(shift).ceil(toNearest: modelDt).add(modelDt * interpolation.padding)
         return TimerangeDt(start: start, to: end, dtSeconds: modelDt)
     }
 }

@@ -32,13 +32,18 @@ public protocol OmFilePayload: OmRemotePayload, OmLocalPayload {
 public protocol OmRemotePayload: Sendable {
     /// Initialise from remote source
     init(file: OmHttpReaderBackend) async throws
-    func remoteUpdated(file: OmHttpReaderBackend) async throws -> Self
-    func remoteDeleted() async throws
+    /// Reload metadata without preloading data blocks.
+    func updateMetaData(file: OmHttpReaderBackend) async throws -> Self
+    /// Warm this payload using the previous payload's access pattern.
+    func preloadBackground(from previous: any OmRemotePayload) async throws
+    /// A view whose reads fail with cacheMiss instead of fetching missing data.
+    func cachedOnly() async throws -> Self
+    func markAsRemoteDeleted()
 }
 
 public protocol OmLocalPayload: Sendable {
     /// Payload can retain a reference to FileHandle to ensure the file stays open
-    init(fd: FileHandle, size: Int64) async throws
+    init(fd: FileHandle) async throws
 }
 
 
@@ -84,5 +89,29 @@ public extension OmFileManagable {
     func exists() -> Bool {
         let file = getFilePath()
         return FileManager.default.fileExists(atPath: file)
+    }
+}
+
+/// Immutable directory snapshot. Numeric lookups avoid constructing filenames on the read path.
+public struct OmFileSeriesIndex<File: Sendable>: Sendable {
+    public private(set) var chunks = [Int: File]()
+    public private(set) var years = [Int: File]()
+    public private(set) var chunkRange = 0..<0
+    public private(set) var yearRange = 0..<0
+    public let master: File?
+    public let rolling: File?
+
+    public init(files: [String: File]) {
+        master = files["master_0.om"]
+        rolling = files["rolling.om"]
+        for (name, file) in files where name.hasSuffix(".om") {
+            if name.hasPrefix("chunk_"), let index = Int(name.dropFirst(6).dropLast(3)), index < Int.max {
+                chunks[index] = file
+                chunkRange = chunkRange.isEmpty ? index..<index + 1 : min(chunkRange.lowerBound, index)..<max(chunkRange.upperBound, index + 1)
+            } else if name.hasPrefix("year_"), let index = Int(name.dropFirst(5).dropLast(3)), index < Int.max {
+                years[index] = file
+                yearRange = yearRange.isEmpty ? index..<index + 1 : min(yearRange.lowerBound, index)..<max(yearRange.upperBound, index + 1)
+            }
+        }
     }
 }

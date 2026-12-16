@@ -9,6 +9,31 @@ enum ForecastSurfaceVariable: String, GenericVariableMixable {
     /// Maps to `winddirection_10m`. Used for compatibility with `current_weather` block
     case winddirection
 
+    // Additional native RRFS surface fields. Soil depths are point levels in centimetres.
+    case categorical_freezing_rain
+    case soil_moisture_0cm
+    case soil_moisture_100cm
+    case soil_moisture_10cm
+    case soil_moisture_160cm
+    case soil_moisture_1cm
+    case soil_moisture_300cm
+    case soil_moisture_30cm
+    case soil_moisture_4cm
+    case soil_moisture_60cm
+    case soil_temperature_100cm
+    case soil_temperature_10cm
+    case soil_temperature_160cm
+    case soil_temperature_1cm
+    case soil_temperature_300cm
+    case soil_temperature_30cm
+    case soil_temperature_4cm
+    case soil_temperature_60cm
+    case temperature_160m
+    case temperature_30m
+    case temperature_320m
+    case wind_direction_320m
+    case wind_speed_320m
+
     case wet_bulb_temperature_2m
     case apparent_temperature
     case cape
@@ -21,7 +46,11 @@ enum ForecastSurfaceVariable: String, GenericVariableMixable {
     case cloud_cover_low
     case cloud_cover_mid
     case cloud_cover_2m
+    /// Lowest detected cloud base, including scattered clouds, in metres above ground.
     case cloud_base
+    /// Lowest broken/overcast cloud base (ceiling diagnostic), in metres above ground.
+    case cloud_ceiling
+    /// Upper cloud boundary in metres above ground, not the ceiling/base.
     case cloud_top
     case convective_cloud_base
     case convective_cloud_top
@@ -47,6 +76,7 @@ enum ForecastSurfaceVariable: String, GenericVariableMixable {
     case lightning_potential
     case mass_density_8m
     case precipitation
+    case freezing_rain
     case precipitation_probability
     case precipitation_type
     case pressure_msl
@@ -138,6 +168,8 @@ enum ForecastSurfaceVariable: String, GenericVariableMixable {
     case uv_index_clear_sky
     case vapor_pressure_deficit
     case vapour_pressure_deficit
+    /// Instantaneous column-maximum simulated radar reflectivity, in dBZ.
+    case radar_reflectivity
     case visibility
     case weathercode
     case weather_code
@@ -218,6 +250,73 @@ enum ForecastSurfaceVariable: String, GenericVariableMixable {
     case k_index
     case roughness_length
     case potential_evapotranspiration
+
+    // Native ensemble percentiles
+    case cloud_cover_p10
+    case cloud_cover_p25
+    case cloud_cover_p50
+    case cloud_cover_p75
+    case cloud_cover_p90
+    case cloud_cover_high_p10
+    case cloud_cover_high_p25
+    case cloud_cover_high_p50
+    case cloud_cover_high_p75
+    case cloud_cover_high_p90
+    case cloud_cover_low_p10
+    case cloud_cover_low_p25
+    case cloud_cover_low_p50
+    case cloud_cover_low_p75
+    case cloud_cover_low_p90
+    case cloud_cover_mid_p10
+    case cloud_cover_mid_p25
+    case cloud_cover_mid_p50
+    case cloud_cover_mid_p75
+    case cloud_cover_mid_p90
+    case direct_radiation_p10
+    case direct_radiation_p25
+    case direct_radiation_p50
+    case direct_radiation_p75
+    case direct_radiation_p90
+    case precipitation_p10
+    case precipitation_p25
+    case precipitation_p50
+    case precipitation_p75
+    case precipitation_p90
+    case pressure_msl_p10
+    case pressure_msl_p25
+    case pressure_msl_p50
+    case pressure_msl_p75
+    case pressure_msl_p90
+    case sea_surface_temperature_p10
+    case sea_surface_temperature_p25
+    case sea_surface_temperature_p50
+    case sea_surface_temperature_p75
+    case sea_surface_temperature_p90
+    case shortwave_radiation_p10
+    case shortwave_radiation_p25
+    case shortwave_radiation_p50
+    case shortwave_radiation_p75
+    case shortwave_radiation_p90
+    case wind_speed_100m_p10
+    case wind_speed_100m_p25
+    case wind_speed_100m_p50
+    case wind_speed_100m_p75
+    case wind_speed_100m_p90
+    case wind_speed_10m_p10
+    case wind_speed_10m_p25
+    case wind_speed_10m_p50
+    case wind_speed_10m_p75
+    case wind_speed_10m_p90
+    case dew_point_2m_p10
+    case dew_point_2m_p25
+    case dew_point_2m_p50
+    case dew_point_2m_p75
+    case dew_point_2m_p90
+    case temperature_2m_p10
+    case temperature_2m_p25
+    case temperature_2m_p50
+    case temperature_2m_p75
+    case temperature_2m_p90
 
     case wind_speed_10m_spread
     case wind_speed_40m_spread
@@ -307,11 +406,11 @@ enum ForecastSurfaceVariable: String, GenericVariableMixable {
     case sea_surface_temperature
     case sea_water_salinity
     
-    /*case wind_u_component_10m
+    case wind_u_component_10m
     case wind_v_component_10m
     case wind_u_component_100m
     case wind_v_component_100m
-    case wind_u_component_200m
+    /*case wind_u_component_200m
     case wind_v_component_200m
     case wind_u_component_70m
     case wind_v_component_70m
@@ -372,6 +471,13 @@ enum ForecastSurfaceVariable: String, GenericVariableMixable {
     
     case wave_direction
     case wave_height
+    case wave_height_10_to_12s
+    case wave_height_12_to_14s
+    case wave_height_14_to_17s
+    case wave_height_17_to_21s
+    case wave_height_21_to_25s
+    case wave_height_25_to_30s
+    case wave_drag_coefficient
     case wave_period
     case wave_peak_period
     case wind_wave_height
@@ -502,7 +608,7 @@ extension ForecastVariable {
     var variableAndPreviousDay: (ForecastVariable, Int) {
         switch self {
         case .surface(let surface):
-            return (ForecastVariable.surface(.init(surface.variable.remapped, 0)), surface.previousDay)
+            return (.surface(.init(surface.variable.remapped, 0)), surface.previousDay)
         case .pressure(let pressure):
             return (ForecastVariable.pressure(pressure), 0)
         case .height(let height):
@@ -512,56 +618,45 @@ extension ForecastVariable {
 }
 
 extension GenericDomain {
-    func makeHourlyDeriverCached<Variable: GenericVariable & Hashable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> VariableHourlyDeriver<GenericReaderCached<Self, Variable>>? {
-        guard let reader = try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
-            return nil
+    /// Construct a cached hourly deriver, retaining its static type until composition.
+    func makeDerivedHourly<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (some GenericReaderOptionalProtocol<ForecastVariable>)? {
+        let reader = try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+        return reader.map {
+            VariableHourlyDeriver(reader: GenericReaderCached(reader: $0), options: options, domainRegistry: domainRegistry)
         }
-        return VariableHourlyDeriver(reader: GenericReaderCached(reader: reader), options: options, domainRegistry: domainRegistry)
     }
-    
-    func makeWeeklyDeriverCached<Variable: GenericVariable & Hashable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> SeasonalForecastDeriverWeekly<GenericReaderCached<Self, Variable>>? {
+
+    func makeWeeklyDeriverCached<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> SeasonalForecastDeriverWeekly<GenericReaderCached<Self, Variable>>? {
         guard let reader = try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return nil
         }
         return SeasonalForecastDeriverWeekly<GenericReaderCached<Self, Variable>>(reader: GenericReaderCached(reader: reader), options: options)
     }
     
-    func makeMonthlyDeriverCached<Variable: GenericVariable & Hashable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> SeasonalForecastDeriverMonthly<GenericReaderCached<Self, Variable>>? {
+    func makeMonthlyDeriverCached<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> SeasonalForecastDeriverMonthly<GenericReaderCached<Self, Variable>>? {
         guard let reader = try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return nil
         }
         return SeasonalForecastDeriverMonthly<GenericReaderCached<Self, Variable>>(reader: GenericReaderCached(reader: reader), options: options)
     }
     
-    /// Make a default reader for a single domain with hourly data with cache and deriver
-    func makeDerivedHourly<Variable: GenericVariable & Hashable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (any GenericReaderOptionalProtocol<ForecastVariable>)? {
-        
-        guard let reader = try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
-            return nil
-        }
-        return VariableHourlyDeriver(reader: GenericReaderCached(reader: reader), options: options, domainRegistry: domainRegistry)
-    }
-
-    /// Make a default reader for a single domain with hourly data
-    func makeHourlyReader<Variable: GenericVariable & Hashable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (any GenericReaderProtocol)? {
+    /// Type-erase an uncached raw reader for heterogeneous domain compositions.
+    func makeHourlyReader<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (any GenericReaderProtocol)? {
         return try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
     }
     
-    /// Make a default reader for a single domain with hourly data and inject a daily deriver
-    func makeGenericHourlyDaily<Variable: GenericVariable & Hashable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (hourly: (any GenericReaderOptionalProtocol<ForecastVariable>)?, daily: (any GenericReaderOptionalProtocol<ForecastVariableDaily>)?, weekly: (any GenericReaderOptionalProtocol<ForecastVariableWeekly>)?, monthly: (any GenericReaderOptionalProtocol<ForecastVariableMonthly>)?) {
-        guard let reader = try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+    /// Compose daily output from the same cached hourly reader.
+    func makeGenericHourlyDaily<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> MultiDomains.ForecastReaderResult {
+        guard let hourly = try await makeDerivedHourly(variableType: variableType, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return (nil, nil, nil, nil)
         }
-        let hourly = VariableHourlyDeriver(reader: GenericReaderCached(reader: reader), options: options, domainRegistry: domainRegistry)
         return (hourly, hourly.makeDailyAggregator(), nil, nil)
     }
-    
-    /// Make a default reader for a single domain with hourly data and inject a daily deriver
-    func makeGenericHourlyDaily<Variable: GenericVariable & Hashable>(variableType: Variable.Type, position: Int, modelCoordinates: (latitude: Float, longitude: Float)? = nil, options: GenericReaderOptions) async throws -> (hourly: (any GenericReaderOptionalProtocol<ForecastVariable>)?, daily: (any GenericReaderOptionalProtocol<ForecastVariableDaily>)?, weekly: (any GenericReaderOptionalProtocol<ForecastVariableWeekly>)?, monthly: (any GenericReaderOptionalProtocol<ForecastVariableMonthly>)?) {
-        
+
+    /// Construct a cached hourly deriver at a known grid position.
+    func makeDerivedHourly<Variable: GenericVariable>(variableType: Variable.Type, position: Int, modelCoordinates: (latitude: Float, longitude: Float)? = nil, options: GenericReaderOptions) async throws -> some GenericReaderOptionalProtocol<ForecastVariable> {
         let reader = try await GenericReader<Self, Variable>(domain: self, position: position, modelCoordinates: modelCoordinates, options: options)
-        let hourly = VariableHourlyDeriver(reader: GenericReaderCached(reader: reader), options: options, domainRegistry: domainRegistry)
-        return (hourly, hourly.makeDailyAggregator(), nil, nil)
+        return VariableHourlyDeriver(reader: GenericReaderCached(reader: reader), options: options, domainRegistry: domainRegistry)
     }
 }
 
@@ -628,6 +723,11 @@ private let pressureLevelInterpolationTable: [DomainRegistry: [Int: SurroundingP
         900: (850, 950),
         925: (850, 950),
     ],
+    .dwd_icon_d2_ruc_native: [
+        800: (700, 850), 
+        900: (850, 950), 
+        925: (850, 950)
+    ],
     .dwd_icon_d2_native: [
         800: (700, 850),
         900: (850, 950),
@@ -653,6 +753,8 @@ private struct VariableHourlyDerivationCompatibility {
     let reversesWaveDirections: Bool
     let estimatesDiffuseRadiationFromShortwave: Bool
     let derivesCloudLayersFromPressureHumidity: Bool
+    let derivesSpreadFromPercentiles: Bool
+    let swapUVComponents: Bool
 
     private init(
         aliasesSoilTemperature0To10cmTo0To7cm: Bool = false,
@@ -666,7 +768,9 @@ private struct VariableHourlyDerivationCompatibility {
         allowsSoilDepthCompatibilityAliases: Bool = true,
         reversesWaveDirections: Bool = false,
         estimatesDiffuseRadiationFromShortwave: Bool = false,
-        derivesCloudLayersFromPressureHumidity: Bool = false
+        derivesCloudLayersFromPressureHumidity: Bool = false,
+        derivesSpreadFromPercentiles: Bool = false,
+        swapUVComponents: Bool = false
     ) {
         self.aliasesSoilTemperature0To10cmTo0To7cm = aliasesSoilTemperature0To10cmTo0To7cm
         self.supportsEra5SoilMoistureIndices = supportsEra5SoilMoistureIndices
@@ -680,20 +784,24 @@ private struct VariableHourlyDerivationCompatibility {
         self.reversesWaveDirections = reversesWaveDirections
         self.estimatesDiffuseRadiationFromShortwave = estimatesDiffuseRadiationFromShortwave
         self.derivesCloudLayersFromPressureHumidity = derivesCloudLayersFromPressureHumidity
+        self.derivesSpreadFromPercentiles = derivesSpreadFromPercentiles
+        self.swapUVComponents = swapUVComponents
     }
 
     private static func gfs(
-        convectivePrecipitation: ConvectivePrecipitation = .storedShowers
+        convectivePrecipitation: ConvectivePrecipitation = .storedShowers,
+        swapUVComponents: Bool = false
     ) -> Self {
         return .init(
             convectivePrecipitation: convectivePrecipitation,
-            allowsSoilDepthCompatibilityAliases: false
+            allowsSoilDepthCompatibilityAliases: false,
+            swapUVComponents: swapUVComponents
         )
     }
 
     init(domain: DomainRegistry) {
         switch domain {
-        case .ecmwf_ifs04, .ecmwf_ifs025, .ecmwf_ifs025_ensemble, .ecmwf_aifs025:
+        case .ecmwf_ifs01, .ecmwf_ifs01_pressure_levels, .ecmwf_ifs01_ensemble, .ecmwf_ifs01_ensemble_pressure_levels, .ecmwf_ifs01_ensemble_mean, .ecmwf_ifs01_ensemble_pressure_levels_mean, .ecmwf_ifs04, .ecmwf_ifs025, .ecmwf_ifs025_ensemble, .ecmwf_aifs025:
             self = .init(
                 aliasesSoilTemperature0To10cmTo0To7cm: true,
                 supportsEra5SoilMoistureIndices: true,
@@ -727,8 +835,13 @@ private struct VariableHourlyDerivationCompatibility {
             self = .gfs()
         case .ncep_gfs025:
             self = .gfs(convectivePrecipitation: .zeroWherePrecipitationIsAvailable)
-        case .ncep_nam_conus,
-             .ncep_gefs025,
+        case .ncep_nam_conus:
+            // Historical NAM files store U under the V label and vice versa.
+            self = .gfs(
+                convectivePrecipitation: .zeroWherePrecipitationIsAvailable,
+                swapUVComponents: true
+            )
+        case .ncep_gefs025,
              .ncep_gefs05,
              .ncep_gefs025_ensemble_mean,
              .ncep_gefs05_ensemble_mean:
@@ -755,8 +868,12 @@ private struct VariableHourlyDerivationCompatibility {
                 pressureLevelGeopotentialHeightScale: 9.80665,
                 convertsPressureLevelVerticalVelocity: true
             )
+        case .dwd_icon_d2_ruc_native, .dwd_icon_d2_ruc_native_15min, .dwd_icon_d2_ruc_native_model_level:
+            self = .init(convectivePrecipitation: .zeroWherePrecipitationIsAvailable, omitsConvectivePrecipitationFromWeatherCode: true)
         case .dwd_icon_eps, .dwd_icon_eps_ensemble_mean:
             self = .init(usesLegacyIconEpsRadiationStorage: true)
+        case .google_weathernext3_ensemble_mean, .google_weathernext3_station_ensemble_mean:
+            self = .init(derivesSpreadFromPercentiles: true)
         case .meteofrance_wave:
             self = .init(reversesWaveDirections: true)
         default:
@@ -833,7 +950,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
 
         if let scale = compatibility.shortwaveRadiationScale {
             return .mapped(.one(.raw(shortwave)) { shortwave, _ in
-                return DataAndUnit(shortwave.data.map { $0 * scale }, shortwave.unit)
+                return DataAndUnit(shortwave.data.map { max($0 * scale, 0) }, shortwave.unit)
             })
         }
 
@@ -993,7 +1110,31 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         return nil
     }
     
+    /// Integrate a piecewise-linear soil profile over a layer. The weights below are
+    /// trapezoidal integration weights divided by layer thickness; see docs/ncep-rrfs/README.md.
+    private func soilLayerAverage(_ variables: [ForecastSurfaceVariable], weights: [Float]) -> DerivedMapping<Reader.MixingVar>? {
+        precondition(variables.count == weights.count && !variables.isEmpty)
+        var result: DerivedMapping<Reader.MixingVar>?
+        for (variable, weight) in zip(variables, weights) {
+            guard let input = Reader.variableFromString(variable.rawValue) else { return nil }
+            if let previous = result {
+                result = .two(.mapped(previous), .raw(input)) { sum, value, _ in
+                    DataAndUnit(zip(sum.data, value.data).map { $0 + $1 * weight }, sum.unit)
+                }
+            } else {
+                result = .one(.raw(input)) { value, _ in
+                    DataAndUnit(value.data.map { $0 * weight }, value.unit)
+                }
+            }
+        }
+        return result
+    }
+
     func getDeriverMap(variable: ForecastSurfaceVariable) -> DerivedMapping<Reader.MixingVar>? {
+        if compatibility.derivesSpreadFromPercentiles, variable.rawValue.hasSuffix("_spread") {
+            return weatherNext3SpreadMapping(for: String(variable.rawValue.dropLast("_spread".count)))
+        }
+
         // Historical ICON-EPS archives stored total shortwave radiation as `diffuse_radiation`.
         if compatibility.usesLegacyIconEpsRadiationStorage {
             switch variable {
@@ -1007,7 +1148,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 return .two(.raw(shortwave), .raw(legacyShortwave)) { shortwave, legacyShortwave, _ in
                     var data = shortwave.data
                     data.integrateIfNaN(legacyShortwave.data)
-                    return DataAndUnit(data, shortwave.unit)
+                    return DataAndUnit(data.map { max($0, 0) }, shortwave.unit)
                 }
             case .diffuse_radiation:
                 guard
@@ -1017,7 +1158,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                     return nil
                 }
                 return .two(.mapped(shortwave), .mapped(direct)) { shortwave, direct, _ in
-                    return DataAndUnit(zip(shortwave.data, direct.data).map { max($0 - $1, 0) }, shortwave.unit)
+                    return DataAndUnit(zip(shortwave.data, direct.data).map(Zensun.radiationResidual), shortwave.unit)
                 }
             case .diffuse_radiation_spread:
                 // Cannot derive a difference spread without covariance or member-level data.
@@ -1098,11 +1239,11 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             // variable dependent corrections of raw data
             switch variable {
             case .shortwave_radiation:
-                guard let shortwave = shortwaveRadiationInput() else {
-                    return nil
+                if compatibility.shortwaveRadiationScale != nil, let shortwave = shortwaveRadiationInput() {
+                    return .from(input: shortwave)
                 }
-                return .from(input: shortwave)
-            case .direct_radiation, .diffuse_radiation:
+                fallthrough
+            case .shortwave_radiation_clear_sky, .direct_radiation, .diffuse_radiation:
                 return .one(.raw(rawVariable)) { radiation, _ in
                     return DataAndUnit(radiation.data.map { max($0, 0) }, radiation.unit)
                 }
@@ -1112,6 +1253,10 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         }
 
         switch variable {
+        case .mass_density_8m:
+            // RRFS stores fine organic aerosol under its descriptive API name.
+            // Native fields (including HRRR mass_density_8m) take precedence above.
+            return .direct(Reader.variableFromString("pm2_5_total_organic_matter"))
         case .temperature_2m_min, .temperature_2m_max:
             guard let temperature = Reader.variableFromString("temperature_2m") else { return nil }
             return .hermiteIntervalExtrema(temperature, minimum: variable == .temperature_2m_min)
@@ -1237,7 +1382,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         case .winddirection_10m:
             return getDeriverMap(variable: .wind_direction_10m)
         case .wind_direction_10m:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_10m"), v: Reader.variableFromString("wind_v_component_10m"), trueNorth: trueNorth)
+            return .windDirection(u: Reader.variableFromString("wind_u_component_10m"), v: Reader.variableFromString("wind_v_component_10m"), trueNorth: trueNorth, swapUVComponents: compatibility.swapUVComponents)
         case .windspeed_20m:
             return getDeriverMap(variable: .wind_speed_20m)
         case .wind_speed_20m:
@@ -1283,7 +1428,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             return getDeriverMap(variable: .wind_direction_80m)
         case .wind_direction_80m:
             return
-                .windDirection(u: Reader.variableFromString("wind_u_component_80m"), v: Reader.variableFromString("wind_v_component_80m"), trueNorth: trueNorth) ??
+                .windDirection(u: Reader.variableFromString("wind_u_component_80m"), v: Reader.variableFromString("wind_v_component_80m"), trueNorth: trueNorth, swapUVComponents: compatibility.swapUVComponents) ??
                 .direct(Reader.variableFromString("wind_direction_75m")) ??
                 .direct(Reader.variableFromString("wind_direction_100m")) ??
                 .windDirection(u: Reader.variableFromString("wind_u_component_100m"), v: Reader.variableFromString("wind_v_component_100m"), trueNorth: trueNorth)
@@ -1511,7 +1656,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
             if let direct = Reader.variableFromString("direct_radiation") {
                 return .two(swrad, .raw(direct)) { swrad, direct, _ in
-                    return DataAndUnit(zip(swrad.data, direct.data).map({max($0-$1, 0)}), swrad.unit)
+                    return DataAndUnit(zip(swrad.data, direct.data).map(Zensun.radiationResidual), swrad.unit)
                 }
             }
             return .one(swrad) { swrad, time in
@@ -1524,12 +1669,12 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
             if let diffuse = Reader.variableFromString("diffuse_radiation") {
                 return .two(swrad, .raw(diffuse)) { swrad, diffuse, _ in
-                    return DataAndUnit(zip(swrad.data, diffuse.data).map({max($0-$1, 0)}), swrad.unit)
+                    return DataAndUnit(zip(swrad.data, diffuse.data).map(Zensun.radiationResidual), swrad.unit)
                 }
             }
             return .one(swrad) { swrad, time in
                 let diffuse = Zensun.calculateDiffuseRadiationBackwards(shortwaveRadiation: swrad.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
-                let direct = zip(swrad.data, diffuse).map { max($0 - $1, 0) }
+                let direct = zip(swrad.data, diffuse).map(Zensun.radiationResidual)
                 return DataAndUnit(direct, swrad.unit)
             }
         case .sunshine_duration:
@@ -1596,11 +1741,14 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 return DataAndUnit(snowfall, .centimetre)
             }
         case .direct_normal_irradiance, .direct_normal_irradiance_spread:
-            guard let directRadiation  = getDeriverMap(variable: variable == .direct_normal_irradiance ? .direct_radiation : .direct_radiation_spread) else {
+            let isSpread = variable == .direct_normal_irradiance_spread
+            guard let directRadiation = getDeriverMap(variable: isSpread ? .direct_radiation_spread : .direct_radiation) else {
                 return nil
             }
-            return .one(.mapped(directRadiation)) { dhi, time in
-                let dni = Zensun.calculateBackwardsDNI(directRadiation: dhi.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
+            return .one(.mapped(directRadiation)) { directHorizontal, time in
+                let dni = isSpread
+                    ? Zensun.calculateBackwardsDNISpread(directSpread: directHorizontal.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
+                    : Zensun.calculateBackwardsDNI(directRadiation: directHorizontal.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time)
                 return DataAndUnit(dni, .wattPerSquareMetre)
             }
         case .snowfall_water_equivalent:
@@ -1683,45 +1831,36 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 visibilityMeters: Reader.variableFromString("visibility"),
                 categoricalFreezingRain: Reader.variableFromString("categorical_freezing_rain")
             )
-        case .shortwave_radiation_instant:
-            guard let radiation = getDeriverMap(variable: .shortwave_radiation) else {
+        case .shortwave_radiation_instant, .shortwave_radiation_clear_sky_instant:
+            let input: ForecastSurfaceVariable = variable == .shortwave_radiation_instant ? .shortwave_radiation : .shortwave_radiation_clear_sky
+            guard let radiation = getDeriverMap(variable: input) else {
                 return nil
             }
-            return .one(.mapped(radiation)) { sw, time in
-                let factor = Zensun.backwardsAveragedToInstantFactor(time: time.time, latitude: reader.modelLat, longitude: reader.modelLon)
-                return DataAndUnit(zip(sw.data, factor).map(*), sw.unit)
+            return .one(.mapped(radiation), padding: .nextStep) { sw, time in
+                let instant = Zensun.calculateInstantRadiation(sw.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, output: .shortwave)
+                return DataAndUnit(instant, sw.unit)
             }
-        case .shortwave_radiation_clear_sky_instant:
-            guard let radiation = getDeriverMap(variable: .shortwave_radiation_clear_sky) else {
+        case .direct_normal_irradiance_instant, .direct_radiation_instant, .diffuse_radiation_instant:
+            guard let direct = getDeriverMap(variable: .direct_radiation) else {
                 return nil
             }
-            return .one(.mapped(radiation)) { sw, time in
-                let factor = Zensun.backwardsAveragedToInstantFactor(time: time.time, latitude: reader.modelLat, longitude: reader.modelLon)
-                return DataAndUnit(zip(sw.data, factor).map(*), sw.unit)
+            let output: Zensun.InstantRadiationOutput
+            switch variable {
+            case .direct_normal_irradiance_instant: output = .dni
+            case .diffuse_radiation_instant: output = .diffuse
+            default: output = .direct
             }
-        case .direct_normal_irradiance_instant:
-            guard let directRadiation  = getDeriverMap(variable: .direct_radiation) else {
-                return nil
+            guard let shortwave = getDeriverMap(variable: .shortwave_radiation) else {
+                if case .diffuse = output { return nil }
+                return .one(.mapped(direct), padding: .nextStep) { direct, time in
+                    let data = Zensun.calculateInstantRadiation(direct.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, output: output)
+                    return DataAndUnit(data, direct.unit)
+                }
             }
-            return .one(.mapped(directRadiation)) { direct, time in
-                let dni = Zensun.calculateBackwardsDNI(directRadiation: direct.data, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, convertToInstant: true)
-                return DataAndUnit(dni, direct.unit)
-            }
-        case .direct_radiation_instant:
-            guard let directRadiation  = getDeriverMap(variable: .direct_radiation) else {
-                return nil
-            }
-            return .one(.mapped(directRadiation)) { direct, time in
-                let factor = Zensun.backwardsAveragedToInstantFactor(time: time.time, latitude: reader.modelLat, longitude: reader.modelLon)
-                return DataAndUnit(zip(direct.data, factor).map(*), direct.unit)
-            }
-        case .diffuse_radiation_instant:
-            guard let diffuseRadiation  = getDeriverMap(variable: .diffuse_radiation) else {
-                return nil
-            }
-            return .one(.mapped(diffuseRadiation)) { diff, time in
-                let factor = Zensun.backwardsAveragedToInstantFactor(time: time.time, latitude: reader.modelLat, longitude: reader.modelLon)
-                return DataAndUnit(zip(diff.data, factor).map(*), diff.unit)
+            return .two(.mapped(shortwave), .mapped(direct), padding: .nextStep) { total, direct, time in
+                let data = Zensun.calculateInstantRadiation(direct.data, component: .shortwave(total.data), latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, output: output)
+                if case .diffuse = output { return DataAndUnit(data, total.unit) }
+                return DataAndUnit(data, direct.unit)
             }
         case .wet_bulb_temperature_2m:
             guard
@@ -1743,27 +1882,20 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         case .temperature_180m:
             return .direct(Reader.variableFromString("temperature_200m")) ??
                 .direct(Reader.variableFromString("temperature_150m"))
-        case .global_tilted_irradiance:
+        case .global_tilted_irradiance, .global_tilted_irradiance_instant:
+            let instant = variable == .global_tilted_irradiance_instant
+            // A horizontal panel receives the shortwave total even if a component is missing.
+            if options.tilt == 0 {
+                return getDeriverMap(variable: instant ? .shortwave_radiation_instant : .shortwave_radiation)
+            }
             guard
-                let directRadiation = getDeriverMap(variable: .direct_radiation),
-                let diffuseRadiation = getDeriverMap(variable: .diffuse_radiation)
+                let direct = getDeriverMap(variable: .direct_radiation),
+                let shortwave = getDeriverMap(variable: .shortwave_radiation)
             else {
                 return nil
             }
-            return .two(.mapped(directRadiation), .mapped(diffuseRadiation)) { directRadiation, diffuseRadiation, time in
-                let gti = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation.data, diffuseRadiation: diffuseRadiation.data, tilt: options.tilt, azimuth: options.azimuth, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, convertBackwardsToInstant: false)
-                return DataAndUnit(gti, .wattPerSquareMetre)
-            }
-
-        case .global_tilted_irradiance_instant:
-            guard
-                let directRadiation = getDeriverMap(variable: .direct_radiation),
-                let diffuseRadiation = getDeriverMap(variable: .diffuse_radiation)
-            else {
-                return nil
-            }
-            return .two(.mapped(directRadiation), .mapped(diffuseRadiation)) { directRadiation, diffuseRadiation, time in
-                let gti = Zensun.calculateTiltedIrradiance(directRadiation: directRadiation.data, diffuseRadiation: diffuseRadiation.data, tilt: options.tilt, azimuth: options.azimuth, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, convertBackwardsToInstant: true)
+            return .two(.mapped(direct), .mapped(shortwave), padding: instant ? .nextStep : .none) { direct, shortwave, time in
+                let gti = Zensun.calculateTiltedIrradiance(directRadiation: direct.data, shortwaveRadiation: shortwave.data, tilt: options.tilt, azimuth: options.azimuth, latitude: reader.modelLat, longitude: reader.modelLon, timerange: time.time, convertBackwardsToInstant: instant)
                 return DataAndUnit(gti, .wattPerSquareMetre)
             }
         case .surface_temperature:
@@ -1776,11 +1908,28 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         case .ocean_current_direction:
             return .oceanCurrentDirection(u: Reader.variableFromString("ocean_u_current"), v: Reader.variableFromString("ocean_v_current"))
             
+        case .soil_temperature_0_to_10cm:
+            if compatibility.aliasesSoilTemperature0To10cmTo0To7cm {
+                return .direct(Reader.variableFromString("soil_temperature_0_to_7cm"))
+            }
+            return soilLayerAverage([.soil_temperature_0cm, .soil_temperature_1cm, .soil_temperature_4cm, .soil_temperature_10cm], weights: [0.05, 0.2, 0.45, 0.3])
+        case .soil_temperature_10_to_40cm:
+            return soilLayerAverage([.soil_temperature_10cm, .soil_temperature_30cm, .soil_temperature_60cm], weights: [1.0 / 3, 11.0 / 18, 1.0 / 18])
+        case .soil_temperature_40_to_100cm:
+            return soilLayerAverage([.soil_temperature_30cm, .soil_temperature_60cm, .soil_temperature_100cm], weights: [1.0 / 9, 5.0 / 9, 1.0 / 3])
+        case .soil_temperature_100_to_200cm:
+            return soilLayerAverage([.soil_temperature_100cm, .soil_temperature_160cm, .soil_temperature_300cm], weights: [0.3, 9.0 / 14, 2.0 / 35])
+        case .soil_moisture_0_to_10cm:
+            return soilLayerAverage([.soil_moisture_0cm, .soil_moisture_1cm, .soil_moisture_4cm, .soil_moisture_10cm], weights: [0.05, 0.2, 0.45, 0.3])
+        case .soil_moisture_10_to_40cm:
+            return soilLayerAverage([.soil_moisture_10cm, .soil_moisture_30cm, .soil_moisture_60cm], weights: [1.0 / 3, 11.0 / 18, 1.0 / 18])
+        case .soil_moisture_40_to_100cm:
+            return soilLayerAverage([.soil_moisture_30cm, .soil_moisture_60cm, .soil_moisture_100cm], weights: [1.0 / 9, 5.0 / 9, 1.0 / 3])
+        case .soil_moisture_100_to_200cm:
+            return soilLayerAverage([.soil_moisture_100cm, .soil_moisture_160cm, .soil_moisture_300cm], weights: [0.3, 9.0 / 14, 2.0 / 35])
+
         case .skin_temperature:
             return .direct(Reader.variableFromString("surface_temperature")) ?? .direct(Reader.variableFromString("soil_temperature_0cm"))
-        case .soil_temperature_0_to_10cm:
-            guard compatibility.aliasesSoilTemperature0To10cmTo0To7cm else { return nil }
-            return .direct(Reader.variableFromString("soil_temperature_0_to_7cm"))
         case .soil_temperature_0cm:
             guard compatibility.allowsSoilDepthCompatibilityAliases else { return nil }
             return .direct(Reader.variableFromString(ForecastSurfaceVariable.skin_temperature.rawValue)) ?? .direct(Reader.variableFromString(ForecastSurfaceVariable.surface_temperature.rawValue))

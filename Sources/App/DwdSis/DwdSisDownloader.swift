@@ -26,6 +26,7 @@ struct DwdSisDownloader: AsyncCommand {
     }
 
     func run(using context: CommandContext, signature: Signature) async throws {
+        let uploadQueues = await context.application.s3SyncManager.getQueues(bucketsOpt: signature.uploadS3Bucket)
         disableIdleSleep()
         let logger = context.application.logger
         let domain = try DwdSisDomain.load(rawValue: signature.domain)
@@ -60,7 +61,7 @@ struct DwdSisDownloader: AsyncCommand {
         let last = availableRuns.last!
         try "\(last.timeIntervalSince1970)".write(toFile: lastTimestampFile, atomically: true, encoding: .utf8)
         Process.alarm(seconds: 0)
-        try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: nil, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadS3Bucket: signature.uploadS3Bucket, uploadS3OnlyProbabilities: false)
+        try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: nil, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: uploadQueues)
     }
 
     static let sisDirectory = "https://opendata.dwd.de/weather/satellite/radiation/sis/"
@@ -184,7 +185,8 @@ struct DwdSisDownloader: AsyncCommand {
             locationRange: 0..<domain.grid.count,
             timerange: timerange,
             sunDeclinationCutOffDegrees: 1,
-            scanTimeDifferenceHours: timeDifference
+            scanTimeDifferenceHours: timeDifference,
+            direct: true
         )
         logger.info("instantaneousSolarRadiationToBackwardsAverages took \(start.timeElapsedPretty())")
         
@@ -239,9 +241,6 @@ enum DwdSisDomain: String, CaseIterable, GenericDomain {
         return 10*60
     }
     
-    var hasYearlyFiles: Bool {
-        return false
-    }
     
     var masterTimeRange: Range<Timestamp>? {
         return nil
@@ -280,8 +279,10 @@ enum DwdSisVariable: String, GenericVariable {
     
     var interpolation: ReaderInterpolation {
         switch self {
-        case .shortwave_radiation, .direct_radiation, .shortwave_radiation_clear_sky:
+        case .shortwave_radiation, .shortwave_radiation_clear_sky:
             return .solar_backwards_missing_not_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_missing_not_averaged
         }
     }
     

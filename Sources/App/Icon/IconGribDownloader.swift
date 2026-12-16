@@ -6,11 +6,23 @@ struct IconDownloadError: Error, CustomStringConvertible {
 }
 
 struct IconGribDownloader: Sendable {
-    let domain: IconDomains
+    let domain: IconDownloadDomains
     let curl: Curl
-    let remapper: IconRemapper?
+    let gridIdentity: IconNativeGridIdentity
 
-    func downloadAndRemap(field: (variable: String, cat: String, level: Int?), run: Timestamp, leadSeconds: Int, member: Int = 0) async throws -> (message: GribMessage, data: Array2D) {
+    /// Snow water equivalent, including graupel for the D2 models.
+    func downloadSnowfall(run: Timestamp, leadSeconds: Int, member: Int = 0) async throws -> (message: GribMessage, data: Array2D)? {
+        guard let field = domain.getVarAndLevel(IconSurfaceVariable.snowfall_water_equivalent) else { return nil }
+        let (message, snow) = try await download(field: field, run: run, leadSeconds: leadSeconds, member: member)
+        guard [.iconD2, .iconD2Eps, .iconD2Ruc].contains(domain) else { return (message, snow) }
+
+        let (_, graupel) = try await download(field: ("GRAU_GSP", "single-level", nil), run: run, leadSeconds: leadSeconds, member: member)
+        var combined = snow
+        combined.data = zip(snow.data, graupel.data).map(+)
+        return (message, combined)
+    }
+
+    func download(field: (variable: String, cat: String, level: Int?), run: Timestamp, leadSeconds: Int, member: Int = 0) async throws -> (message: GribMessage, data: Array2D) {
         let url = domain.getGribUrl(field: field, run: run, leadSeconds: leadSeconds, member: member)
         let messages = try await curl.downloadGrib(url: url, bzip2Decode: false)
         guard messages.count == 1, let message = messages.first else {
@@ -22,9 +34,8 @@ struct IconGribDownloader: Sendable {
               domain.countEnsembleMember == 1 || message.getLong(attribute: "perturbationNumber") == member + 1 else {
             throw IconDownloadError(description: "ICON run, valid time or member mismatch at \(url)")
         }
-        let native = try IconNativeGribDecoder.decode(message: message, identity: domain.sourceGridIdentity)
-        guard let remapper else { return (message, native) }
-        return (message, Array2D(data: remapper.remap(native.data), nx: domain.grid.nx, ny: domain.grid.ny))
+        let native = try IconNativeGribDecoder.decode(message: message, identity: gridIdentity)
+        return (message, native)
     }
 }
 

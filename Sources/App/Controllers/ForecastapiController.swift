@@ -187,7 +187,6 @@ struct WeatherApiController {
             let historyStartDate: Timestamp
             let historyEndDate: Timestamp? = type == .climate ? Timestamp(2051, 1, 1) : nil
             let temporalResolutionDefault: ApiTemporalResolution
-            let allowRemoteArchive = !(OpenMeteo.remoteDataDirectoryMinimumAge ?? 0 >= 24*3600 && type == .forecast)
             switch type {
             case .none:
                 forecastDaysMax = 217
@@ -309,13 +308,13 @@ struct WeatherApiController {
             let nVariables = (nParamsHourly + nParamsMinutely + nParamsCurrent + nParamsDaily) * domains.reduce(0, { $0 + $1.countEnsembleMember }) + nVariableNonEnsemble
             // Currently the old calculation basically blocks climate data access very early. Adjust weigthing a bit
             let nVariablesAdjusted = type == .seasonal ? nVariables / 24 / 5 : nVariables
-            let options = try params.readerOptions(for: req, allowRemoteArchive: allowRemoteArchive)
+            let options = try params.readerOptions()
             let temporalResolution = params.temporal_resolution ?? temporalResolutionDefault
             
             /// Only read 15 minutely data if actually necessary
             let include15Min = params.current?.isEmpty == false || params.minutely_15?.isEmpty == false || params.current_weather == true || (params.temporal_resolution?.dtSeconds ?? 3600) <= 30*60
             
-            let prepared = try await params.prepareCoordinates(allowTimezones: true, logger: options.logger, httpClient: options.httpClient)
+            let prepared = try await params.prepareCoordinates(allowTimezones: true)
 
             let locations: [ForecastapiResult<MultiDomainsReader>.PerLocation]
             switch prepared {
@@ -334,7 +333,7 @@ struct WeatherApiController {
                     }
                     let time = try params.getTimerange2(timezone: timezone, current: currentTime, forecastDaysDefault: forecastDayDefault, forecastDaysMax: forecastDaysMax, startEndDate: prepared.startEndDate, allowedRange: allowedRange, pastDaysMax: pastDaysMax)
                     let readers: [MultiDomainsReader] = try await domains.asyncCompactMap { domain in
-                        let run = (domain.useLatestRun && run == nil) ? try await domain.getDomainAndVariable()?.singleDomain?.getLatestFullRun(client: options.httpClient, logger: options.logger)?.toIsoDateTime() : run
+                        let run = (domain.useLatestRun && run == nil) ? try await domain.getDomainAndVariable()?.gridForBoundingBoxRequests?.getLatestFullRun()?.toIsoDateTime() : run
                         var options = options
                         options.run = run
                         guard let r = try await domain.getReaders(lat: coordinates.latitude, lon: coordinates.longitude, elevation: coordinates.elevation, mode: cellSelection, options: options, biasCorrection: biasCorrection, include15Min: include15Min) else {
@@ -355,7 +354,7 @@ struct WeatherApiController {
                 var countedModels = Set<MultiDomains>()
                 locations = try await domains.asyncFlatMap({ domain in
                     let mapping = try await domain.getDomainAndVariable()
-                    guard let grid = domain.genericDomain(mapping: mapping)?.grid else {
+                    guard let grid = mapping?.gridForBoundingBoxRequests?.grid else {
                         throw ForecastApiError.generic(message: "Bounding box calls not supported for domain \(domain)")
                     }
                     guard let numberOfGridCells = grid.estimatedNumberOfGridCells(boundingBox: bbox) else {
@@ -373,7 +372,7 @@ struct WeatherApiController {
                         OmMetrics.recordModelRequest(models: [domain], locationCount: locationCount)
                     }
                     /// Some domains like `ecmwf_ifs_europe_ensemble` only write data to `data_run`. Resolve the latest run
-                    let run = (domain.useLatestRun && run == nil) ? try await mapping?.singleDomain?.getLatestFullRun(client: options.httpClient, logger: options.logger)?.toIsoDateTime() : run
+                    let run = (domain.useLatestRun && run == nil) ? try await mapping?.gridForBoundingBoxRequests?.getLatestFullRun()?.toIsoDateTime() : run
                     var options = options
                     options.run = run
 
@@ -758,6 +757,11 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
     
     case ncep_seamless
     case ncep_gfs_seamless
+    case ncep_rrfs_seamless
+    case ncep_rrfs_conus
+    case ncep_rrfs_north_america
+    case ncep_rrfs_conus_15min
+    case ncep_rrfs_conus_ensemble
     case ncep_gfs_global
     case ncep_nbm_conus
     case ncep_gfs025
@@ -819,19 +823,27 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
     case dwd_icon_eu
     case dwd_icon_d2
     case dwd_icon_d2_15min
+    case dwd_aicon_global_native
     case dwd_icon_global_native
     case dwd_icon_global_native_model_level
     case dwd_icon_eu_native
     case dwd_icon_eu_native_model_level
+    case dwd_icon_d2_ruc_native
+    case dwd_icon_d2_ruc_native_15min
+    case dwd_icon_d2_ruc_native_model_level
     case dwd_icon_d2_native
     case dwd_icon_d2_native_model_level
     case dwd_icon_d2_native_15min
     case dwd_icon_global_eps_native
     case dwd_icon_eu_eps_native
     case dwd_icon_d2_eps_native
+    case noaa_goes19
     case dwd_sis_europe_africa_v4
 
     case ecmwf_ifs04
+    case ecmwf_ifs01
+    case ecmwf_ifs01_ensemble
+    case ecmwf_ifs01_ensemble_mean
     case ecmwf_ifs025
     case ecmwf_aifs025
     case ecmwf_aifs025_single
@@ -851,6 +863,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
     case metno_nordic
 
     case geosphere_arome_austria
+    case geosphere_claef_austria
     case geosphere_seamless
 
     case chmi_aladin_cz_1km
@@ -945,6 +958,9 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
     case dwd_ewam
     case dwd_gwam
     case era5_ocean
+    case ecmwf_wam01
+    case ecmwf_wam01_ensemble
+    case ecmwf_wam01_ensemble_mean
     case ecmwf_wam025
     case ecmwf_wam025_ensemble
     case ncep_gfswave025
@@ -985,6 +1001,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
     case ncep_gefs_ensemble_mean_seamless
     case cmc_gem_geps_ensemble_mean
     case bom_access_global_ensemble_mean
+    case google_weathernext3_ensemble_mean
     case google_weathernext2_ensemble_mean
     case ukmo_global_ensemble_mean_20km
     case ukmo_uk_ensemble_mean_2km
@@ -1000,110 +1017,110 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         monthly: (any GenericReaderOptionalProtocol<ForecastVariableMonthly>)?
     )
 
-    struct RawReaderDerivationGroup {
-        typealias ReaderResult = (reader: any GenericReaderOptionalProtocol<ForecastVariable>, elevation: Float)
+    typealias RawReaderResult = (reader: any GenericReaderOptionalProtocol<ForecastVariable>, elevation: Float)
 
-        private let makeReaderClosure: (Float, Float, Float, GridSelectionMode, GenericReaderOptions) async throws -> ReaderResult?
+    protocol RawReaderGroupProtocol {
+        func makeReader(selection: RawReaderSelection, elevation: Float, options: GenericReaderOptions) async throws -> RawReaderResult?
+    }
 
-        init<Domain, Variable>(
-            domains: [Domain],
-            variableType: Variable.Type,
-            derivationDomain: Domain
-        ) where
-            Domain: GenericDomain,
-            Variable: GenericVariable & Hashable
-        {
-            self.makeReaderClosure = { lat, lon, elevation, mode, options in
-                var resolvedElevation = elevation
-                var unavailableRun: ForecastApiError?
-                var derivationDomainInitialized = false
-                var hasAvailableRun = false
-                let initialized: [GenericReaderCached<Domain, Variable>] = try await domains.reversed().asyncCompactMap { domain in
-                    do {
-                        let rawReader = try await GenericReader<Domain, Variable>(domain: domain, lat: lat, lon: lon, elevation: resolvedElevation, mode: mode, options: options)
-                        hasAvailableRun = true
-                        guard let rawReader else { return nil }
-                        let reader = GenericReaderCached(reader: rawReader)
-                        if resolvedElevation.isNaN {
-                            resolvedElevation = reader.resolvedTargetElevation
-                        }
-                        if domain.domainRegistry == derivationDomain.domainRegistry {
-                            derivationDomainInitialized = true
-                        }
-                        return reader
-                    } catch let error as ForecastApiError {
-                        guard case .modelRunUnavailable = error else { throw error }
-                        unavailableRun = unavailableRun ?? error
-                        return nil
-                    }
-                }.reversed()
-                guard !initialized.isEmpty else {
-                    if !hasAvailableRun, let error = unavailableRun { throw error }
-                    return nil
-                }
-                // Preserve ordinary spatial coverage; an explicit run may use another generation.
-                guard derivationDomainInitialized || options.run != nil else { return nil }
-                let mixer = GenericReaderMixerSameVariableType(reader: initialized)
-                let reader = VariableHourlyDeriver(
-                    reader: mixer,
-                    options: options,
-                    domainRegistry: derivationDomain.domainRegistry
-                )
-                return (reader, resolvedElevation)
+    enum RawReaderSelection {
+        case point(lat: Float, lon: Float, mode: GridSelectionMode)
+        /// Remap each raw source to the bounding-box output cell before deriving variables.
+        case outputGridCell(latitude: Float, longitude: Float)
+
+        func makeReader<Domain: GenericDomain, Variable: GenericVariable>(
+            domain: Domain, elevation: Float, options: GenericReaderOptions
+        ) async throws -> GenericReader<Domain, Variable>? {
+            switch self {
+            case .point(let lat, let lon, let mode):
+                return try await GenericReader(domain: domain, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+            case .outputGridCell(let latitude, let longitude):
+                // Validate before checking coverage, as in the coordinate-based initializer.
+                try await options.validateRun(domain: domain)
+                guard let position = domain.grid.findPoint(lat: latitude, lon: longitude) else { return nil }
+                return try await GenericReader(domain: domain, position: position, modelCoordinates: (latitude, longitude), elevation: elevation, options: options)
             }
         }
+    }
 
-        init<PrimaryDomain, PrimaryVariable, SupplementalDomain, SupplementalVariable>(
-            primary: (PrimaryDomain, PrimaryVariable.Type),
-            supplemental: (SupplementalDomain, SupplementalVariable.Type)
-        ) where
-            PrimaryDomain: GenericDomain,
-            PrimaryVariable: GenericVariable,
-            SupplementalDomain: GenericDomain,
-            SupplementalVariable: GenericVariable
-        {
-            self.makeReaderClosure = { lat, lon, elevation, mode, options in
-                guard let primaryRawReader = try await GenericReader<PrimaryDomain, PrimaryVariable>(
-                    domain: primary.0,
-                    lat: lat,
-                    lon: lon,
-                    elevation: elevation,
-                    mode: mode,
-                    options: options
-                ) else {
-                    return nil
-                }
-                let primaryReader = GenericReaderCached(reader: primaryRawReader)
-                let resolvedElevation = elevation.isFinite ? elevation : primaryReader.resolvedTargetElevation
-                let supplementalReader: GenericReaderCached<SupplementalDomain, SupplementalVariable>?
+    struct SameVariableReaderGroup<Domain: GenericDomain, Variable: GenericVariable & Hashable>: RawReaderGroupProtocol {
+        let domains: [Domain]
+        let variableType: Variable.Type
+        let derivationDomain: Domain
+
+        func makeReader(selection: RawReaderSelection, elevation: Float, options: GenericReaderOptions) async throws -> RawReaderResult? {
+            var resolvedElevation = elevation
+            var unavailableRun: ForecastApiError?
+            var derivationDomainInitialized = false
+            var hasAvailableRun = false
+            let initialized: [GenericReaderCached<Domain, Variable>] = try await domains.reversed().asyncCompactMap { domain in
                 do {
-                    supplementalReader = try await GenericReader<SupplementalDomain, SupplementalVariable>(
-                        domain: supplemental.0, lat: lat, lon: lon, elevation: resolvedElevation, mode: mode, options: options
-                    ).map { GenericReaderCached(reader: $0) }
-                } catch ForecastApiError.modelRunUnavailable {
-                    supplementalReader = nil
+                    let rawReader: GenericReader<Domain, Variable>? = try await selection.makeReader(domain: domain, elevation: resolvedElevation, options: options)
+                    hasAvailableRun = true
+                    guard let rawReader else { return nil }
+                    let reader = GenericReaderCached(reader: rawReader)
+                    if resolvedElevation.isNaN {
+                        resolvedElevation = reader.resolvedTargetElevation
+                    }
+                    if domain.domainRegistry == derivationDomain.domainRegistry {
+                        derivationDomainInitialized = true
+                    }
+                    return reader
+                } catch let error as ForecastApiError {
+                    guard case .modelRunUnavailable = error else { throw error }
+                    unavailableRun = unavailableRun ?? error
+                    return nil
                 }
-                let rawReaders: [any GenericReaderProtocol] = [supplementalReader].compactMap { $0 } + [primaryReader]
-                let mixer = GenericReaderMixerByVariableName<VariableSchemaUnion<PrimaryVariable, SupplementalVariable>>(
-                    reader: rawReaders
-                )
-                let reader = VariableHourlyDeriver(
-                    reader: mixer,
-                    options: options,
-                    domainRegistry: primary.0.domainRegistry
-                )
-                return (reader, resolvedElevation)
+            }.reversed()
+            guard !initialized.isEmpty else {
+                if !hasAvailableRun, let error = unavailableRun { throw error }
+                return nil
             }
+            // Preserve ordinary spatial coverage; an explicit run may use another generation.
+            guard derivationDomainInitialized || options.run != nil else { return nil }
+            let mixer = GenericReaderMixerSameVariableType(reader: initialized)
+            let reader = VariableHourlyDeriver(
+                reader: mixer,
+                options: options,
+                domainRegistry: derivationDomain.domainRegistry
+            )
+            return (reader, resolvedElevation)
         }
+    }
 
-        func makeReader(
-            lat: Float,
-            lon: Float,
-            elevation: Float,
-            mode: GridSelectionMode,
-            options: GenericReaderOptions
-        ) async throws -> ReaderResult? {
-            try await makeReaderClosure(lat, lon, elevation, mode, options)
+    struct SupplementalReaderGroup<PrimaryDomain: GenericDomain, PrimaryVariable: GenericVariable, SupplementalDomain: GenericDomain, SupplementalVariable: GenericVariable>: RawReaderGroupProtocol {
+        let primary: (PrimaryDomain, PrimaryVariable.Type)
+        let supplemental: (SupplementalDomain, SupplementalVariable.Type)
+
+        func makeReader(selection: RawReaderSelection, elevation: Float, options: GenericReaderOptions) async throws -> RawReaderResult? {
+            guard let primaryRawReader: GenericReader<PrimaryDomain, PrimaryVariable> = try await selection.makeReader(
+                domain: primary.0,
+                elevation: elevation,
+                options: options
+            ) else {
+                return nil
+            }
+            let primaryReader = GenericReaderCached(reader: primaryRawReader)
+            let resolvedElevation = elevation.isFinite ? elevation : primaryReader.resolvedTargetElevation
+            let supplementalReader: GenericReaderCached<SupplementalDomain, SupplementalVariable>?
+            do {
+                let rawReader: GenericReader<SupplementalDomain, SupplementalVariable>? = try await selection.makeReader(
+                    domain: supplemental.0, elevation: resolvedElevation, options: options
+                )
+                supplementalReader = rawReader.map { GenericReaderCached(reader: $0) }
+            } catch ForecastApiError.modelRunUnavailable {
+                supplementalReader = nil
+            }
+            let rawReaders: [any GenericReaderProtocol] = [supplementalReader].compactMap { $0 } + [primaryReader]
+            let mixer = GenericReaderMixerByVariableName<VariableSchemaUnion<PrimaryVariable, SupplementalVariable>>(
+                reader: rawReaders
+            )
+            let reader = VariableHourlyDeriver(
+                reader: mixer,
+                options: options,
+                domainRegistry: primary.0.domainRegistry
+            )
+            return (reader, resolvedElevation)
         }
     }
 
@@ -1116,15 +1133,15 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             /// Derive variables from one domain before mixing with other sources.
             case domain(any GenericDomain, any GenericVariable.Type)
             /// Mix raw variables within the group before deriving forecast variables.
-            case mixedBeforeDerivation(RawReaderDerivationGroup)
+            case mixedBeforeDerivation(any RawReaderGroupProtocol)
 
-            func makeReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> RawReaderDerivationGroup.ReaderResult? {
+            func makeReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> RawReaderResult? {
                 switch self {
                 case .domain(let domain, let variable):
                     guard let reader = try await domain.makeDerivedHourly(variableType: variable, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else { return nil }
                     return (reader, reader.resolvedTargetElevation)
                 case .mixedBeforeDerivation(let group):
-                    return try await group.makeReader(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+                    return try await group.makeReader(selection: .point(lat: lat, lon: lon, mode: mode), elevation: elevation, options: options)
                 }
             }
         }
@@ -1206,10 +1223,6 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return (readers, elevation, unavailableRun, hasAvailableRun)
         }
 
-        var singleDomain: (any GenericDomain)? {
-            gridForBoundingBoxRequests
-        }
-
         func getReaders(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> ForecastReaderResult? {
             let forecast = try await Self.makeDomainReaders(sources: primary, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
             if !forecast.hasAvailableRun, let error = forecast.unavailableRun { throw error }
@@ -1219,7 +1232,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         }
     }
 
-    /// If true, use domain from `getDomainAndVariable().singleDomain` to resolve the latest run.
+    /// If true, use domain from `getDomainAndVariable().gridForBoundingBoxRequests` to resolve the latest run.
     /// This only works with one domain. Needs larger rewrite if this should work with seamless domains like ec46+seas5.
     var useLatestRun: Bool {
         switch self {
@@ -1230,15 +1243,15 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         }
     }
 
-    private static var gfsGlobalDerivationGroup: RawReaderDerivationGroup {
-        RawReaderDerivationGroup(
+    private static var gfsGlobalDerivationGroup: some RawReaderGroupProtocol {
+        SupplementalReaderGroup(
             primary: (GfsDomain.gfs013, Gfs013Variable.self),
             supplemental: (GfsDomain.gfs025, Gfs025Variable.self)
         )
     }
 
-    private static func hrrrDerivationGroup(include15Min: Bool) -> RawReaderDerivationGroup {
-        RawReaderDerivationGroup(
+    private static func hrrrDerivationGroup(include15Min: Bool) -> some RawReaderGroupProtocol {
+        SameVariableReaderGroup(
             domains: include15Min ? [GfsDomain.hrrr_conus, .hrrr_conus_15min] : [.hrrr_conus],
             variableType: HrrrVariable.self,
             derivationDomain: .hrrr_conus
@@ -1249,14 +1262,60 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
     /// IFS daily temperature extrema use hourly temperatures: stored interval extrema can cross local midnight.
     func getDomainAndVariable(include15Min: Bool = false) async throws -> DomainReaderMapping? {
         switch self {
+        case .ncep_rrfs_north_america:
+            return .single(NcepRrfsDomain.ncep_rrfs_north_america, NcepRrfsVariable.self)
+        case .ncep_rrfs_conus:
+            return .singleWithPrecipitationProbability(NcepRrfsDomain.ncep_rrfs_conus, NcepRrfsVariable.self, precipitationProb: NcepRrfsDomain.ncep_rrfs_conus_ensemble)
+        case .ncep_rrfs_conus_15min:
+            return .singleWithPrecipitationProbability(NcepRrfsDomain.ncep_rrfs_conus_15min, NcepRrfs15MinVariable.self, precipitationProb: NcepRrfsDomain.ncep_rrfs_conus_ensemble)
+        case .ncep_rrfs_conus_ensemble:
+            return .singleWithPrecipitationProbability(NcepRrfsDomain.ncep_rrfs_conus_ensemble, NcepRrfsEnsembleVariable.self, precipitationProb: NcepRrfsDomain.ncep_rrfs_conus_ensemble)
+        case .ncep_rrfs_seamless:
+            // Readers are ordered from lowest to highest priority.
+            // 15 minutely data is always added because it has 1-hourly update intervals
+            let domains: [DomainReaderMapping.Source] = [
+                .domain(GfsDomain.gfs05_ens, Gefs05Variable.self),
+                .domain(GfsDomain.gfs025, Gfs025Variable.self),
+                .domain(NcepRrfsDomain.ncep_rrfs_conus, NcepRrfsVariable.self),
+                .domain(NcepRrfsDomain.ncep_rrfs_conus_15min, NcepRrfs15MinVariable.self)
+            ]
+            return .multipleWithPrecipitationProbability(domains, precipitationProb: NcepRrfsDomain.ncep_rrfs_conus_ensemble)
         case .ecmwf_ifs04:
             return .single(EcmwfDomain.ifs04, EcmwfVariable.self)
+        case .ecmwf_ifs01:
+            return .init(
+                primary: [.mixedBeforeDerivation(SupplementalReaderGroup(
+                    primary: (EcmwfDomain.ifs01, EcmwfIfsVariable.self),
+                    supplemental: (EcmwfDomain.ifs01_pressure_levels, EcmwfIfsVariable.self)
+                ))],
+                secondary: [.domain(EcmwfDomain.ifs01_ensemble, ProbabilityVariable.self)],
+                gridForBoundingBoxRequests: EcmwfDomain.ifs01,
+                prefetchAllReaders: true, requirePrimaryCoverage: true
+            )
+        case .ecmwf_ifs01_ensemble:
+            return .init(
+                primary: [.mixedBeforeDerivation(SupplementalReaderGroup(
+                    primary: (EcmwfDomain.ifs01_ensemble, EcmwfIfsVariable.self),
+                    supplemental: (EcmwfDomain.ifs01_ensemble_pressure_levels, EcmwfIfsVariable.self)
+                ))],
+                gridForBoundingBoxRequests: EcmwfDomain.ifs01_ensemble,
+                prefetchAllReaders: true, requirePrimaryCoverage: true
+            )
+        case .ecmwf_ifs01_ensemble_mean:
+            return .init(
+                primary: [.mixedBeforeDerivation(SupplementalReaderGroup(
+                    primary: (EcmwfDomain.ifs01_ensemble_mean, VariableOrSpread<EcmwfIfsVariable>.self),
+                    supplemental: (EcmwfDomain.ifs01_ensemble_pressure_levels_mean, VariableOrSpread<EcmwfIfsVariable>.self)
+                ))],
+                gridForBoundingBoxRequests: EcmwfDomain.ifs01_ensemble_mean,
+                prefetchAllReaders: true, requirePrimaryCoverage: true
+            )
         case .ecmwf_ifs025:
             return .singleWithPrecipitationProbability(EcmwfDomain.ifs025, EcmwfIfsVariable.self, precipitationProb: EcmwfDomain.ifs025_ensemble)
         case .ecmwf_aifs025:
             return .single(EcmwfDomain.aifs025, EcmwfVariable.self)
         case .ecmwf_aifs025_single:
-            return .single(EcmwfDomain.aifs025_single, EcmwfAifsVariable.self)
+            return .singleWithPrecipitationProbability(EcmwfDomain.aifs025_single, EcmwfAifsVariable.self, precipitationProb: EcmwfDomain.aifs025_ensemble)
         case .ecmwf_ifs025_ensemble:
             return .single(EcmwfDomain.ifs025_ensemble, EcmwfIfsVariable.self)
         case .ecmwf_aifs025_ensemble:
@@ -1266,7 +1325,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         case .era5, .copernicus_era5:
             // Mix deterministic components with ensemble uncertainties before deriving wind spreads.
             return .init(
-                primary: [.mixedBeforeDerivation(.init(
+                primary: [.mixedBeforeDerivation(SameVariableReaderGroup(
                     domains: [CdsDomain.era5_ensemble, .era5], variableType: Era5Variable.self,
                     derivationDomain: .era5
                 ))],
@@ -1276,7 +1335,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         case .era5_seamless, .copernicus_era5_seamless:
             // ET0 uses ERA5-Land temperature with ERA5 radiation, including on the land grid.
             return .init(
-                primary: [.mixedBeforeDerivation(.init(
+                primary: [.mixedBeforeDerivation(SameVariableReaderGroup(
                     domains: [CdsDomain.era5, .era5_land], variableType: Era5Variable.self,
                     derivationDomain: .era5_land
                 ))],
@@ -1286,7 +1345,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         case .archive_best_match:
             // This is the CDS IFS archive, not the ECPDS domain used by the forecast model.
             return .init(
-                primary: [.mixedBeforeDerivation(.init(
+                primary: [.mixedBeforeDerivation(SameVariableReaderGroup(
                     domains: [CdsDomain.era5, .era5_land, .ecmwf_ifs], variableType: Era5Variable.self,
                     derivationDomain: .ecmwf_ifs
                 ))],
@@ -1366,12 +1425,28 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             ])
         case .ncep_nbm_conus:
             return .single(NbmDomain.nbm_conus, NbmSurfaceVariable.self)
+        case .dwd_aicon_global_native:
+            return .single(try await IconNativeDomains.aiconNative.load(), AiconSurfaceVariable.self)
         case .dwd_icon_global_native:
             let domain = try await IconNativeDomains.iconNative.load()
             return .init(primary: [
                 .domain(domain, IconVariable.self),
                 .domain(try await IconNativeDomains.iconNativeModelLevel.load(), IconModelLevelVariable.self)
             ], secondary: [.domain(try await IconNativeDomains.iconEpsNative.load(), ProbabilityVariable.self)], gridForBoundingBoxRequests: domain)
+        case .dwd_icon_d2_ruc_native:
+            let domain = try await IconNativeDomains.iconD2RucNative.load()
+            return .init(
+                primary: [.mixedBeforeDerivation(SameVariableReaderGroup(domains: [
+                    domain,
+                    try await IconNativeDomains.iconD2RucNativeModelLevel.load(),
+                    try await IconNativeDomains.iconD2RucNative15min.load()
+                ], variableType: IconVariable.self, derivationDomain: domain))],
+                gridForBoundingBoxRequests: domain
+            )
+        case .dwd_icon_d2_ruc_native_15min:
+            return .single(try await IconNativeDomains.iconD2RucNative15min.load(), IconVariable.self)
+        case .dwd_icon_d2_ruc_native_model_level:
+            return .single(try await IconNativeDomains.iconD2RucNativeModelLevel.load(), IconModelLevelVariable.self)
         case .dwd_icon_d2_native:
             let domain = try await IconNativeDomains.iconD2Native.load()
             return .init(primary: [
@@ -1409,6 +1484,8 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return .single(GfsGraphCastDomain.aigefs025, GfsGraphCastVariable.self)
         case .ncep_aigefs025_ensemble_mean:
             return .single(GfsGraphCastDomain.aigefs025_ensemble_mean, VariableOrSpread<GfsGraphCastVariable>.self)
+        case .noaa_goes19:
+            return .single(GoesDomain.goes19, GoesVariable.self)
         case .dwd_sis_europe_africa_v4:
             return .single(DwdSisDomain.europe_africa_v4, DwdSisVariable.self)
         case .eumetsat_sarah3:
@@ -1507,31 +1584,30 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         case .jms_gsm, .jma_gsm:
             return .single(JmaDomain.gsm, JmaVariable.self)
         case .icon_seamless, .icon_mix, .dwd_icon_seamless:
-            // Prefer native EPS probabilities; deterministic storage keeps its regular-first priority until cutover.
+            // Prefer native storage within each resolution, including the D2 quarter-hourly feed.
             return .multiple([
+                .domain(IconDomains.icon, IconVariable.self),
                 .domain(try await IconNativeDomains.iconNative.load(), IconVariable.self),
                 .domain(try await IconNativeDomains.iconNativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.icon, IconVariable.self),
+                .domain(IconDomains.iconEu, IconVariable.self),
                 .domain(try await IconNativeDomains.iconEuNative.load(), IconVariable.self),
                 .domain(try await IconNativeDomains.iconEuNativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.iconEu, IconVariable.self),
+                .domain(IconDomains.iconD2, IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2Native.load(), IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2NativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.iconD2, IconVariable.self),
-                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self),
-                .domain(IconDomains.iconD2_15min, IconVariable.self)
-            ], secondary: [
+                .domain(IconDomains.iconD2_15min, IconVariable.self),
+                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self)
+            ] + (try await Self.dwd_icon_d2_ruc_native.getDomainAndVariable()?.primary ?? []), secondary: [
                 .domain(IconDomains.iconEps, ProbabilityVariable.self),
                 .domain(try await IconNativeDomains.iconEpsNative.load(), ProbabilityVariable.self),
                 .domain(IconDomains.iconEuEps, ProbabilityVariable.self),
                 .domain(try await IconNativeDomains.iconEuEpsNative.load(), ProbabilityVariable.self)
             ])
         case .icon_global, .dwd_icon_global, .dwd_icon:
-            // Keep regular deterministic storage preferred, including its model-level fields, until cutover.
             return .init(primary: [
+                .domain(IconDomains.icon, IconVariable.self),
                 .domain(try await IconNativeDomains.iconNative.load(), IconVariable.self),
-                .domain(try await IconNativeDomains.iconNativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.icon, IconVariable.self)
+                .domain(try await IconNativeDomains.iconNativeModelLevel.load(), IconModelLevelVariable.self)
             ], secondary: [
                 .domain(IconDomains.iconEps, ProbabilityVariable.self),
                 .domain(try await IconNativeDomains.iconEpsNative.load(), ProbabilityVariable.self)
@@ -1539,9 +1615,9 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 prefetchAllReaders: true, smoothTransitions: false)
         case .icon_eu, .dwd_icon_eu:
             return .init(primary: [
+                .domain(IconDomains.iconEu, IconVariable.self),
                 .domain(try await IconNativeDomains.iconEuNative.load(), IconVariable.self),
-                .domain(try await IconNativeDomains.iconEuNativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.iconEu, IconVariable.self)
+                .domain(try await IconNativeDomains.iconEuNativeModelLevel.load(), IconModelLevelVariable.self)
             ], secondary: [
                 .domain(IconDomains.iconEuEps, ProbabilityVariable.self),
                 .domain(try await IconNativeDomains.iconEuEpsNative.load(), ProbabilityVariable.self)
@@ -1549,20 +1625,20 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 prefetchAllReaders: true, smoothTransitions: false)
         case .icon_d2, .dwd_icon_d2:
             return .init(primary: [
+                .domain(IconDomains.iconD2, IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2Native.load(), IconVariable.self),
                 .domain(try await IconNativeDomains.iconD2NativeModelLevel.load(), IconModelLevelVariable.self),
-                .domain(IconDomains.iconD2, IconVariable.self),
-                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self),
-                .domain(IconDomains.iconD2_15min, IconVariable.self)
-            ], secondary: [
+                .domain(IconDomains.iconD2_15min, IconVariable.self),
+                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self)
+            ] + (try await Self.dwd_icon_d2_ruc_native.getDomainAndVariable()?.primary ?? []), secondary: [
                 .domain(IconDomains.iconD2Eps, ProbabilityVariable.self),
                 .domain(try await IconNativeDomains.iconD2EpsNative.load(), ProbabilityVariable.self)
             ], gridForBoundingBoxRequests: IconDomains.iconD2,
                 prefetchAllReaders: true, smoothTransitions: false)
         case .dwd_icon_d2_15min:
             return .init(primary: [
-                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self),
-                .domain(IconDomains.iconD2_15min, IconVariable.self)
+                .domain(IconDomains.iconD2_15min, IconVariable.self),
+                .domain(try await IconNativeDomains.iconD2Native15min.load(), IconVariable.self)
             ], gridForBoundingBoxRequests: IconDomains.iconD2_15min,
                 prefetchAllReaders: true, smoothTransitions: false)
         case .icon_seamless_eps, .dwd_icon_seamless_eps:
@@ -1672,6 +1748,8 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return .single(GemDomain.gem_global_ensemble_mean, VariableOrSpread<GemVariable>.self)
         case .bom_access_global_ensemble_mean:
             return .single(BomDomain.access_global_ensemble, VariableOrSpread<BomVariable>.self)
+        case .google_weathernext3_ensemble_mean:
+            return .init(primary: [.mixedBeforeDerivation(SupplementalReaderGroup(primary: (WeatherNext3Domain.station, WeatherNext3Variable<WeatherNext3StationField>.self), supplemental: (WeatherNext3Domain.surface, WeatherNext3Variable<WeatherNext3SurfaceField>.self)))], gridForBoundingBoxRequests: WeatherNext3Domain.station, smoothTransitions: false)
         case .google_weathernext2_ensemble_mean:
             return .single(WeatherNextDomain.weathernext_global_ensemble_mean, VariableOrSpread<WeatherNextVariable>.self)
         case .ukmo_global_ensemble_20km:
@@ -1730,6 +1808,12 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return .single(IconWaveDomain.gwam, IconWaveVariable.self)
         case .era5_ocean:
             return .single(CdsDomain.era5_ocean, Era5Variable.self)
+        case .ecmwf_wam01:
+            return .single(EcmwfDomain.wam01, EcmwfWaveVariable.self)
+        case .ecmwf_wam01_ensemble:
+            return .single(EcmwfDomain.wam01_ensemble, EcmwfWaveVariable.self)
+        case .ecmwf_wam01_ensemble_mean:
+            return .single(EcmwfDomain.wam01_ensemble_mean, VariableOrSpread<EcmwfWaveVariable>.self)
         case .ecmwf_wam025:
             return .single(EcmwfDomain.wam025, EcmwfWaveVariable.self)
         case .ecmwf_wam025_ensemble:
@@ -1753,6 +1837,8 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return .single(GfsDomain.gefswave025_ensemble_mean, VariableOrSpread<GfsWaveVariable>.self)
         case .geosphere_arome_austria:
             return .single(GeoSphereDomain.arome_austria, GeoSphereVariable.self)
+        case .geosphere_claef_austria:
+            return .single(GeoSphereDomain.claef_austria, GeoSphereClaefVariable.self)
         case .chmi_aladin_cz_1km:
             return .single(ChmiDomain.aladin_cz_1km, ChmiSurfaceVariable.self)
         case .chmi_aladin_central_europe_2km:
@@ -1769,7 +1855,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         case .air_quality_best_match:
             return .init(
                 primary: [
-                    .mixedBeforeDerivation(.init(
+                    .mixedBeforeDerivation(SameVariableReaderGroup(
                         domains: [
                             CamsDomain.cams_global,
                             .cams_global_greenhouse_gases,
@@ -1788,7 +1874,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         case .cams_global:
             return .init(
                 primary: [
-                    .mixedBeforeDerivation(.init(
+                    .mixedBeforeDerivation(SameVariableReaderGroup(
                         domains: [CamsDomain.cams_global, .cams_global_greenhouse_gases],
                         variableType: CamsVariable.self,
                         derivationDomain: CamsDomain.cams_global
@@ -1800,7 +1886,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         case .cams_europe:
             return .init(
                 primary: [
-                    .mixedBeforeDerivation(.init(
+                    .mixedBeforeDerivation(SameVariableReaderGroup(
                         domains: [
                             CamsDomain.cams_europe,
                             .cams_europe_reanalysis_interim,
@@ -1819,7 +1905,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return .multipleWithPrecipitationProbability([
                 .domain(EcmwfDomain.ifs025, EcmwfIfsVariable.self),
                 .domain(EcmwfEcpdsDomain.ifs, EcmwfEcdpsIfsVariable.self),
-                .domain(GeoSphereDomain.arome_austria, GeoSphereVariable.self)
+                .domain(GeoSphereDomain.claef_austria, GeoSphereClaefVariable.self)
             ], precipitationProb: EcmwfDomain.ifs025_ensemble)
         default:
             return nil
@@ -1837,6 +1923,8 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return .icon_eu_eps
         case .icon_d2:
             return .icon_d2_eps
+        case .ecmwf_ifs01:
+            return .ecmwf_ifs01_ensemble
         case .ecmwf_ifs025:
             return .ecmwf_ifs025_ensemble
         case .ecmwf_aifs025:
@@ -1858,13 +1946,19 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         }
     }
     
-    static func hourlyToMulti(_ readers: Array<any GenericReaderProtocol>) -> ForecastReaderResult? {
-        guard readers.count > 0 else {
-            return nil
-        }
-        let hourlyReader = GenericReaderMulti<ForecastVariable>(reader: readers)
-        let daily = DailyReaderConverter<GenericReaderMulti<ForecastVariable>, ForecastVariableDaily>(reader: hourlyReader)
-        return (hourlyReader, daily, nil, nil)
+    /// Derive native daily values per source before filling gaps from lower-priority sources.
+    static func makeDailyReaders<Domain: GenericDomain, Variable: GenericVariable>(domains: [Domain], variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> ForecastReaderResult {
+        var elevation = elevation
+        let readers: [any GenericReaderOptionalProtocol<ForecastVariableDaily>] = try await domains.reversed().asyncCompactMap { domain -> (any GenericReaderOptionalProtocol<ForecastVariableDaily>)? in
+            guard let reader = try await domain.makeDerivedDaily(variableType: variableType, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else { return nil }
+            if elevation.isNaN {
+                elevation = reader.modelElevation.numeric
+            }
+            return reader
+        }.reversed()
+        guard !readers.isEmpty else { return (nil, nil, nil, nil) }
+        let daily = GenericReaderMultiSameType<ForecastVariableDaily>(reader: readers, prefetchAllReaders: true)
+        return (nil, daily, nil, nil)
     }
 
     static func hourlyToMultiSameType(
@@ -1886,6 +1980,35 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         return hourlyToMultiSameType(readers.compactMap { $0 }, prefetchAllReaders: prefetchAllReaders)
     }
 
+    // best_match may change its model selection over time, so native ICON intentionally takes priority here.
+    // Keep these storage pairs separate from the probability and quarter-hourly companions in best_match.
+    private static func makeBestMatchIconReader(
+        domain: IconDomains, native: IconNativeDomains,
+        lat: Float, lon: Float, elevation: Float,
+        mode: GridSelectionMode, options: GenericReaderOptions
+    ) async throws -> (any GenericReaderOptionalProtocol<ForecastVariable>)? {
+        let primary: [DomainReaderMapping.Source]
+        if let nativeGrid = try? await native.load() {
+            primary = [.domain(domain, IconVariable.self), .domain(nativeGrid, IconVariable.self)]
+        } else {
+            primary = [.domain(domain, IconVariable.self)]
+        }
+        let forecast = try await DomainReaderMapping.makeDomainReaders(sources: primary, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+        guard !forecast.readers.isEmpty else {
+            if let error = forecast.unavailableRun { throw error }
+            return nil
+        }
+        var secondary: [DomainReaderMapping.Source] = []
+        if let modelLevel = native.modelLevelDomain {
+            if let modelLevelGrid = try? await modelLevel.load() {
+                secondary.append(.domain(modelLevelGrid, IconModelLevelVariable.self))
+            }
+        }
+        let supplemental = try await DomainReaderMapping.makeDomainReaders(sources: secondary, lat: lat, lon: lon, elevation: forecast.elevation, mode: mode, options: options)
+        let readers = forecast.readers + supplemental.readers
+        return GenericReaderMultiSameType<ForecastVariable>(reader: readers, prefetchAllReaders: true, smoothTransitions: false)
+    }
+
     func getReaders(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions, biasCorrection: Bool, include15Min: Bool) async throws -> ForecastReaderResult? {
         if let d = try await getDomainAndVariable(include15Min: include15Min) {
             return try await d.getReaders(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
@@ -1894,7 +2017,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
         switch self {
         case .marine_best_match:
             let lastRunAvailabilityTime = try await MfWaveDomain.mfwave
-                .getMetaJson(client: options.httpClient, logger: options.logger)?
+                .getMetaJson()?
                 .lastRunAvailabilityTime
             var sources: [DomainReaderMapping.Source] = [
                 .domain(MfWaveDomain.mfcurrents, MfCurrentVariable.self),
@@ -1913,31 +2036,6 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 options: options
             )
         case .best_match:
-            // best_match may change its model selection over time, so native ICON intentionally takes priority here.
-            // Keep these storage pairs separate from the probability and quarter-hourly companions below.
-            func makeReader(domain: IconDomains, native: IconNativeDomains) async throws -> (any GenericReaderOptionalProtocol<ForecastVariable>)? {
-                let primary: [DomainReaderMapping.Source]
-                if let nativeGrid = try? await native.load() {
-                   primary  = [.domain(domain, IconVariable.self), .domain(nativeGrid, IconVariable.self)]
-                } else {
-                    primary  = [.domain(domain, IconVariable.self)]
-                }
-                let forecast = try await DomainReaderMapping.makeDomainReaders(sources: primary, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-                guard !forecast.readers.isEmpty else {
-                    if let error = forecast.unavailableRun { throw error }
-                    return nil
-                }
-                var secondary: [DomainReaderMapping.Source] = []
-                if let modelLevel = native.modelLevelDomain {
-                    if let modelLevelGrid = try? await modelLevel.load() {
-                        secondary.append(.domain(modelLevelGrid, IconModelLevelVariable.self))
-                    }
-                }
-                let supplemental = try await DomainReaderMapping.makeDomainReaders(sources: secondary, lat: lat, lon: lon, elevation: forecast.elevation, mode: mode, options: options)
-                let readers = forecast.readers + supplemental.readers
-                return GenericReaderMultiSameType<ForecastVariable>(reader: readers, prefetchAllReaders: true, smoothTransitions: false)
-            }
-
             let gfsProbabilites = try await ProbabilityReader.makeGfsReader(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
             let iconProbabilities = try await ProbabilityReader.makeIconReader(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
             let ifsProbabilities = try await ProbabilityReader.makeEcmwfReader(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
@@ -1949,8 +2047,8 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 ).getReaders(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
 
             // do not fail a request because people did not synchronize icon-native grid.bin file in the best_match branch
-            let icon = try await makeReader(domain: .icon, native: .iconNative)
-                
+            let icon = try await Self.makeBestMatchIconReader(domain: .icon, native: .iconNative, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+
             guard
                 let gfs = gfsForecast?.hourly,
                 let gfsUvIndex = try await GfsDomain.gfs013.makeDerivedHourly(variableType: GfsUvIndexVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options),
@@ -1961,8 +2059,15 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             }
             // For Netherlands and Belgium use KNMI, IFS and ICON
             if (49.35..<53.79).contains(lat), (2.19..<7.66).contains(lon), let knmiNetherlands = try await KnmiDomain.harmonie_arome_netherlands.makeDerivedHourly(variableType: KnmiVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) {
-                let iconEu = try await makeReader(domain: .iconEu, native: .iconEuNative)
-                let iconD2 = try await makeReader(domain: .iconD2, native: .iconD2Native)
+                let iconEu = try await Self.makeBestMatchIconReader(domain: .iconEu, native: .iconEuNative, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+                let iconD2 = try await Self.makeBestMatchIconReader(domain: .iconD2, native: .iconD2Native, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+                let ruc: ForecastReaderResult?
+                do {
+                    ruc = try await Self.dwd_icon_d2_ruc_native.getDomainAndVariable()?
+                        .getReaders(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+                } catch IconNativeDomainError.missingGridArtifact, ForecastApiError.modelRunUnavailable {
+                    ruc = nil
+                }
                 return MultiDomains.hourlyToMultiSameType([
                     iconProbabilities.asOptionalReader,
                     ifsProbabilities?.asOptionalReader,
@@ -1970,6 +2075,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                     icon,
                     iconEu,
                     iconD2,
+                    ruc?.hourly,
                     ifs025,
                     ifsHres,
                     knmiNetherlands
@@ -1994,9 +2100,16 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 return try await mapping.getReaders(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
             }
             // If Icon-d2 is available, use icon domains
-            if let iconD2 = try await makeReader(domain: .iconD2, native: .iconD2Native),
-               let iconD2_15min = try await makeReader(domain: .iconD2_15min, native: .iconD2Native15min) {
-                let iconEu = try await makeReader(domain: .iconEu, native: .iconEuNative)
+            if let iconD2 = try await Self.makeBestMatchIconReader(domain: .iconD2, native: .iconD2Native, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options),
+               let iconD2_15min = try await Self.makeBestMatchIconReader(domain: .iconD2_15min, native: .iconD2Native15min, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) {
+                let iconEu = try await Self.makeBestMatchIconReader(domain: .iconEu, native: .iconEuNative, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+                let ruc: ForecastReaderResult?
+                do {
+                    ruc = try await Self.dwd_icon_d2_ruc_native.getDomainAndVariable()?
+                        .getReaders(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+                } catch IconNativeDomainError.missingGridArtifact, ForecastApiError.modelRunUnavailable {
+                    ruc = nil
+                }
                 return MultiDomains.hourlyToMultiSameType([
                     ifsProbabilities?.asOptionalReader,
                     iconProbabilities.asOptionalReader,
@@ -2005,7 +2118,8 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                     icon,
                     iconEu,
                     iconD2,
-                    include15Min ? iconD2_15min : nil
+                    include15Min ? iconD2_15min : nil,
+                    ruc?.hourly
                 ])
             }
             // For western europe, use arome models
@@ -2041,7 +2155,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             }
             // For Northern Europe and Iceland use DMI Harmonie
             if (44..<66).contains(lat), let dmiEurope = try await DmiDomain.harmonie_arome_europe.makeDerivedHourly(variableType: DmiVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) {
-                let iconEu = try await makeReader(domain: .iconEu, native: .iconEuNative)
+                let iconEu = try await Self.makeBestMatchIconReader(domain: .iconEu, native: .iconEuNative, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
                 return MultiDomains.hourlyToMultiSameType([
                     iconProbabilities.asOptionalReader,
                     gfsProbabilites?.asOptionalReader,
@@ -2090,7 +2204,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             }
 
             // Remaining eastern europe
-            if let iconEu = try await makeReader(domain: .iconEu, native: .iconEuNative) {
+            if let iconEu = try await Self.makeBestMatchIconReader(domain: .iconEu, native: .iconEuNative, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) {
                 return MultiDomains.hourlyToMultiSameType([
                     gfsProbabilites?.asOptionalReader,
                     ifsProbabilities?.asOptionalReader,
@@ -2118,14 +2232,14 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             let seas5Domain: EcmwfSeasDomain = isEnsembleMean ? .seas5_ensemble_mean : .seas5
             let seas5DailyDomain: EcmwfSeasDomain = isEnsembleMean ? .seas5_daily_ensemble_mean : .seas5_daily
             
-            let seas5daily = try await VariableDailyDeriver<GenericReaderCached<EcmwfSeasDomain, EcmwfSeasVariableDailySingleLevel>>(reader: GenericReaderCached<EcmwfSeasDomain, EcmwfSeasVariableDailySingleLevel>(reader: GenericReader<EcmwfSeasDomain, EcmwfSeasVariableDailySingleLevel>(domain: seas5DailyDomain, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!), options: options)
+            let seas5daily = try await seas5DailyDomain.makeDerivedDaily(variableType: EcmwfSeasVariableDailySingleLevel.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
             
-            let seas6hourly = try await seas5Domain.makeHourlyDeriverCached(variableType: VariableOrSpread<EcmwfSeasVariableSingleLevel>.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
+            let seas6hourly = try await seas5Domain.makeDerivedHourly(variableType: VariableOrSpread<EcmwfSeasVariableSingleLevel>.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
             
             let seas6hourlyToDaily = seas6hourly.makeDailyAggregator()
             let seas6monthly = try await EcmwfSeasDomain.seas5_monthly.makeMonthlyDeriverCached(variableType: EcmwfSeasVariableMonthly.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
             
-            let ec46hourly = try await ec46Domain.makeHourlyDeriverCached(variableType: EcmwfEC46Variable6Hourly.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
+            let ec46hourly = try await ec46Domain.makeDerivedHourly(variableType: EcmwfEC46Variable6Hourly.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
             
             let ec46hourlyToDaily = ec46hourly.makeDailyAggregator()
             
@@ -2139,8 +2253,8 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             let seas5Domain: EcmwfSeasDomain = isEnsembleMean ? .seas5_ensemble_mean : .seas5
             let seas5DailyDomain: EcmwfSeasDomain = isEnsembleMean ? .seas5_daily_ensemble_mean : .seas5_daily
             
-            let seas5daily = try await VariableDailyDeriver<GenericReaderCached<EcmwfSeasDomain, EcmwfSeasVariableDailySingleLevel>>(reader: GenericReaderCached<EcmwfSeasDomain, EcmwfSeasVariableDailySingleLevel>(reader: GenericReader<EcmwfSeasDomain, EcmwfSeasVariableDailySingleLevel>(domain: seas5DailyDomain, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!), options: options)
-            let seas6hourly = try await seas5Domain.makeHourlyDeriverCached(variableType: VariableOrSpread<EcmwfSeasVariableSingleLevel>.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
+            let seas5daily = try await seas5DailyDomain.makeDerivedDaily(variableType: EcmwfSeasVariableDailySingleLevel.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
+            let seas6hourly = try await seas5Domain.makeDerivedHourly(variableType: VariableOrSpread<EcmwfSeasVariableSingleLevel>.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
             let seas6hourlyToDaily = seas6hourly.makeDailyAggregator()
             
             let seas6monthly = try await EcmwfSeasDomain.seas5_monthly.makeMonthlyDeriverCached(variableType: EcmwfSeasVariableMonthly.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
@@ -2151,7 +2265,7 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             let isEnsembleMean = self == .ecmwf_ec46_ensemble_mean
             let ec46Domain: EcmwfSeasDomain = isEnsembleMean ? .ec46_ensemble_mean : .ec46
             
-            let ec46hourly = try await ec46Domain.makeHourlyDeriverCached(variableType: VariableOrSpread<EcmwfEC46Variable6Hourly>.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
+            let ec46hourly = try await ec46Domain.makeDerivedHourly(variableType: VariableOrSpread<EcmwfEC46Variable6Hourly>.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
             let ec46hourlyToDaily = ec46hourly.makeDailyAggregator()
             let ec46weekly = try await EcmwfSeasDomain.ec46_weekly.makeWeeklyDeriverCached(variableType: EcmwfEC46VariableWeekly.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
             
@@ -2179,43 +2293,22 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             let reader = try await Cmip6Domain.NICAM16_8S.makeReader(biasCorrection: biasCorrection, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
             return (nil, GenericReaderMulti<ForecastVariableDaily>(reader: [reader]), nil, nil)
             
-        case .flood_best_match:
-            guard let reader = try await GloFasMixer(domains: [.seasonal, .consolidated, .intermediate, .forecast], lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
-                return (nil, nil, nil, nil)
-            }
-            return (nil, GenericReaderMulti<ForecastVariableDaily>(reader: [reader]), nil, nil)
+        case .flood_best_match, .seamless_v4:
+            return try await Self.makeDailyReaders(domains: [GloFasDomain.seasonal, .consolidated, .intermediate, .forecast], variableType: GloFasVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         case .seamless_v3:
-            guard let reader = try await GloFasMixer(domains: [.seasonalv3, .consolidatedv3, .intermediatev3, .forecastv3], lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
-                return (nil, nil, nil, nil)
-            }
-            return (nil, GenericReaderMulti<ForecastVariableDaily>(reader: [reader]), nil, nil)
+            return try await Self.makeDailyReaders(domains: [GloFasDomain.seasonalv3, .consolidatedv3, .intermediatev3, .forecastv3], variableType: GloFasVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         case .forecast_v3:
-            guard let reader = try await GloFasMixer(domains: [.seasonalv3, .intermediatev3, .forecastv3], lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
-                return (nil, nil, nil, nil)
-            }
-            return (nil, GenericReaderMulti<ForecastVariableDaily>(reader: [reader]), nil, nil)
+            return try await Self.makeDailyReaders(domains: [GloFasDomain.seasonalv3, .intermediatev3, .forecastv3], variableType: GloFasVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         case .consolidated_v3:
-            guard let reader = try await GloFasMixer(domains: [.consolidatedv3], lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
-                return (nil, nil, nil, nil)
-            }
-            return (nil, GenericReaderMulti<ForecastVariableDaily>(reader: [reader]), nil, nil)
-        case .seamless_v4:
-            guard let reader = try await GloFasMixer(domains: [.seasonal, .consolidated, .intermediate, .forecast], lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
-                return (nil, nil, nil, nil)
-            }
-            return (nil, GenericReaderMulti<ForecastVariableDaily>(reader: [reader]), nil, nil)
+            return try await Self.makeDailyReaders(domains: [GloFasDomain.consolidatedv3], variableType: GloFasVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         case .forecast_v4:
-            guard let reader = try await GloFasMixer(domains: [.seasonal, .intermediate, .forecast], lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
-                return (nil, nil, nil, nil)
-            }
-            return (nil, GenericReaderMulti<ForecastVariableDaily>(reader: [reader]), nil, nil)
+            return try await Self.makeDailyReaders(domains: [GloFasDomain.seasonal, .intermediate, .forecast], variableType: GloFasVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         case .consolidated_v4:
-            guard let reader = try await GloFasMixer(domains: [.consolidated], lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
-                return (nil, nil, nil, nil)
-            }
-            return (nil, GenericReaderMulti<ForecastVariableDaily>(reader: [reader]), nil, nil)
-            
+            return try await Self.makeDailyReaders(domains: [GloFasDomain.consolidated], variableType: GloFasVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         case .satellite_radiation_seamless:
+            if lon < -37.5 { // GOES-East at 75°W; midpoint with MSG at 0°
+                return try await GoesDomain.goes19.makeGenericHourlyDaily(variableType: GoesVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+            }
             if (-20..<60).contains(lon) { // DWD MTG on 0°
                 return try await DwdSisDomain.europe_africa_v4.makeGenericHourlyDaily(variableType: DwdSisVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
             }
@@ -2226,40 +2319,22 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
                 return try await EumetsatLsaSafDomain.iodc.makeGenericHourlyDaily(variableType: EumetsatLsaSafVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
             }
             if (90...).contains(lon) { // Himawari on 140°
-                let reader = try await JaxaHimawariDomain.himawari_10min.makeHourlyDeriverCached(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-                let reader70e = try await JaxaHimawariDomain.himawari_70e_10min.makeHourlyDeriverCached(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+                let reader = try await JaxaHimawariDomain.himawari_10min.makeDerivedHourly(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+                let reader70e = try await JaxaHimawariDomain.himawari_70e_10min.makeDerivedHourly(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
                 let hourly = GenericReaderMultiSameType<ForecastVariable>(reader: [reader, reader70e].compactMap({$0}))
                 return (hourly, hourly.makeDailyAggregator(), nil, nil)
             }
             return (nil, nil, nil, nil)
         case .jma_jaxa_himawari:
-            let reader = try await JaxaHimawariDomain.himawari_10min.makeHourlyDeriverCached(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-              let redaer70e = try await JaxaHimawariDomain.himawari_70e_10min.makeHourlyDeriverCached(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+            let reader = try await JaxaHimawariDomain.himawari_10min.makeDerivedHourly(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+              let redaer70e = try await JaxaHimawariDomain.himawari_70e_10min.makeDerivedHourly(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
             let hourly = GenericReaderMultiSameType<ForecastVariable>(reader: [reader, redaer70e].compactMap({$0}))
             return (hourly, hourly.makeDailyAggregator(), nil, nil)
-            
-//        case .ncep_hgefs025_ensemble_mean:
-//            return try await GfsGraphCastDomain.hgefs025_ensemble_mean.makeGenericHourlyDaily(variableType: VariableOrSpread<GfsGraphCastVariable>.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-//        case .gfs_graphcast025, .ncep_gfs_graphcast025:
-//            return try await GfsGraphCastDomain.graphcast025.makeGenericHourlyDaily(variableType: VariableOrSpread<GfsGraphCastVariable>.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-//        case .ncep_aigefs025:
-//            return try await GfsGraphCastDomain.aigefs025.makeGenericHourlyDaily(variableType: VariableOrSpread<GfsGraphCastVariable>.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-//        case .ncep_aigefs025_ensemble_mean:
-//            return try await GfsGraphCastDomain.aigefs025_ensemble_mean.makeGenericHourlyDaily(variableType: VariableOrSpread<GfsGraphCastVariable>.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-//        case .ncep_aigfs025:
-//            // Use precipitation_probability from AIGEFS
-//            guard
-//                let aigfs = try await GenericReader<GfsGraphCastDomain, VariableOrSpread<GfsGraphCastVariable>>(domain: .aigfs025, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options),
-//                let prob: any GenericReaderProtocol = try await ProbabilityReader.makeAigefsReader(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
-//                return nil
-//            }
-//            let hourly = GenericReaderMulti<ForecastVariable>(reader: [GenericReaderCached(reader: aigfs), prob])
-//            let daily = DailyReaderConverter<GenericReaderMulti<ForecastVariable>, ForecastVariableDaily>(reader: hourly)
-//            return (hourly, daily, nil, nil)
+        case .arpae_cosmo_seamless, .arpae_cosmo_2i, .arpae_cosmo_2i_ruc, .arpae_cosmo_5m:
+            throw ForecastApiError.generic(message: "ARPAE COSMO models are not available anymore")
         default:
-            return MultiDomains.hourlyToMulti(try await getReader(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options, include15Min: include15Min))
+            return nil
         }
-        
     }
     
     func getReaders(gridpoint: Int, options: GenericReaderOptions) async throws -> ForecastReaderResult {
@@ -2269,751 +2344,42 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
 
     /// Reuse the resolved mapping for every cell of a bounding-box request.
     func getReaders(gridpoint: Int, mapping: DomainReaderMapping?, options: GenericReaderOptions) async throws -> ForecastReaderResult {
-        
-        if let mapping {
-            guard let gridForBoundingBoxRequests = mapping.gridForBoundingBoxRequests else { return (nil, nil, nil, nil) }
-            let coordinate = gridForBoundingBoxRequests.grid.getCoordinates(gridpoint: gridpoint)
-            var unavailableRun: ForecastApiError?
-            let readers: [any GenericReaderOptionalProtocol<ForecastVariable>] = try await mapping.primary.asyncCompactMap { source in
-                do {
-                    switch source {
-                    case .domain(let domain, let variable):
-                        let position = domain.domainRegistry == gridForBoundingBoxRequests.domainRegistry ? gridpoint : domain.grid.findPoint(lat: coordinate.latitude, lon: coordinate.longitude)
-                        guard let position else { return nil }
-                        return try await domain.makeGenericHourlyDaily(variableType: variable, position: position, modelCoordinates: coordinate, options: options).hourly
-                    case .mixedBeforeDerivation(let group):
-                        return try await group.makeReader(lat: coordinate.latitude, lon: coordinate.longitude, elevation: .nan, mode: .nearest, options: options)?.reader
-                    }
-                } catch let error as ForecastApiError {
-                    guard case .modelRunUnavailable = error else { throw error }
-                    unavailableRun = unavailableRun ?? error
-                    return nil
-                }
-            }
-            if readers.isEmpty, let error = unavailableRun { throw error }
-            // Keep an empty reader so an unmapped output cell still produces null forecast columns.
-            let hourly = GenericReaderMultiSameType<ForecastVariable>(reader: readers, prefetchAllReaders: mapping.prefetchAllReaders, smoothTransitions: mapping.smoothTransitions)
-            return (hourly, hourly.makeDailyAggregator(), nil, nil)
-        }
-        
-        guard let readers: any GenericReaderProtocol = try await getReader(gridpoint: gridpoint, options: options) else {
+        guard let mapping,
+              let gridForBoundingBoxRequests = mapping.gridForBoundingBoxRequests else {
             return (nil, nil, nil, nil)
         }
-        let hourlyReader = GenericReaderMulti<ForecastVariable>(reader: [readers])
-        let daily = DailyReaderConverter<GenericReaderMulti<ForecastVariable>, ForecastVariableDaily>(reader: hourlyReader)
-        return (hourlyReader, daily, nil, nil)
-    }
-    
-    
-    /// Return the required readers for this domain configuration
-    /// Note: last reader has highes resolution data
-    func getReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions, include15Min: Bool) async throws -> [any GenericReaderProtocol] {
-        switch self {
-        case .best_match:
-            return [] // migrated
-        case .gfs_mix, .gfs_seamless, .ncep_seamless, .ncep_gfs_seamless,
-             .gfs_global, .ncep_gfs_global,
-             .gfs025, .ncep_gfs025,
-             .gfs013, .ncep_gfs013,
-             .gfs_hrrr, .ncep_hrrr_conus,
-             .ncep_hrrr_conus_15min,
-             .ncep_nam_conus:
-            return [] // migrated
-        case .gfs_graphcast025, .ncep_gfs_graphcast025:
-//            return try await GfsGraphCastReader(domain: .graphcast025, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options).flatMap({ [$0] }) ?? []
-            return []
-        case .ncep_aigfs025, .ncep_aigefs025_ensemble_mean:
-            /// Use precipitation_probability from AIGEFS
-//            return [
-//                try await ProbabilityReader.makeAigefsReader(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) as (any GenericReaderProtocol)?,
-//                try await GfsGraphCastReader(domain: .aigfs025, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-//            ].compactMap({ $0 })
-            return []
-        case .ncep_aigefs025:
-            return []
-//            return try await GfsGraphCastReader(domain: .aigefs025, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options).flatMap({ [$0] }) ?? []
-        case .ncep_hgefs025_ensemble_mean:
-            return []
-//            return try await GfsGraphCastReader(domain: .hgefs025_ensemble_mean, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options).flatMap({ [$0] }) ?? []
-        case .meteofrance_mix, .meteofrance_seamless,
-             .meteofrance_arpege_seamless, .arpege_seamless,
-             .meteofrance_arome_seamless, .arome_seamless,
-             .meteofrance_arpege_world, .arpege_world, .meteofrance_arpege_world025,
-             .meteofrance_arpege_europe, .arpege_europe,
-             .meteofrance_arome_france, .arome_france, .meteofrance_arome_france0025,
-             .meteofrance_arome_france_hd, .arome_france_hd,
-             .meteofrance_arome_france_15min,
-             .meteofrance_arome_france_hd_15min:
-            return [] // migrated
-        case .jma_mix, .jma_seamless, .jma_msm, .jma_msm_upper_level, .jms_gsm, .jma_gsm:
-            return [] // migrated
-        case .icon_seamless, .icon_mix, .dwd_icon_seamless:
-            return [] // migrated
-        case .icon_global, .dwd_icon_global, .dwd_icon:
-            return [] // migrated
-        case .icon_eu, .dwd_icon_eu:
-            return [] // migrated
-        case .icon_d2, .dwd_icon_d2:
-            return [] // migrated
-        case .dwd_icon_d2_15min:
-            return [] // migrated
-        case .dwd_icon_global_native_model_level, .dwd_icon_eu_native_model_level, .dwd_icon_d2_native_model_level,
-             .dwd_icon_global_native, .dwd_icon_eu_native, .dwd_icon_d2_native, .dwd_icon_d2_native_15min,
-             .dwd_icon_global_eps_native, .dwd_icon_eu_eps_native, .dwd_icon_d2_eps_native:
-            return [] // migrated
-        case .ecmwf_ifs04:
-            return [] // migrated
-        case .ecmwf_ifs025:
-            return [] // migrated
-        case .ecmwf_aifs025:
-            return [] // migrated
-        case .ecmwf_aifs025_single:
-            return [] // migrated
-        case .metno_nordic:
-            return [] // migrated
-        case .geosphere_arome_austria:
-            return [] // migrated
-        case .chmi_aladin_cz_1km:
-            return [] // migrated
-        case .chmi_aladin_central_europe_2km:
-            return [] // migrated
-        case .chmi_aladin_seamless:
-            return [] // migrated
-        case .gem_seamless, .cmc_gem_seamless:
-            return [] // migrated
-        case .gem_global, .cmc_gem_gdps:
-            return [] // migrated
-        case .gem_regional, .cmc_gem_rdps:
-            return [] // migrated
-        case .gem_hrdps_continental, .cmc_gem_hrdps:
-            return [] // migrated
-        case .gem_hrdps_west, .cmc_gem_hrdps_west:
-            return [] // migrated
-        case .archive_best_match:
-            return [] // migrated
-        case .era5_seamless, .copernicus_era5_seamless:
-            return [] // migrated
-        case .era5, .copernicus_era5:
-            return [] // migrated
-        case .era5_land, .copernicus_era5_land:
-            return [] // migrated
-        case .cerra, .copernicus_cerra:
-            return [] // migrated
-        case .ecmwf_ifs:
-            return [] // migrated
-        case .ecmwf_wam:
-            return [] // migrated
-        case .cma_grapes_global:
-            return [] // migrated
-        case .bom_access_global:
-            return [] // migrated
-        case .arpae_cosmo_seamless, .arpae_cosmo_2i, .arpae_cosmo_2i_ruc, .arpae_cosmo_5m:
-            throw ForecastApiError.generic(message: "ARPAE COSMO models are not available anymore")
-        case .knmi_harmonie_arome_europe:
-            return [] // migrated
-        case .knmi_harmonie_arome_netherlands:
-            return [] // migrated
-        case .dmi_harmonie_arome_europe:
-            return [] // migrated
-        case .knmi_seamless:
-            return [] // migrated
-        case .dmi_seamless:
-            return [] // migrated
-        case .metno_seamless:
-            return [] // migrated
-        case .ecmwf_ifs_analysis_long_window:
-            return [] // migrated
-        case .ecmwf_ifs_analysis:
-            return [] // migrated
-        case .ecmwf_ifs_long_window:
-            return [] // migrated
-        case .era5_ensemble, .copernicus_era5_ensemble:
-            return [] // migrated
-        case .ukmo_seamless:
-            return [] // migrated to upper level
-        case .ukmo_global_deterministic_10km:
-            return [] // migrated to upper level
-        case .ukmo_uk_deterministic_2km:
-            return [] // migrated to upper level
-        case .ncep_nbm_conus:
-            return [] // migrated
-        case .eumetsat_sarah3:
-            return [] // migrated to upper level
-        case .jma_jaxa_himawari:
-            return [] // migrated to upper level
-        case .jma_jaxa_mtg_fci:
-            return [] // migrated to upper level
-        case .eumetsat_lsa_saf_msg:
-            return [] // migrated to upper level
-        case .eumetsat_lsa_saf_iodc:
-            return [] // migrated to upper level
-        case .satellite_radiation_seamless:
-            return [] // migrated to upper level
-        case .kma_seamless, .kma_gdps, .kma_ldps:
-            return [] // migrated
-        case .italia_meteo_arpae_icon_2i:
-            return [] // migrated
-        case .meteoswiss_icon_ch1:
-            return [] // migrated
-        case .meteoswiss_icon_ch2:
-            return [] // migrated
-        case .meteoswiss_icon_seamless:
-            return [] // migrated
-        case .icon_seamless_eps, .dwd_icon_seamless_eps:
-            return [] // migrated
-        case .icon_global_eps, .dwd_icon_global_eps:
-            return [] // migrated
-        case .icon_eu_eps, .dwd_icon_eu_eps:
-            return [] // migrated
-        case .icon_d2_eps, .dwd_icon_d2_eps:
-            return [] // migrated
-        case .ecmwf_ifs025_ensemble:
-            return [] // migrated
-        case .ecmwf_aifs025_ensemble:
-            return [] // migrated
-        case .ncep_gefs025, .gfs05, .ncep_gefs05, .ncep_gefs_seamless:
-            return [] // migrated
-        case .gem_global_ensemble, .cmc_gem_geps:
-            return [] // migrated
-        case .bom_access_global_ensemble:
-            return [] // migrated
-        case .google_weathernext2_ensemble:
-            return [] // migrated
-        case .ukmo_global_ensemble_20km:
-            return [] // migrated
-        case .ukmo_uk_ensemble_2km:
-            return [] // migrated
-        case .meteoswiss_icon_ch1_ensemble:
-            return [] // migrated
-        case .meteoswiss_icon_ch2_ensemble:
-            return [] // migrated
-        case .ecmwf_seasonal_seamless:
-            return []
-        case .ecmwf_seas5:
-            return []
-        case .ecmwf_ec46:
-            return []
-        case .ecmwf_seasonal_ensemble_mean_seamless:
-            return []
-        case .ecmwf_seas5_ensemble_mean:
-            return []
-        case .ecmwf_ec46_ensemble_mean:
-            return []
-        case .marine_best_match:
-            return [] // migrated to the high-level generic branch
-        case .ewam, .dwd_ewam, .gwam, .dwd_gwam, .era5_ocean,
-             .ecmwf_wam025, .ecmwf_wam025_ensemble,
-             .meteofrance_wave, .meteofrance_currents,
-             .ncep_gfswave025, .ncep_gefswave025, .ncep_gfswave016:
-            return [] // migrated
-        case .air_quality_best_match:
-            return [] // migrated
-        case .cams_global:
-            return [] // migrated
-        case .cams_europe:
-            return [] // migrated
-        case .CMCC_CM2_VHR4, .FGOALS_f3_H, .HiRAM_SIT_HR, .MRI_AGCM3_2_S, .EC_Earth3P_HR, .MPI_ESM1_2_XR, .NICAM16_8S:
-            return []
-        case .flood_best_match, .seamless_v3, .forecast_v3, .consolidated_v3, .seamless_v4, .forecast_v4, .consolidated_v4:
-            return []
-        case .dwd_sis_europe_africa_v4:
-            return []
-        case .dwd_icon_eps_ensemble_mean_seamless, .dwd_icon_eps_ensemble_mean, .dwd_icon_eu_eps_ensemble_mean, .dwd_icon_d2_eps_ensemble_mean, .ecmwf_ifs025_ensemble_mean, .ecmwf_aifs025_ensemble_mean, .ncep_gefs025_ensemble_mean, .ncep_gefs05_ensemble_mean, .ncep_gefs_ensemble_mean_seamless, .cmc_gem_geps_ensemble_mean, .bom_access_global_ensemble_mean, .google_weathernext2_ensemble_mean, .ukmo_global_ensemble_mean_20km, .ukmo_uk_ensemble_mean_2km, .meteoswiss_icon_ch1_ensemble_mean, .meteoswiss_icon_ch2_ensemble_mean, .ecmwf_wam025_ensemble_mean, .ncep_gefswave025_ensemble_mean:
-            return [] // migrated
-        case .geosphere_seamless:
-            return  [] // migrated
-        case .ecmwf_ifs_europe_ensemble:
-            return  [] // migrated
-        case .ecmwf_ifs_europe_ensemble_mean:
-            return  [] // migrated
-        case .ecmwf_aifs_europe_ensemble:
-            return  [] // migrated
-        case .ecmwf_aifs_europe_ensemble_mean:
-            return  [] // migrated
+        let coordinate = gridForBoundingBoxRequests.grid.getCoordinates(gridpoint: gridpoint)
+        var unavailableRun: ForecastApiError?
+        let readers: [any GenericReaderOptionalProtocol<ForecastVariable>] = try await mapping.primary.asyncCompactMap { source in
+            do {
+                switch source {
+                case .domain(let domain, let variable):
+                    let position = domain.domainRegistry == gridForBoundingBoxRequests.domainRegistry ? gridpoint : domain.grid.findPoint(lat: coordinate.latitude, lon: coordinate.longitude)
+                    guard let position else { return nil }
+                    return try await domain.makeDerivedHourly(variableType: variable, position: position, modelCoordinates: coordinate, options: options)
+                case .mixedBeforeDerivation(let group):
+                    return try await group.makeReader(selection: .outputGridCell(latitude: coordinate.latitude, longitude: coordinate.longitude), elevation: .nan, options: options)?.reader
+                }
+            } catch let error as ForecastApiError {
+                guard case .modelRunUnavailable = error else { throw error }
+                unavailableRun = unavailableRun ?? error
+                return nil
+            }
         }
+        if readers.isEmpty, let error = unavailableRun { throw error }
+        // Keep an empty reader so an unmapped output cell still produces null forecast columns.
+        let hourly = GenericReaderMultiSameType<ForecastVariable>(reader: readers, prefetchAllReaders: mapping.prefetchAllReaders, smoothTransitions: mapping.smoothTransitions)
+        return (hourly, hourly.makeDailyAggregator(), nil, nil)
     }
 
     func genericDomain() async throws -> (any GenericDomain)? {
-        genericDomain(mapping: try await getDomainAndVariable())
-    }
-
-    func genericDomain(mapping: DomainReaderMapping?) -> (any GenericDomain)? {
-        if let mapping {
-            return mapping.singleDomain
-        }
-        
-        switch self {
-        case .gfs025, .ncep_gfs025:
-            return GfsDomain.gfs025
-        case .gfs013, .ncep_gfs013:
-            return GfsDomain.gfs013
-        case .gfs_hrrr, .ncep_hrrr_conus:
-            return GfsDomain.hrrr_conus
-        case .ncep_hrrr_conus_15min:
-            return GfsDomain.hrrr_conus_15min
-        case .ncep_nam_conus:
-            return GfsDomain.nam_conus
-        case .gfs_graphcast025, .ncep_gfs_graphcast025:
-            return GfsGraphCastDomain.graphcast025
-        case .ncep_aigfs025:
-            return GfsGraphCastDomain.aigfs025
-        case .ncep_aigefs025_ensemble_mean:
-            return GfsGraphCastDomain.aigefs025_ensemble_mean
-        case .ncep_aigefs025:
-            return GfsGraphCastDomain.aigefs025
-        case .ncep_hgefs025_ensemble_mean:
-            return GfsGraphCastDomain.hgefs025_ensemble_mean
-        case .meteofrance_arpege_world, .arpege_world, .meteofrance_arpege_world025,
-             .meteofrance_arpege_europe, .arpege_europe,
-             .meteofrance_arome_france, .arome_france, .meteofrance_arome_france0025,
-             .meteofrance_arome_france_hd, .arome_france_hd:
-            return nil // migrated
-        case .icon_global, .dwd_icon_global, .dwd_icon:
-            return nil // migrated
-        case .icon_eu, .dwd_icon_eu:
-            return nil // migrated
-        case .icon_d2, .dwd_icon_d2:
-            return nil // migrated
-        case .dwd_icon_d2_15min:
-            return nil // migrated
-        case .dwd_icon_global_native_model_level, .dwd_icon_eu_native_model_level, .dwd_icon_d2_native_model_level,
-             .dwd_icon_global_native, .dwd_icon_eu_native, .dwd_icon_d2_native, .dwd_icon_d2_native_15min,
-             .dwd_icon_global_eps_native, .dwd_icon_eu_eps_native, .dwd_icon_d2_eps_native:
-            return nil // migrated
-        case .ecmwf_ifs04:
-            return nil // migrated
-        case .ecmwf_ifs025:
-            return nil // migrated
-        case .ecmwf_aifs025:
-            return nil // migrated
-        case .metno_nordic:
-            return nil // migrated
-        case .geosphere_arome_austria:
-            return GeoSphereDomain.arome_austria
-        case .chmi_aladin_cz_1km:
-            return ChmiDomain.aladin_cz_1km
-        case .chmi_aladin_central_europe_2km:
-            return ChmiDomain.aladin_central_europe_2km
-        case .chmi_aladin_seamless: 
-            return nil
-        case .gem_global, .cmc_gem_gdps:
-            return nil // migrated
-        case .gem_regional, .cmc_gem_rdps:
-            return nil // migrated
-        case .gem_hrdps_continental, .cmc_gem_hrdps:
-            return nil // migrated
-        case .gem_hrdps_west, .cmc_gem_hrdps_west:
-            return nil // migrated
-        case .era5, .copernicus_era5:
-            return nil // migrated
-        case .era5_land, .copernicus_era5_land:
-            return nil // migrated
-        case .cerra, .copernicus_cerra:
-            return nil // migrated
-        case .ecmwf_ifs:
-            return nil // migrated
-        case .ecmwf_wam:
-            return nil // migrated
-        case .cma_grapes_global:
-            return nil // migrated
-        case .bom_access_global:
-            return nil // migrated
-        case .google_weathernext2_ensemble:
-            return WeatherNextDomain.weathernext_global
-        case .google_weathernext2_ensemble_mean:
-            return WeatherNextDomain.weathernext_global_ensemble_mean
-        case .best_match:
-            return nil
-        case .gfs_seamless, .gfs_mix, .ncep_seamless, .ncep_gfs_seamless:
-            return nil
-        case .gfs_global, .ncep_gfs_global:
-            return nil
-        case .ncep_nbm_conus:
-            return NbmDomain.nbm_conus
-        case .meteofrance_seamless, .meteofrance_mix,
-             .meteofrance_arpege_seamless, .arpege_seamless,
-             .meteofrance_arome_seamless, .arome_seamless,
-             .meteofrance_arome_france_hd_15min,
-             .meteofrance_arome_france_15min:
-            return nil // migrated
-        case .jma_seamless, .jma_mix, .jma_msm, .jma_msm_upper_level, .jms_gsm, .jma_gsm:
-            return nil // migrated
-        case .gem_seamless, .cmc_gem_seamless:
-            return nil
-        case .icon_seamless, .icon_mix, .dwd_icon_seamless:
-            return nil
-        case .ecmwf_aifs025_single:
-            return nil // migrated
-        case .archive_best_match:
-            return nil // migrated
-        case .era5_seamless, .copernicus_era5_seamless:
-            return nil // migrated
-        case .era5_ensemble, .copernicus_era5_ensemble:
-            return nil // migrated
-        case .ecmwf_ifs_analysis:
-            return nil // migrated
-        case .ecmwf_ifs_analysis_long_window:
-            return nil // migrated
-        case .ecmwf_ifs_long_window:
-            return nil // migrated
-        case .arpae_cosmo_seamless:
-            return nil
-        case .arpae_cosmo_2i:
-            return nil
-        case .arpae_cosmo_2i_ruc:
-            return nil
-        case .arpae_cosmo_5m:
-            return nil
-        case .knmi_harmonie_arome_europe:
-            return nil // migrated
-        case .knmi_harmonie_arome_netherlands:
-            return nil // migrated
-        case .dmi_harmonie_arome_europe:
-            return nil // migrated
-        case .knmi_seamless:
-            return nil // migrated
-        case .dmi_seamless:
-            return nil // migrated
-        case .metno_seamless:
-            return nil // migrated
-        case .ukmo_seamless:
-            return nil // migrated
-        case .ukmo_global_deterministic_10km:
-            return nil // migrated
-        case .ukmo_uk_deterministic_2km:
-            return nil // migrated
-        case .satellite_radiation_seamless:
-            return nil
-        case .eumetsat_sarah3:
-            return nil
-        case .eumetsat_lsa_saf_msg:
-            return nil
-        case .eumetsat_lsa_saf_iodc:
-            return nil
-        case .jma_jaxa_himawari:
-            return nil
-        case .jma_jaxa_mtg_fci:
-            return nil
-        case .kma_seamless, .kma_gdps, .kma_ldps:
-            return nil // migrated
-        case .italia_meteo_arpae_icon_2i:
-            return nil // migrated
-        case .meteoswiss_icon_ch1:
-            return MeteoSwissDomain.icon_ch1
-        case .meteoswiss_icon_ch2:
-            return MeteoSwissDomain.icon_ch2
-        case .meteoswiss_icon_seamless:
-            return nil
-        case .gfs05:
-            return nil
-        case .icon_seamless_eps, .dwd_icon_seamless_eps:
-            return nil
-        case .icon_global_eps, .dwd_icon_global_eps:
-            return nil
-        case .icon_eu_eps, .dwd_icon_eu_eps:
-            return nil
-        case .icon_d2_eps, .dwd_icon_d2_eps:
-            return nil
-        case .ecmwf_ifs025_ensemble:
-            return nil // migrated
-        case .ecmwf_aifs025_ensemble:
-            return nil // migrated
-        case .gem_global_ensemble, .cmc_gem_geps:
-            return nil
-        case .bom_access_global_ensemble:
-            return nil
-        case .ncep_gefs_seamless:
-            return nil
-        case .ncep_gefs025:
-            return nil
-        case .ncep_gefs05:
-            return nil
-        case .ukmo_global_ensemble_20km:
-            return nil
-        case .ukmo_uk_ensemble_2km:
-            return nil
-        case .meteoswiss_icon_ch1_ensemble:
-            return nil
-        case .meteoswiss_icon_ch2_ensemble:
-            return nil
-        case .ecmwf_seasonal_seamless:
-            return nil
-        case .ecmwf_seas5:
-            return nil
-        case .ecmwf_ec46:
-            return nil
-        case .ecmwf_seasonal_ensemble_mean_seamless:
-            return nil
-        case .ecmwf_seas5_ensemble_mean:
-            return nil
-        case .ecmwf_ec46_ensemble_mean:
-            return nil
-        case .marine_best_match:
-            return nil
-        case .ewam, .dwd_ewam, .gwam, .dwd_gwam, .era5_ocean,
-             .ecmwf_wam025, .ecmwf_wam025_ensemble,
-             .ncep_gfswave025, .ncep_gfswave016, .ncep_gefswave025,
-             .meteofrance_wave, .meteofrance_currents:
-            return nil // migrated
-        case .air_quality_best_match:
-            return nil // migrated
-        case .cams_global:
-            return nil // migrated
-        case .cams_europe:
-            return nil // migrated
-        case .CMCC_CM2_VHR4, .FGOALS_f3_H, .HiRAM_SIT_HR, .MRI_AGCM3_2_S, .EC_Earth3P_HR, .MPI_ESM1_2_XR, .NICAM16_8S:
-            return nil
-        case .flood_best_match, .seamless_v3, .forecast_v3, .consolidated_v3, .seamless_v4, .forecast_v4, .consolidated_v4:
-            return nil
-        case .dwd_sis_europe_africa_v4:
-            return nil
-        case .dwd_icon_eps_ensemble_mean_seamless, .dwd_icon_eps_ensemble_mean, .dwd_icon_eu_eps_ensemble_mean, .dwd_icon_d2_eps_ensemble_mean, .ecmwf_ifs025_ensemble_mean, .ecmwf_aifs025_ensemble_mean, .ncep_gefs025_ensemble_mean, .ncep_gefs05_ensemble_mean, .ncep_gefs_ensemble_mean_seamless, .cmc_gem_geps_ensemble_mean, .bom_access_global_ensemble_mean, .ukmo_global_ensemble_mean_20km, .ukmo_uk_ensemble_mean_2km, .meteoswiss_icon_ch1_ensemble_mean, .meteoswiss_icon_ch2_ensemble_mean, .ecmwf_wam025_ensemble_mean, .ncep_gefswave025_ensemble_mean:
-            return nil // migrated
-        case .geosphere_seamless:
-            return nil // migrated
-        case .ecmwf_ifs_europe_ensemble:
-            return nil // migrated
-        case .ecmwf_ifs_europe_ensemble_mean:
-            return nil // migrated
-        case .ecmwf_aifs_europe_ensemble:
-            return nil // migrated
-        case .ecmwf_aifs_europe_ensemble_mean:
-            return nil // migrated
-        }
-    }
-
-    func getReader(gridpoint: Int, options: GenericReaderOptions) async throws -> (any GenericReaderProtocol)? {
-        switch self {
-        case .gfs025, .ncep_gfs025,
-             .gfs013, .ncep_gfs013,
-             .gfs_hrrr, .ncep_hrrr_conus,
-             .ncep_hrrr_conus_15min,
-             .ncep_nam_conus:
-            return nil // migrated
-        case .gfs_graphcast025, .ncep_gfs_graphcast025:
-            return nil // defined in the upper function
-        case .ncep_aigfs025:
-            return nil // defined in the upper function
-        case .ncep_aigefs025:
-            return nil // defined in the upper function
-        case .ncep_aigefs025_ensemble_mean:
-            return nil // defined in the upper function
-        case .ncep_hgefs025_ensemble_mean:
-            return nil // defined in the upper function
-        case .meteofrance_arpege_world, .arpege_world, .meteofrance_arpege_world025,
-             .meteofrance_arpege_europe, .arpege_europe,
-             .meteofrance_arome_france, .arome_france, .meteofrance_arome_france0025,
-             .meteofrance_arome_france_hd, .arome_france_hd,
-             .meteofrance_seamless, .meteofrance_mix,
-             .meteofrance_arpege_seamless, .arpege_seamless,
-             .meteofrance_arome_seamless, .arome_seamless,
-             .meteofrance_arome_france_hd_15min,
-             .meteofrance_arome_france_15min:
-            return nil // migrated
-        case .icon_global, .dwd_icon_global, .dwd_icon:
-            return nil // migrated
-        case .icon_eu, .dwd_icon_eu:
-            return nil // migrated
-        case .icon_d2, .dwd_icon_d2:
-            return nil // migrated
-        case .dwd_icon_d2_15min:
-            return nil // migrated
-        case .dwd_icon_global_native_model_level, .dwd_icon_eu_native_model_level, .dwd_icon_d2_native_model_level,
-             .dwd_icon_global_native, .dwd_icon_eu_native, .dwd_icon_d2_native, .dwd_icon_d2_native_15min,
-             .dwd_icon_global_eps_native, .dwd_icon_eu_eps_native, .dwd_icon_d2_eps_native:
-            return nil // migrated
-        case .ecmwf_ifs04:
-            return nil // migrated
-        case .ecmwf_ifs025:
-            return nil // migrated
-        case .ecmwf_aifs025:
-            return nil // migrated
-        case .metno_nordic:
-            return nil // migrated
-        case .geosphere_arome_austria:
-            return nil // migrated
-        case .chmi_aladin_cz_1km:
-            return nil // migrated
-        case .chmi_aladin_central_europe_2km:
-            return nil // migrated
-        case .chmi_aladin_seamless:
-            return nil //migrated
-        case .gem_global, .cmc_gem_gdps:
-            return nil // migrated
-        case .gem_regional, .cmc_gem_rdps:
-            return nil // migrated
-        case .gem_hrdps_continental, .cmc_gem_hrdps:
-            return nil // migrated
-        case .gem_hrdps_west, .cmc_gem_hrdps_west:
-            return nil // migrated
-        case .era5, .copernicus_era5:
-            return nil // migrated
-        case .era5_land, .copernicus_era5_land:
-            return nil // migrated
-        case .cerra, .copernicus_cerra:
-            return nil // migrated
-        case .ecmwf_ifs:
-            return nil // migrated
-        case .ecmwf_wam:
-            return nil // migrated
-        case .cma_grapes_global:
-            return nil // migrated
-        case .bom_access_global:
-            return nil // migrated
-        case .google_weathernext2_ensemble:
-            return nil // migrated
-        case .google_weathernext2_ensemble_mean:
-            return nil // migrated
-        case .arpae_cosmo_2i, .arpae_cosmo_2i_ruc, .arpae_cosmo_5m, .arpae_cosmo_seamless:
-            throw ForecastApiError.generic(message: "ARPAE COSMO models are not available anymore")
-        case .best_match:
-            return nil
-        case .gfs_seamless, .ncep_seamless, .gfs_mix, .ncep_gfs_seamless:
-            return nil
-        case .gfs_global, .ncep_gfs_global:
-            return nil
-        case .ncep_nbm_conus:
-            return nil // migrated
-        case .jma_seamless, .jma_mix, .jma_msm, .jma_msm_upper_level, .jms_gsm, .jma_gsm:
-            return nil // migrated
-        case .gem_seamless, .cmc_gem_seamless:
-            return nil
-        case .icon_seamless, .icon_mix, .dwd_icon_seamless:
-            return nil
-        case .ecmwf_aifs025_single:
-            return nil // migrated
-        case .archive_best_match:
-            return nil // migrated
-        case .era5_seamless, .copernicus_era5_seamless:
-            return nil // migrated
-        case .era5_ensemble, .copernicus_era5_ensemble:
-            return nil // migrated
-        case .ecmwf_ifs_analysis:
-            return nil // migrated
-        case .ecmwf_ifs_analysis_long_window:
-            return nil // migrated
-        case .ecmwf_ifs_long_window:
-            return nil // migrated
-        case .knmi_harmonie_arome_europe:
-            return nil // migrated
-        case .knmi_harmonie_arome_netherlands:
-            return nil // migrated
-        case .dmi_harmonie_arome_europe:
-            return nil // migrated
-        case .knmi_seamless:
-            return nil // migrated
-        case .dmi_seamless:
-            return nil // migrated
-        case .metno_seamless:
-            return nil // migrated
-        case .ukmo_seamless:
-            return nil // migrated
-        case .ukmo_global_deterministic_10km:
-            return nil // migrated
-        case .ukmo_uk_deterministic_2km:
-            return nil // migrated
-        case .satellite_radiation_seamless:
-            return nil
-        case .eumetsat_sarah3:
-            return nil
-        case .eumetsat_lsa_saf_msg:
-            return nil
-        case .eumetsat_lsa_saf_iodc:
-            return nil
-        case .jma_jaxa_himawari:
-            return nil
-        case .jma_jaxa_mtg_fci:
-            return nil
-        case .kma_seamless, .kma_gdps, .kma_ldps:
-            return nil // migrated
-        case .italia_meteo_arpae_icon_2i:
-            return nil // migrated
-        case .meteoswiss_icon_ch1:
-            return nil // migrated
-        case .meteoswiss_icon_ch2:
-            return nil // migrated
-        case .meteoswiss_icon_seamless:
-            return nil // migrated
-        case .gfs05:
-            return nil
-        case .icon_seamless_eps, .dwd_icon_seamless_eps:
-            return nil
-        case .icon_global_eps, .dwd_icon_global_eps:
-            return nil
-        case .icon_eu_eps, .dwd_icon_eu_eps:
-            return nil
-        case .icon_d2_eps, .dwd_icon_d2_eps:
-            return nil
-        case .ecmwf_ifs025_ensemble:
-            return nil // migrated
-        case .ecmwf_aifs025_ensemble:
-            return nil // migrated
-        case .gem_global_ensemble, .cmc_gem_geps:
-            return nil
-        case .bom_access_global_ensemble:
-            return nil
-        case .ncep_gefs_seamless:
-            return nil
-        case .ncep_gefs025:
-            return nil
-        case .ncep_gefs05:
-            return nil
-        case .ukmo_global_ensemble_20km:
-            return nil
-        case .ukmo_uk_ensemble_2km:
-            return nil
-        case .meteoswiss_icon_ch1_ensemble:
-            return nil
-        case .meteoswiss_icon_ch2_ensemble:
-            return nil
-        case .ecmwf_seasonal_seamless:
-            return nil
-        case .ecmwf_seas5:
-            return nil
-        case .ecmwf_ec46:
-            return nil
-        case .ecmwf_seasonal_ensemble_mean_seamless:
-            return nil
-        case .ecmwf_seas5_ensemble_mean:
-            return nil
-        case .ecmwf_ec46_ensemble_mean:
-            return nil
-        case .marine_best_match:
-            return nil
-        case .ewam, .dwd_ewam, .gwam, .dwd_gwam, .era5_ocean,
-             .ecmwf_wam025, .ecmwf_wam025_ensemble,
-             .ncep_gfswave025, .ncep_gfswave016, .ncep_gefswave025,
-             .meteofrance_wave, .meteofrance_currents:
-            return nil // migrated
-        case .air_quality_best_match:
-            return nil // migrated
-        case .cams_global:
-            return nil // migrated
-        case .cams_europe:
-            return nil // migrated
-        case .CMCC_CM2_VHR4, .FGOALS_f3_H, .HiRAM_SIT_HR, .MRI_AGCM3_2_S, .EC_Earth3P_HR, .MPI_ESM1_2_XR, .NICAM16_8S:
-            return nil
-        case .flood_best_match, .seamless_v3, .forecast_v3, .consolidated_v3, .seamless_v4, .forecast_v4, .consolidated_v4:
-            return nil
-        case .dwd_sis_europe_africa_v4:
-            return nil
-        case .dwd_icon_eps_ensemble_mean_seamless, .dwd_icon_eps_ensemble_mean, .dwd_icon_eu_eps_ensemble_mean, .dwd_icon_d2_eps_ensemble_mean, .ecmwf_ifs025_ensemble_mean, .ecmwf_aifs025_ensemble_mean, .ncep_gefs025_ensemble_mean, .ncep_gefs05_ensemble_mean, .ncep_gefs_ensemble_mean_seamless, .cmc_gem_geps_ensemble_mean, .bom_access_global_ensemble_mean, .ukmo_global_ensemble_mean_20km, .ukmo_uk_ensemble_mean_2km, .meteoswiss_icon_ch1_ensemble_mean, .meteoswiss_icon_ch2_ensemble_mean, .ecmwf_wam025_ensemble_mean, .ncep_gefswave025_ensemble_mean:
-            return nil // migrated
-        case .geosphere_seamless:
-            return nil // migrated
-        case .ecmwf_ifs_europe_ensemble:
-            return nil // migrated
-        case .ecmwf_ifs_europe_ensemble_mean:
-            return nil // migrated
-        case .ecmwf_aifs_europe_ensemble:
-            return nil // migrated
-        case .ecmwf_aifs_europe_ensemble_mean:
-            return nil // migrated
-        }
+        try await getDomainAndVariable()?.gridForBoundingBoxRequests
     }
 
     var countEnsembleMember: Int {
         switch self {
+        case .ncep_rrfs_conus_ensemble:
+            return NcepRrfsDomain.ncep_rrfs_conus_ensemble.countEnsembleMember
         case .icon_seamless_eps, .dwd_icon_seamless_eps:
             return IconDomains.iconEps.countEnsembleMember
         case .icon_global_eps, .dwd_icon_global_eps, .dwd_icon_global_eps_native:
@@ -3022,6 +2388,8 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return IconDomains.iconEuEps.countEnsembleMember
         case .icon_d2_eps, .dwd_icon_d2_eps, .dwd_icon_d2_eps_native:
             return IconDomains.iconD2Eps.countEnsembleMember
+        case .ecmwf_ifs01_ensemble:
+            return EcmwfDomain.ifs01_ensemble.countEnsembleMember
         case .ecmwf_ifs025_ensemble:
             return EcmwfDomain.ifs025_ensemble.countEnsembleMember
         case .ecmwf_aifs025_ensemble:
@@ -3052,6 +2420,8 @@ enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
             return MeteoSwissDomain.icon_ch2_ensemble.countEnsembleMember
         case .ecmwf_seasonal_seamless, .ecmwf_seas5, .ecmwf_ec46:
             return EcmwfSeasDomain.seas5.countEnsembleMember
+        case .ecmwf_wam01_ensemble:
+            return EcmwfDomain.wam01_ensemble.countEnsembleMember
         case .ecmwf_wam025_ensemble:
             return EcmwfDomain.wam025_ensemble.countEnsembleMember
         case .ncep_gefswave025:

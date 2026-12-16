@@ -72,10 +72,6 @@ enum CamsDomain: String, GenericDomain, CaseIterable {
         return domainRegistry
     }
 
-    var hasYearlyFiles: Bool {
-        return false
-    }
-
     var masterTimeRange: Range<Timestamp>? {
         return nil
     }
@@ -372,6 +368,14 @@ enum CamsVariable: String, CaseIterable, GenericVariable, GenericVariableMixable
             return ("nitrogen_monoxide", "no_conc", "no")
         case .sea_salt_aerosol:
             return ("pm10_sea_salt_dry", "pm10_ss_conc", nil)
+        }
+    }
+
+    func convertCamsEuropeForecastUnits(_ data: inout [Float]) {
+        // Use the target unit because ecCodes can report unknown source units.
+        // Convert mass concentrations from kg/m³ to µg/m³. Pollen is already in grains/m³.
+        if unit == .microgramsPerCubicMetre {
+            data.multiplyAdd(multiply: 1e9, add: 0)
         }
     }
 

@@ -52,6 +52,7 @@ struct GloFasDownloader: AsyncCommand {
     }
 
     func run(using context: CommandContext, signature: Signature) async throws {
+        let uploadQueues = await context.application.s3SyncManager.getQueues(bucketsOpt: signature.uploadS3Bucket)
         // let logger = context.application.logger
         let domain = try GloFasDomain.load(rawValue: signature.domain)
 
@@ -75,7 +76,7 @@ struct GloFasDownloader: AsyncCommand {
 
             let nConcurrent = signature.concurrent ?? 1
             let handles = try await downloadEnsembleForecast(application: context.application, domain: domain, run: run, skipFilesIfExisting: signature.skipExisting, createNetcdf: signature.createNetcdf, user: ftpuser, password: ftppassword, concurrent: nConcurrent)
-            try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadS3Bucket: signature.uploadS3Bucket, uploadS3OnlyProbabilities: false, compression: .pfor_delta2d_int16_logarithmic)
+            try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: uploadQueues, compression: .pfor_delta2d_int16_logarithmic)
         }
     }
 
@@ -278,15 +279,6 @@ enum GloFasDomain: String, GenericDomain, CaseIterable {
 
     var domainRegistryStatic: DomainRegistry? {
         return nil
-    }
-
-    var hasYearlyFiles: Bool {
-        switch self {
-        case .consolidated, .consolidatedv3:
-            return true
-        default:
-            return false
-        }
     }
 
     var masterTimeRange: Range<Timestamp>? {

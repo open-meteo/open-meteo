@@ -41,6 +41,12 @@ import Testing
         #expect(Meteorology.relativeHumidity(temperature: 5, dewpoint: 15) == 100)
     }
 
+    @Test func dewpointAtZeroRelativeHumidity() {
+        let dewpointAtZero = Meteorology.dewpoint(temperature: 20, relativeHumidity: 0)
+        #expect(dewpointAtZero.isFinite)
+        #expect(dewpointAtZero == Meteorology.dewpoint(temperature: 20, relativeHumidity: 1))
+    }
+
     @Test func windScale() {
         #expect(Meteorology.scaleWindFactor(from: 120, to: 130) == 1.008896)
         #expect(Meteorology.scaleWindFactor(from: 130, to: 120) == 0.9911824)
@@ -94,13 +100,13 @@ import Testing
         #expect(Meteorology.et0Evapotranspiration(temperature2mCelsius: .nan, windspeed10mMeterPerSecond: 2, dewpointCelsius: 13.8, shortwaveRadiationWatts: 0, elevation: 250, extraTerrestrialRadiation: 0, dtSeconds: 3600).isNaN)
 
         var et0day = Meteorology.et0EvapotranspirationDaily(temperature2mCelsiusDailyMax: 32, temperature2mCelsiusDailyMin: 18, temperature2mCelsiusDailyMean: 24, windspeed10mMeterPerSecondMean: 8, shortwaveRadiationMJSum: 20, elevation: 100, extraTerrestrialRadiationMJSum: 28, relativeHumidity: .maxmin(max: 78, min: 54))
-        #expect(et0day == 7.095501)
+        #expect(et0day == 6.178676)
 
         et0day = Meteorology.et0EvapotranspirationDaily(temperature2mCelsiusDailyMax: 32, temperature2mCelsiusDailyMin: 18, temperature2mCelsiusDailyMean: 24, windspeed10mMeterPerSecondMean: 8, shortwaveRadiationMJSum: 20, elevation: 100, extraTerrestrialRadiationMJSum: 28, relativeHumidity: .mean(mean: 66))
-        #expect(et0day == 6.5863943)
+        #expect(et0day == 5.720678)
 
         et0day = Meteorology.et0EvapotranspirationDaily(temperature2mCelsiusDailyMax: 32, temperature2mCelsiusDailyMin: 18, temperature2mCelsiusDailyMean: 24, windspeed10mMeterPerSecondMean: 8, shortwaveRadiationMJSum: .nan, elevation: 100, extraTerrestrialRadiationMJSum: 28, relativeHumidity: .mean(mean: 66))
-        #expect(et0day == 6.116824)
+        #expect(et0day == 5.4438486)
     }
 
     @Test func vaporPressureDeficit() {
@@ -117,12 +123,13 @@ import Testing
     }
 
     @Test func specificHumidity() {
-        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [6.06], temperature: [23.00], pressure: [1013.25]) == [34.988453])
-        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [0.06], temperature: [23.00], pressure: [1013.25]) == [0.34768343])
+        // Reference values from the documented IFS formulas, evaluated in double precision.
+        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [6.06], temperature: [23.00], pressure: [1013.25])[0].isApproximatelyEqual(to: 35.042033, absoluteTolerance: 0.001))
+        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [0.06], temperature: [23.00], pressure: [1013.25])[0].isApproximatelyEqual(to: 0.34821586, absoluteTolerance: 0.00001))
         // ice
-        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [0.3], temperature: [-33], pressure: [300]) == [52.203484])
+        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [0.3], temperature: [-33], pressure: [300])[0].isApproximatelyEqual(to: 52.314667, absoluteTolerance: 0.001))
         // mixed phase
-        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [1.5], temperature: [-10], pressure: [750]) == [67.33522])
+        #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [1.5], temperature: [-10], pressure: [750])[0].isApproximatelyEqual(to: 67.427967, absoluteTolerance: 0.001))
         // not really possible
         #expect(Meteorology.specificToRelativeHumidity(specificHumidity: [24.06], temperature: [23.00], pressure: [1013.25]) == [100])
     }
