@@ -110,4 +110,62 @@ import Testing
             }
         }
     }
+
+    /// The previous `AnyIterator` based implementation, used as reference for the concrete iterator
+    private func referenceTimestamps(_ time: TimerangeDt) -> [Timestamp] {
+        var result = [Timestamp]()
+        if time.dtSeconds == .dtSecondsMonthly {
+            let range = time.range.toYearMonth()
+            var month = range.lowerBound
+            while month < range.upperBound {
+                result.append(month.timestamp)
+                month = month.advanced(by: 1)
+            }
+            return result
+        }
+        var timestamp = time.range.lowerBound
+        while timestamp < time.range.upperBound {
+            result.append(timestamp)
+            timestamp = timestamp.add(time.dtSeconds)
+        }
+        return result
+    }
+
+    @Test func timerangeIterator() {
+        let start = Timestamp(2024, 2, 28, 6)
+        let ranges = [
+            TimerangeDt(start: start, nTime: 0, dtSeconds: 3600),
+            TimerangeDt(start: start, nTime: 1, dtSeconds: 3600),
+            TimerangeDt(start: start, nTime: 49, dtSeconds: 3600),
+            TimerangeDt(start: start, nTime: 25, dtSeconds: 3 * 3600),
+            TimerangeDt(start: start, nTime: 96, dtSeconds: 900),
+            TimerangeDt(start: start, nTime: 10, dtSeconds: 86400),
+            // Not a multiple of dtSeconds: the last step starts before the end
+            TimerangeDt(start: start, to: start.add(10 * 3600 + 1), dtSeconds: 3600),
+            TimerangeDt(start: start, to: start.add(10 * 3600 - 1), dtSeconds: 3600),
+            TimerangeDt(start: start, to: start.add(1), dtSeconds: 3600),
+            TimerangeDt(start: Timestamp(1965, 3, 1), nTime: 30, dtSeconds: 6 * 3600),
+            TimerangeDt(range: Timestamp(2022, 1, 1)..<Timestamp(2024, 1, 1), dtSeconds: .dtSecondsMonthly),
+            TimerangeDt(range: Timestamp(2022, 1, 1)..<Timestamp(2022, 1, 1), dtSeconds: .dtSecondsMonthly),
+            TimerangeDt(range: Timestamp(2022, 1, 1)..<Timestamp(2022, 1, 15), dtSeconds: .dtSecondsMonthly),
+            TimerangeDt(range: Timestamp(2021, 11, 15)..<Timestamp(2022, 3, 2), dtSeconds: .dtSecondsMonthly)
+        ]
+        for time in ranges {
+            let expected = referenceTimestamps(time)
+            #expect(Array(time) == expected)
+            #expect(time.map { $0 } == expected)
+            #expect(time.underestimatedCount <= expected.count)
+            var iterator = time.makeIterator()
+            for timestamp in expected {
+                #expect(iterator.next() == timestamp)
+            }
+            #expect(iterator.next() == nil)
+            #expect(iterator.next() == nil)
+        }
+
+        #expect(Array(TimerangeDt(start: start, nTime: 0, dtSeconds: 3600)).isEmpty)
+        #expect(Array(TimerangeDt(start: start, nTime: 3, dtSeconds: 3600)) == [start, start.add(3600), start.add(7200)])
+        #expect(Array(TimerangeDt(start: start, to: start.add(7201), dtSeconds: 3600)) == [start, start.add(3600), start.add(7200)])
+        #expect(Array(TimerangeDt(range: Timestamp(2021, 11, 15)..<Timestamp(2022, 2, 2), dtSeconds: .dtSecondsMonthly)) == [Timestamp(2021, 11, 1), Timestamp(2021, 12, 1), Timestamp(2022, 1, 1)])
+    }
 }
