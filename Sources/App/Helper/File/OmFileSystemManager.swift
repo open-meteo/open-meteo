@@ -27,6 +27,16 @@ final class OmFileSystemManager: Sendable {
     
     let remoteFileSystem: OmFileSystemS3?
 
+    /// Recent local series directory lookups, including missing ones. Only used without a remote file system.
+    /// Parallel requests otherwise queue on the shared root and domain directory actors for every read.
+    private let localSeriesCache = Mutex<[LocalSeriesKey: LocalSeriesEntry]>([:])
+
+    /// How long a local series lookup is reused. Directories are only revalidated every 5 to 10 seconds anyway.
+    private let localSeriesCacheNanoseconds: UInt64
+
+    /// Upper bound of cached lookups. Expired entries are removed by the background task.
+    static let localSeriesCacheMaxEntries = 10_000
+
     private init() {
         /// Make om root directory with data, data_run and data_spatial
         var directories = [String: OmFileSystemLocal.Directory]()
@@ -42,11 +52,13 @@ final class OmFileSystemManager: Sendable {
         self.remoteFileSystem = OpenMeteo.remoteDataDirectory.map {
             OmFileSystemS3(server: S3ServerHealth(client: .sharedRemoteData, logger: .init(label: "RemoteData"), servers: $0))
         }
+        self.localSeriesCacheNanoseconds = 1_000_000_000
     }
     
-    init(localFileSystem: OmFileSystemLocal.Directory, remoteFileSystem: OmFileSystemS3?) {
+    init(localFileSystem: OmFileSystemLocal.Directory, remoteFileSystem: OmFileSystemS3?, localSeriesCacheNanoseconds: UInt64 = 1_000_000_000) {
         self.localFileSystem = localFileSystem
         self.remoteFileSystem = remoteFileSystem
+        self.localSeriesCacheNanoseconds = localSeriesCacheNanoseconds
     }
 
     func getDirectoryContents(path: String, localOnly: Bool) async throws -> (directories: Set<String>, files: [String: (lastModified: Timestamp, size: Int64)])? {
@@ -107,6 +119,7 @@ final class OmFileSystemManager: Sendable {
         let logger = Logger(label: "OmFileSystemManager backgroundTaskLocal")
         let start = DispatchTime.now()
         await localFileSystem.updateRecursivelyIfRequired(now: .now())
+        removeExpiredLocalSeries(now: DispatchTime.now().uptimeNanoseconds)
         let duration = start.timeElapsedSeconds()
         if duration > 5 {
             logger.warning("Local file system background update took \(duration.asSecondsPrettyPrint)")
@@ -118,6 +131,52 @@ extension OmFileSystemManager {
     /// Resolve the variable directory once and retain its copy-on-write file indexes.
     /// Returns nil when neither an accessible local nor remote directory exists.
     func getSeriesDirectory(domain: DomainRegistry, variable: String, ensembleMember: Int, previousDay: Int) async throws -> SeriesDirectory? {
+        guard remoteFileSystem == nil else {
+            return try await resolveSeriesDirectory(domain: domain, variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
+        }
+        // Local only: reuse a lookup of the last second. The lock is never held while resolving.
+        let key = LocalSeriesKey(domain: domain, variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
+        let now = DispatchTime.now().uptimeNanoseconds
+        if let entry = localSeriesCache.withLock({ $0[key] }), now < entry.validUntil {
+            return entry.local.map { SeriesDirectory(local: $0, remote: nil) }
+        }
+        let name = Self.seriesDirectoryName(variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
+        let local = await getLocalSeries(domain: domain, name: name)
+        let entry = LocalSeriesEntry(local: local, validUntil: now + localSeriesCacheNanoseconds)
+        localSeriesCache.withLock {
+            if $0.count >= Self.localSeriesCacheMaxEntries && $0[key] == nil {
+                $0.removeAll(keepingCapacity: true)
+            }
+            $0[key] = entry
+        }
+        return local.map { SeriesDirectory(local: $0, remote: nil) }
+    }
+
+    /// Drop expired local series lookups, so they do not keep replaced directories open.
+    func removeExpiredLocalSeries(now: UInt64) {
+        localSeriesCache.withLock { cache in
+            guard !cache.isEmpty else { return }
+            cache = cache.filter { now < $0.value.validUntil }
+        }
+    }
+
+    struct LocalSeriesKey: Hashable {
+        let domain: DomainRegistry
+        let variable: String
+        let ensembleMember: Int
+        let previousDay: Int
+    }
+
+    typealias LocalSeries = (index: OmFileSeriesIndex<OmFileSystemLocal.File>, directory: OmFileSystemLocal.Directory)
+
+    struct LocalSeriesEntry: Sendable {
+        /// Nil if the series directory does not exist locally
+        let local: LocalSeries?
+        /// Uptime in nanoseconds
+        let validUntil: UInt64
+    }
+
+    private static func seriesDirectoryName(variable: String, ensembleMember: Int, previousDay: Int) -> String {
         // The common case reuses the variable string without allocating a path.
         var name = variable
         if previousDay > 0 {
@@ -128,16 +187,22 @@ extension OmFileSystemManager {
             name += "_member"
             name += ensembleMember.zeroPadded(len: 2)
         }
-        let localDirectory = await localFileSystem
+        return name
+    }
+
+    private func getLocalSeries(domain: DomainRegistry, name: String) async -> LocalSeries? {
+        guard let localDirectory = await localFileSystem
             .getDirectory(name: "data")?
             .getDirectory(name: domain.rawValue)?
-            .getDirectory(name: name)
-        let local: (index: OmFileSeriesIndex<OmFileSystemLocal.File>, directory: OmFileSystemLocal.Directory)?
-        if let localDirectory {
-            local = (index: await localDirectory.getSeriesIndex(), directory: localDirectory)
-        } else {
-            local = nil
+            .getDirectory(name: name) else {
+            return nil
         }
+        return (index: await localDirectory.getSeriesIndex(), directory: localDirectory)
+    }
+
+    private func resolveSeriesDirectory(domain: DomainRegistry, variable: String, ensembleMember: Int, previousDay: Int) async throws -> SeriesDirectory? {
+        let name = Self.seriesDirectoryName(variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
+        let local = await getLocalSeries(domain: domain, name: name)
         var remoteDirectory: OmFileSystemS3.DirectoryWithContext?
         if !OpenMeteo.remotePressureLevelsOnly || variable.contains("hPa"), let remoteFileSystem {
             remoteDirectory = try await remoteFileSystem.getRoot()
