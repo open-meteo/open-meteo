@@ -218,7 +218,7 @@ import OpenMeteoSdk
             ]
             #expect(mapping.primary.count == expected.count)
             for (source, (domain, variableType)) in zip(mapping.primary, expected) {
-                guard case .domain(let actualDomain, let actualVariable) = source else {
+                guard case .singleDomain(let actualDomain, let actualVariable, _) = source else {
                     Issue.record("Expected a domain source in RRFS seamless mapping")
                     continue
                 }
@@ -226,7 +226,7 @@ import OpenMeteoSdk
                 #expect(ObjectIdentifier(actualVariable) == ObjectIdentifier(variableType))
             }
             #expect(mapping.secondary.count == 1)
-            guard case .domain(let probability, let probabilityVariable) = try #require(mapping.secondary.first) else {
+            guard case .singleDomain(let probability, let probabilityVariable, _) = try #require(mapping.secondary.first) else {
                 Issue.record("Expected RRFS precipitation probability source")
                 return
             }
@@ -250,8 +250,8 @@ import OpenMeteoSdk
             for include15Min in [false, true] {
                 let mapping = try #require(try await model.getDomainAndVariable(include15Min: include15Min))
                 #expect(mapping.primary.count == 1 && mapping.secondary.count == 1)
-                guard case .domain(let source, let variables) = try #require(mapping.primary.first),
-                      case .domain(let probability, let probabilityVariable) = try #require(mapping.secondary.first) else {
+                guard case .singleDomain(let source, let variables, _) = try #require(mapping.primary.first),
+                      case .singleDomain(let probability, let probabilityVariable, _) = try #require(mapping.secondary.first) else {
                     Issue.record("Expected an individual RRFS reader and probability source")
                     return
                 }
@@ -365,7 +365,7 @@ import OpenMeteoSdk
         let mapping = try #require(try await model.getDomainAndVariable())
         #expect(mapping.primary.count == 1 && mapping.secondary.isEmpty)
         #expect(mapping.gridForBoundingBoxRequests?.domainRegistry == .ncep_rrfs_north_america)
-        guard case .domain(let source, let variables) = try #require(mapping.primary.first) else {
+        guard case .singleDomain(let source, let variables, _) = try #require(mapping.primary.first) else {
             Issue.record("Expected North America RRFS reader")
             return
         }

@@ -214,6 +214,31 @@ import Vapor
         }
     }
 
+    @Test func specialisedSourcesKeepReaderMetadata() async throws {
+        let domain = RunFixtureDomain(domainRegistry: .cmc_gem_rdps_10km, availability: .failure)
+        let source = MultiDomains.DomainReaderMapping.Source.domain(domain, GemVariable.self)
+        let result = try #require(await source.makeReader(lat: 45, lon: -75, elevation: 100, mode: .nearest, options: options()))
+        let expected = try #require(await domain.makeDerivedHourly(variableType: GemVariable.self, lat: 45, lon: -75, elevation: 100, mode: .nearest, options: options()))
+        #expect(result.reader is SpecialisedHourlyReader)
+        #expect(result.elevation == expected.resolvedTargetElevation)
+        #expect(result.reader.modelLat == expected.modelLat)
+        #expect(result.reader.modelLon == expected.modelLon)
+        #expect(result.reader.modelElevation.numeric.bitPattern == expected.modelElevation.numeric.bitPattern)
+        #expect(result.reader.targetElevation == expected.targetElevation)
+        #expect(result.reader.modelDtSeconds == expected.modelDtSeconds)
+
+        let group = MultiDomains.SameVariableReaderGroup(domains: [domain], variableType: GemVariable.self, derivationDomain: domain)
+        let groupResult = try #require(await MultiDomains.DomainReaderMapping.Source.mixedBeforeDerivation(group).makeReader(lat: 45, lon: -75, elevation: 100, mode: .nearest, options: options()))
+        #expect(groupResult.reader is SpecialisedHourlyReader)
+        #expect(groupResult.elevation == 100)
+        #expect(groupResult.reader.modelLat == expected.modelLat)
+        #expect(groupResult.reader.modelLon == expected.modelLon)
+
+        // Outside the grid both kinds of sources still return nil
+        #expect(try await source.makeReader(lat: -80, lon: 100, elevation: 0, mode: .nearest, options: options()) == nil)
+        #expect(try await MultiDomains.DomainReaderMapping.Source.mixedBeforeDerivation(group).makeReader(lat: -80, lon: 100, elevation: 0, mode: .nearest, options: options()) == nil)
+    }
+
     private func grid(coversLocation: Bool) -> RegularGrid {
         RegularGrid(nx: 1, ny: 1, latMin: coversLocation ? 45 : 0, lonMin: -75, dx: 1, dy: 1)
     }
