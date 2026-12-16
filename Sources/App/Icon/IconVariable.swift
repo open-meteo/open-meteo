@@ -436,7 +436,7 @@ enum IconSurfaceVariable: String, CaseIterable, GenericVariableMixable, Sendable
         case .diffuse_radiation:
             return .solar_backwards_averaged
         case .direct_radiation:
-            return .solar_backwards_averaged
+            return .solar_direct_backwards_averaged
         case .visibility:
             return .linear
         }
@@ -537,8 +537,10 @@ enum DwdIconEpsGlobalVariable: String, Hashable, GenericVariable {
             return .hermite(bounds: nil)
         case .relative_humidity_2m:
             return .hermite(bounds: 0...100)
-        case .shortwave_radiation, .legacy_shortwave_radiation, .direct_radiation:
+        case .shortwave_radiation, .legacy_shortwave_radiation:
             return .solar_backwards_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_averaged
         }
     }
 }
@@ -630,7 +632,8 @@ enum DwdIconEuEpsGlobalVariable: String, Hashable, GenericVariable {
         // GRIB stepType=max denotes preceding-interval maxima, so backwards_max preserves their meaning.
         case .wind_gusts_10m: return .backwards_max
         case .relative_humidity_2m: return .hermite(bounds: 0...100)
-        case .direct_radiation, .diffuse_radiation: return .solar_backwards_averaged
+        case .diffuse_radiation: return .solar_backwards_averaged
+        case .direct_radiation: return .solar_direct_backwards_averaged
         case .cape: return .hermite(bounds: 0...10e9)
         }
     }
@@ -776,7 +779,8 @@ enum DwdIconD2EpsGlobalVariable: String, Hashable, GenericVariable {
         // GRIB stepType=max denotes preceding-interval maxima, so backwards_max preserves their meaning.
         case .wind_gusts_10m: return .backwards_max
         case .relative_humidity_2m: return .hermite(bounds: 0...100)
-        case .direct_radiation, .diffuse_radiation: return .solar_backwards_averaged
+        case .diffuse_radiation: return .solar_backwards_averaged
+        case .direct_radiation: return .solar_direct_backwards_averaged
         case .cape: return .hermite(bounds: 0...10e9)
         case .convective_inhibition: return .hermite(bounds: 0...10e9)
         case .geopotential_height_850hPa: return .hermite(bounds: nil)

@@ -185,7 +185,8 @@ struct DwdSisDownloader: AsyncCommand {
             locationRange: 0..<domain.grid.count,
             timerange: timerange,
             sunDeclinationCutOffDegrees: 1,
-            scanTimeDifferenceHours: timeDifference
+            scanTimeDifferenceHours: timeDifference,
+            direct: true
         )
         logger.info("instantaneousSolarRadiationToBackwardsAverages took \(start.timeElapsedPretty())")
         
@@ -278,8 +279,10 @@ enum DwdSisVariable: String, GenericVariable {
     
     var interpolation: ReaderInterpolation {
         switch self {
-        case .shortwave_radiation, .direct_radiation, .shortwave_radiation_clear_sky:
+        case .shortwave_radiation, .shortwave_radiation_clear_sky:
             return .solar_backwards_missing_not_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_missing_not_averaged
         }
     }
     

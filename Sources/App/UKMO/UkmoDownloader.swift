@@ -310,7 +310,7 @@ struct UkmoDownload: AsyncCommand {
                         /// UKMO provides solar radiation as instant values. Convert to backwards averaged data.
                         if variable == .direct_radiation || variable == .shortwave_radiation {
                             array2d.data = await solarConverter.convert(data: array2d.data, variable: variable, member: member,
-                                grid: domain.grid, time: timestamp, dtSeconds: domain.dtSeconds)
+                                grid: domain.grid, time: timestamp, dtSeconds: domain.dtSeconds, direct: variable == .direct_radiation)
                             // Analysis seeds KT but has no preceding forecast interval to store.
                             if timestamp == run { continue }
                         }

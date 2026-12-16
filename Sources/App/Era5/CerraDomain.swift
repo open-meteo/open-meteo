@@ -80,7 +80,7 @@ enum CerraVariable: String, CaseIterable, GenericVariable {
         case .precipitation:
             return .backwards_sum
         case .direct_radiation:
-            return .solar_backwards_averaged
+            return .solar_direct_backwards_averaged
         case .albedo:
             return .linear
         case .snow_depth, .snow_depth_water_equivalent:

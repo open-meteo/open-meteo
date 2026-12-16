@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="565" viewBox="0 0 900 565" role="img" aria-labelledby="title desc">
+<title id="title">Irradiance components by surface orientation</title>
+<desc id="desc">Horizontal sunlight, GHI, combines the direct beam BHI and scattered sky light DHI. DNI is the beam alone on a sun-facing surface. GTI is all light on the tilted panel, including ground reflection.</desc>
+<rect width="900" height="565" rx="12" fill="#f4f8fb"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#132f47">
+<text x="25" y="38" font-size="26" font-weight="700" text-anchor="start" fill="#132f47">Irradiance components by surface orientation</text>
+<defs>
+<marker id="beam" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#b65b00"/></marker>
+<marker id="sky" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#2261ba"/></marker>
+<marker id="ground" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#007767"/></marker>
+</defs>
+<path d="M27 71h37" fill="none" stroke="#b65b00" stroke-width="3" stroke-linejoin="round" marker-end="url(#beam)"/>
+<text x="74" y="77" font-size="17" font-weight="700" text-anchor="start" fill="#b65b00">Direct beam</text>
+<path d="M260 71h37" fill="none" stroke="#2261ba" stroke-width="3" stroke-linejoin="round" marker-end="url(#sky)"/>
+<text x="307" y="77" font-size="17" font-weight="700" text-anchor="start" fill="#2261ba">Scattered sky light</text>
+<path d="M554 71h37" fill="none" stroke="#007767" stroke-width="3" stroke-linejoin="round" marker-end="url(#ground)"/>
+<text x="601" y="77" font-size="17" font-weight="700" text-anchor="start" fill="#007767">Ground reflection</text>
+<g transform="translate(18 102)">
+<rect x="0" y="0" width="281" height="314" rx="10" fill="#fff"/>
+<text x="140" y="32" font-size="20" font-weight="700" text-anchor="middle" fill="#132f47">Horizontal surface</text>
+<rect x="12" y="48" width="257" height="161" rx="5" fill="#eaf5ff"/>
+<rect x="12" y="209" width="257" height="10" rx="2" fill="#d4dfcc"/>
+<circle cx="49" cy="76" r="17" fill="#f6ad28" stroke="white" stroke-width="2"/>
+<path fill="#b6cfe5" d="M166 92a13 13 0 0 1 4-26a21 21 0 0 1 39 3a13 13 0 1 1 4 23Z"/>
+<path d="M58 194H232" fill="none" stroke="#132f47" stroke-width="8" stroke-linejoin="round" />
+<path d="M65 92L157 184" fill="none" stroke="#b65b00" stroke-width="3" stroke-linejoin="round" marker-end="url(#beam)"/>
+<path d="M175 100L98 184" fill="none" stroke="#2261ba" stroke-width="3" stroke-linejoin="round" marker-end="url(#sky)"/>
+<path d="M209 100L217 184" fill="none" stroke="#2261ba" stroke-width="3" stroke-linejoin="round" marker-end="url(#sky)"/>
+<text x="140" y="250" font-size="21" font-weight="700" text-anchor="middle" fill="#132f47">GHI = BHI + DHI</text>
+<text x="62" y="136" font-size="16" font-weight="700" text-anchor="middle" fill="#b65b00">BHI</text>
+<text x="236" y="139" font-size="16" font-weight="700" text-anchor="middle" fill="#2261ba">DHI</text>
+<text x="140" y="277" font-size="16" font-weight="400" text-anchor="middle" fill="#132f47">Direct and diffuse light</text>
+<text x="140" y="298" font-size="16" font-weight="400" text-anchor="middle" fill="#132f47">on level ground</text>
+</g>
+<g transform="translate(309 102)">
+<rect x="0" y="0" width="281" height="314" rx="10" fill="#fff"/>
+<text x="140" y="32" font-size="20" font-weight="700" text-anchor="middle" fill="#132f47">Facing the sun</text>
+<rect x="12" y="48" width="257" height="161" rx="5" fill="#eaf5ff"/>
+<rect x="12" y="209" width="257" height="10" rx="2" fill="#d4dfcc"/>
+<circle cx="49" cy="76" r="17" fill="#f6ad28" stroke="white" stroke-width="2"/>
+<path d="M85 197L210 72" fill="none" stroke="#132f47" stroke-width="8" stroke-linejoin="round" />
+<path d="M64 91L112 139" fill="none" stroke="#b65b00" stroke-width="3" stroke-linejoin="round" marker-end="url(#beam)"/>
+<path d="M112 139l16 -16l15 15" fill="none" stroke="#132f47" stroke-width="2" stroke-linejoin="round" />
+<text x="133" y="111" font-size="16" font-weight="700" text-anchor="middle" fill="#132f47">90°</text>
+<text x="140" y="250" font-size="21" font-weight="700" text-anchor="middle" fill="#132f47">DNI</text>
+<text x="140" y="277" font-size="16" font-weight="400" text-anchor="middle" fill="#132f47">Direct beam only, measured</text>
+<text x="140" y="298" font-size="16" font-weight="400" text-anchor="middle" fill="#132f47">at a right angle to the rays</text>
+</g>
+<g transform="translate(600 102)">
+<rect x="0" y="0" width="281" height="314" rx="10" fill="#fff"/>
+<text x="140" y="32" font-size="20" font-weight="700" text-anchor="middle" fill="#132f47">Tilted panel</text>
+<rect x="12" y="48" width="257" height="161" rx="5" fill="#eaf5ff"/>
+<rect x="12" y="209" width="257" height="10" rx="2" fill="#d4dfcc"/>
+<circle cx="49" cy="76" r="17" fill="#f6ad28" stroke="white" stroke-width="2"/>
+<path fill="#b6cfe5" d="M166 92a13 13 0 0 1 4-26a21 21 0 0 1 39 3a13 13 0 1 1 4 23Z"/>
+<path d="M175 161V209M150 209H201" fill="none" stroke="#415c70" stroke-width="4" stroke-linejoin="round" />
+<path d="M99 191L248 121" fill="none" stroke="#132f47" stroke-width="10" stroke-linejoin="round" />
+<path d="M65 92L137 164" fill="none" stroke="#b65b00" stroke-width="3" stroke-linejoin="round" marker-end="url(#beam)"/>
+<path d="M188 99L180 142" fill="none" stroke="#2261ba" stroke-width="3" stroke-linejoin="round" marker-end="url(#sky)"/>
+<path d="M235 78L221 124" fill="none" stroke="#2261ba" stroke-width="3" stroke-linejoin="round" marker-end="url(#sky)"/>
+<path d="M22 174L46 207L115 174" fill="none" stroke="#007767" stroke-width="3" stroke-linejoin="round" marker-end="url(#ground)"/>
+<text x="140" y="250" font-size="21" font-weight="700" text-anchor="middle" fill="#132f47">GTI / POA</text>
+<text x="140" y="277" font-size="16" font-weight="400" text-anchor="middle" fill="#132f47">Direct, diffuse and reflected</text>
+<text x="140" y="298" font-size="16" font-weight="400" text-anchor="middle" fill="#132f47">light on the panel</text>
+</g>
+<text x="26" y="453" font-size="20" font-weight="700" text-anchor="start" fill="#132f47">Horizontal reference irradiance</text>
+<text x="26" y="489" font-size="17" font-weight="700" text-anchor="start" fill="#132f47">Above the atmosphere</text>
+<text x="257" y="489" font-size="17" font-weight="700" text-anchor="start" fill="#2056bd">terrestrial_radiation</text>
+<text x="26" y="520" font-size="17" font-weight="700" text-anchor="start" fill="#132f47">At ground level</text>
+<text x="257" y="520" font-size="17" font-weight="700" text-anchor="start" fill="#2056bd">shortwave_radiation_clear_sky</text>
+<text x="26" y="547" font-size="16" font-weight="400" text-anchor="start" fill="#415c70">Clear-sky radiation includes the effects of the atmosphere, with clouds removed.</text>
+</g>
+</svg>

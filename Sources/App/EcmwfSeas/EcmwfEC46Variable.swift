@@ -197,8 +197,10 @@ enum EcmwfEC46Variable6Hourly: String, EcmwfSeasVariable, CaseIterable {
             return .backwards_sum
         case .precipitation, .showers:
             return .backwards_sum
-        case .shortwave_radiation, .direct_radiation:
+        case .shortwave_radiation:
             return .solar_backwards_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_averaged
         case .soil_temperature_0_to_7cm:
             return .hermite(bounds: nil)
         case .soil_temperature_7_to_28cm:
