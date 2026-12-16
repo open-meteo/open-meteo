@@ -94,12 +94,12 @@ struct OmFileSplitter {
                 /// Fixed time resolution. Can use linear reads into output array
                 if fullRunTime.count == timestamps.count {
                     if let offsets = indexTime.intersect(fileTime: fullRunTime.toIndexTime()) {
-                        try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+                        try await omFile.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     }
                     return
                 }
                 /// Prefetch entire run
-                try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: timestamps.count, nMembers: nMembers, location: location, level: level, timeOffsets: (file: 0..<timestamps.count, array:  0..<timestamps.count))
+                try await omFile.willNeed3D(ny: ny, nx: nx, nTime: timestamps.count, nMembers: nMembers, location: location, level: level, timeOffsets: (file: 0..<timestamps.count, array:  0..<timestamps.count))
             }
             return
         }
@@ -113,7 +113,7 @@ struct OmFileSplitter {
             let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
             if let offsets = indexTime.intersect(fileTime: fileTime) {
                 try await directory.withMaster(payloadType: OmFileType.self) { omFile in
-                    try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+                    try await omFile.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     start = fileTime.upperBound
                 }
             }
@@ -134,7 +134,7 @@ struct OmFileSplitter {
                     continue
                 }
                 try await directory.withYear(year: year, payloadType: OmFileType.self) { omFile in
-                    try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+                    try await omFile.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     start = fileTime.upperBound
                 }
             }
@@ -152,7 +152,7 @@ struct OmFileSplitter {
                 guard let offsets = indexTime.intersect(fileTime: fileTime.toIndexTime()) else {
                     return true
                 }
-                try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+                try await omFile.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                 return true
             }) == true {
                 return
@@ -166,7 +166,7 @@ struct OmFileSplitter {
                 continue
             }
             try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile in
-                try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+                try await omFile.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
             }
         }
     }
@@ -762,7 +762,8 @@ extension OmFileReaderArrayProtocol where OmType == Float {
     /// Prefetch data for fast access. Switch between old legacy files and new multi dimensional files
     /// Note: `nTime` is the output array nTime. It is not the file nTime!
     /// /// TODO: nMembers variable is wrong if called via API controller. Aways 1
-    func willNeed3D(ny: Int, nx: Int, nTime: Int, nMembers: Int, location: Range<Int>, level: Int, timeOffsets: (file: CountableRange<Int>, array: CountableRange<Int>)) async throws {
+    /// If `prefetchTracker` is set, chunks prefetched recently are skipped.
+    func willNeed3D(ny: Int, nx: Int, nTime: Int, nMembers: Int, location: Range<Int>, level: Int, timeOffsets: (file: CountableRange<Int>, array: CountableRange<Int>), prefetchTracker: OmFilePrefetchTracker? = nil) async throws {
         switch self.getDimensionsCount() {
         case 2:
             let dimensions: InlineArray<2, UInt64> = getDimensionsInline()
@@ -781,7 +782,8 @@ extension OmFileReaderArrayProtocol where OmType == Float {
                 return
             }
             let dim0Range = location.lowerBound * nLevels + level ..< location.lowerBound * nLevels + level + location.count
-            try await willNeed(range: [dim0Range.toUInt64(), timeOffsets.file.toUInt64()])
+            let range: InlineArray<2, Range<UInt64>> = [dim0Range.toUInt64(), timeOffsets.file.toUInt64()]
+            try await willNeed(range: range, tracker: prefetchTracker)
         case 3:
             let dimensions: InlineArray<3, UInt64> = getDimensionsInline()
             // File uses dimensions [ny,nx,ntime]
@@ -793,7 +795,7 @@ extension OmFileReaderArrayProtocol where OmType == Float {
             let fileTime = UInt64(timeOffsets.file.lowerBound) ..< UInt64(timeOffsets.file.upperBound)
             let range: InlineArray<3, Range<UInt64>> = [y, x, fileTime]
             do {
-                try await willNeed(range: range)
+                try await willNeed(range: range, tracker: prefetchTracker)
             } catch OmFileFormatSwiftError.omDecoder(let error) {
                 print("\(error) range=\(range) [ny=\(ny) nx=\(nx) nTime=\(nTime) location=\(location) nMembers=\(nMembers) level=\(level) timeOffsets=\(timeOffsets)]")
                 throw OmFileFormatSwiftError.omDecoder(error: "\(error) range=\(range) [ny=\(ny) nx=\(nx) nTime=\(nTime) location=\(location) nMembers=\(nMembers) level=\(level) timeOffsets=\(timeOffsets)]")
@@ -810,7 +812,7 @@ extension OmFileReaderArrayProtocol where OmType == Float {
             let fileTime = UInt64(timeOffsets.file.lowerBound) ..< UInt64(timeOffsets.file.upperBound)
             let range: InlineArray<4, Range<UInt64>> = [y, x, l, fileTime]
             do {
-                try await willNeed(range: range)
+                try await willNeed(range: range, tracker: prefetchTracker)
             } catch OmFileFormatSwiftError.omDecoder(let error) {
                 print("\(error) range=\(range) [ny=\(ny) nx=\(nx) nTime=\(nTime) location=\(location) nMembers=\(nMembers) level=\(level) timeOffsets=\(timeOffsets)]")
                 throw OmFileFormatSwiftError.omDecoder(error: "\(error) range=\(range) [ny=\(ny) nx=\(nx) nTime=\(nTime) location=\(location) nMembers=\(nMembers) level=\(level) timeOffsets=\(timeOffsets)]")

@@ -8,12 +8,20 @@ struct OmFileLocalRemoteOmReader {
     let reader: any OmFileReaderArrayProtocol<Float>
     let timestamps: [Timestamp]?
     let timeRangeDt: TimerangeDt?
+    /// Chunks of this opened file that were prefetched recently. Shared by all requests; a replaced or reopened file starts with an empty tracker.
+    let prefetchTracker: OmFilePrefetchTracker
     
     init<Backend: OmFileReaderBackend>(remoteFile: Backend) async throws {
         let readerRaw = try await OmFileReader(fn: remoteFile)
         self.reader = try readerRaw.expectArray(of: Float.self)
         self.timestamps = try await readerRaw.getChild(name: "time")?.asArray(of: Int.self)?.read().map(Timestamp.init)
         self.timeRangeDt = try await readerRaw.getTimeRangeDt()
+        self.prefetchTracker = OmFilePrefetchTracker()
+    }
+
+    /// Prefetch data for the given locations and time range. Each chunk is prefetched at most once per `prefetchTracker.timeToLive`.
+    func willNeed3D(ny: Int, nx: Int, nTime: Int, nMembers: Int, location: Range<Int>, level: Int, timeOffsets: (file: CountableRange<Int>, array: CountableRange<Int>)) async throws {
+        try await reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: timeOffsets, prefetchTracker: prefetchTracker)
     }
 }
 
@@ -32,6 +40,7 @@ extension OmFileLocalRemoteOmReader: OmFilePayload {
         self.reader = try readerRaw.expectArray(of: Float.self)
         self.timestamps = try await readerRaw.getChild(name: "time")?.asArray(of: Int.self)?.read().map(Timestamp.init)
         self.timeRangeDt = try await readerRaw.getTimeRangeDt()
+        self.prefetchTracker = OmFilePrefetchTracker()
     }
     
     init(file: OmHttpReaderBackend) async throws {
