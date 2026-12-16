@@ -556,6 +556,8 @@ extension Bins: RandomAccessCollection {
 
 enum Interpolations {
     @inlinable static func linear(a: Float, b: Float, fraction: Float) -> Float {
+        if fraction == 0 { return a }
+        if fraction == 1 { return b }
         return a * (1 - fraction) + b * fraction
     }
 
@@ -569,6 +571,8 @@ enum Interpolations {
 
     // Hermite interpolate between point B and C
     @inlinable static func hermite(A: Float, B: Float, C: Float, D: Float, fraction: Float) -> Float {
+        if fraction == 0 { return B }
+        if fraction == 1 { return C }
         let a = -A / 2.0 + (3.0 * B) / 2.0 - (3.0 * C) / 2.0 + D / 2.0
         let b = A - (5.0 * B) / 2.0 + 2.0 * C - D / 2.0
         let c = -A / 2.0 + C / 2.0

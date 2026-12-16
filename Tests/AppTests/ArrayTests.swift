@@ -104,6 +104,36 @@ import Testing
         #expect(arraysEqual([Float(10), 40, 70, .nan].interpolateLinearDegrees(timeOld: time, timeNew: hourly, scalefactor: 1), [10, 20, 30, 40, 50, 60, 70, .nan, .nan, .nan, .nan, .nan], accuracy: 0.0001))
     }
 
+    @Test func hermiteDoesNotExtendIntoMissingIntervals() {
+        let source = TimerangeDt(start: Timestamp(0), nTime: 5, dtSeconds: 10800)
+        let values: [Float] = [1, 4, 7, .nan, 11]
+        let result = values.interpolateHermite(timeOld: source, timeNew: source.with(dtSeconds: 3600), scalefactor: 10, bounds: 0...10)
+        #expect(result[6] == 7)
+        #expect(result[7..<12].allSatisfy { $0.isNaN })
+        #expect(result[12] == 10)
+        #expect(result[13...].allSatisfy { $0.isNaN })
+        #expect(result[4] == 5.2 && result[5] == 6.4)
+    }
+
+    @Test func exactEndpointsIgnoreMissingNeighbours() {
+        #expect(Interpolations.linear(a: 7, b: .nan, fraction: 0) == 7)
+        #expect(Interpolations.linear(a: .nan, b: 7, fraction: 1) == 7)
+        #expect(Interpolations.linear(a: 7, b: .nan, fraction: 0.5).isNaN)
+        #expect(Interpolations.hermite(A: .nan, B: 7, C: .nan, D: .nan, fraction: 0) == 7)
+        #expect(Interpolations.hermite(A: .nan, B: .nan, C: 7, D: .nan, fraction: 1) == 7)
+        let ring: [Float] = [7, .nan, .nan, .nan]
+        #expect(ring.interpolateHermiteRing(0, 0) == 7)
+        #expect(ring.interpolateHermiteRing(3, 1) == 7)
+    }
+
+    @Test func regularGridWeightsAreFractionsOfCellSpacing() throws {
+        let grid = RegularGrid(nx: 3, ny: 2, latMin: 0, lonMin: 0, dx: 0.25, dy: 0.5)
+        let point = try #require(grid.findPointInterpolated(lat: 0.125, lon: 0.375))
+        #expect(point.gridpoint == 1)
+        #expect(point.xFraction == 0.5)
+        #expect(point.yFraction == 0.25)
+    }
+
     @Test func linearInterpolateInplace() {
         var a: [Float] = [0, 1, .nan, .nan, .nan, 5]
         a.interpolateInplaceLinear(nTime: 6)
