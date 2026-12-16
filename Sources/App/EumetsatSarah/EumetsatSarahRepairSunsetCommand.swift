@@ -19,7 +19,7 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
         var execute: Bool
     }
 
-    var help: String { "Repair sunrise/sunset and nighttime NaNs and excessive radiation in timestamp-corrected SARAH-3 files" }
+    var help: String { "Repair isolated gaps, nighttime NaNs and invalid radiation in timestamp-corrected SARAH-3 files" }
 
     func run(using context: CommandContext, signature: Signature) async throws {
         let concurrent = signature.concurrent ?? 1
@@ -161,13 +161,15 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                             if value.isNaN, Self.isDark(solarFactor: solar[i, step]) || (step == 0 && Self.isDark(solarFactor: solar[i, step + 1])) {
                                 value = 0
                                 states[stateIndex].repaired += 1
-                            } else if step > 0, value.isNaN, let replacement = Self.reconstruct(previous: source[index - 1],
+                            } else if step > 0, value.isNaN, let replacement = Self.reconstruct(previous: previous,
                                 solarPrevious: solar[i, step - 1], solarCurrent: solar[i, step], solarNext: solar[i, step + 1]) {
                                 value = replacement
                                 states[stateIndex].repaired += 1
                             } else if step > 0, value.isNaN, let replacement = Self.reconstructSunrise(
-                                previous: source[index - 1], next: next, solarPrevious: solar[i, step - 1],
-                                solarCurrent: solar[i, step], solarNext: solar[i, step + 1]) {
+                                previous: previous, next: next, solarPrevious: solar[i, step - 1],
+                                solarCurrent: solar[i, step], solarNext: solar[i, step + 1])
+                                ?? Self.reconstructDaytime(previous: previous, next: next, solarPrevious: solar[i, step - 1],
+                                    solarCurrent: solar[i, step], solarNext: solar[i, step + 1]) {
                                 value = replacement
                                 states[stateIndex].repaired += 1
                             }
@@ -192,11 +194,11 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
             }
             if blockIndex % 1000 == 0 { logger.info("SARAH sunset repair: block \(blockIndex)/\(blocks.count)") }
         }
-        // Validate both variables before replacing either review file. Unobserved areas
-        // may remain NaN, but holes adjacent to an observation must not be published.
+        // Validate both variables before replacing either review file. Only isolated
+        // holes can be identified reliably from the two original neighbours.
         for state in states {
             let check = state.validation
-            logger.info("Validation \(state.file): missing=\(check.missing), missing_with_neighbours=\(check.missingWithNeighbours), above_toa=\(check.aboveToa), invalid=\(check.invalid), diagnostic_limit_per_category=\(ValidationSummary.diagnosticLimit)")
+            logger.info("Validation \(state.file): missing=\(check.missing), missing_with_neighbours=\(check.missingWithNeighbours), missing_one_neighbour=\(check.missingOneNeighbour), above_toa=\(check.aboveToa), invalid=\(check.invalid), diagnostic_limit_per_category=\(ValidationSummary.diagnosticLimit)")
         }
         guard states.allSatisfy({ !$0.validation.hasFailures }) else {
             throw Abort(.unprocessableEntity, reason: "SARAH validation failed; corrected files were not replaced. See validation counts above.")
@@ -208,7 +210,7 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
                 try handle.close()
                 try FileManager.default.moveFileOverwrite(from: state.temporary, to: state.output)
             }
-            logger.info("\(execute ? "Wrote" : "Would write") \(state.output), repairing \(state.repaired) radiation NaNs and limiting \(state.limited) radiation peaks from \(state.file)")
+            logger.info("\(execute ? "Wrote" : "Would write") \(state.output), repairing \(state.repaired) missing or invalid observations and limiting \(state.limited) radiation peaks from \(state.file)")
         }
     }
 
@@ -223,6 +225,7 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
     struct ValidationSummary {
         enum Failure: String {
             case missingWithNeighbours = "missing_with_neighbours"
+            case missingOneNeighbour = "missing_one_neighbour"
             case aboveToa = "above_toa"
             case invalid
         }
@@ -231,6 +234,7 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
         static let diagnosticLimit = 20
         var missing = 0
         var missingWithNeighbours = 0
+        var missingOneNeighbour = 0
         var aboveToa = 0
         var invalid = 0
 
@@ -242,9 +246,14 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
         mutating func observe(value: Float, previous: Float, next: Float, solarFactor: Float) -> Failure? {
             if value.isNaN {
                 missing += 1
-                if previous.isFinite || next.isFinite {
+                if previous.isFinite && next.isFinite {
                     missingWithNeighbours += 1
                     return missingWithNeighbours <= Self.diagnosticLimit ? .missingWithNeighbours : nil
+                }
+                // Outage and file boundaries are warnings only.
+                if previous.isFinite || next.isFinite {
+                    missingOneNeighbour += 1
+                    return missingOneNeighbour <= Self.diagnosticLimit ? .missingOneNeighbour : nil
                 }
                 return nil
             }
@@ -260,21 +269,38 @@ struct EumetsatSarahRepairSunsetCommand: AsyncCommand {
         }
     }
 
+    static func observedKt(_ value: Float, solar: Float) -> Float? {
+        guard value.isFinite, value >= 0, solar.isFinite, !isDark(solarFactor: solar) else { return nil }
+        let kt = value / (solar * Zensun.solarConstant)
+        return kt.isFinite && kt <= 0.9 ? kt : nil
+    }
+
+    /// Only interpolate a single missing interval between two original observations.
+    static func reconstructDaytime(previous: Float, next: Float, solarPrevious: Float, solarCurrent: Float, solarNext: Float) -> Float? {
+        guard previous.isFinite, previous >= 0, next.isFinite, next >= 0,
+              solarCurrent.isFinite, !isDark(solarFactor: solarCurrent) else { return nil }
+        let before = observedKt(previous, solar: solarPrevious)
+        let after = observedKt(next, solar: solarNext)
+        let kt: Float
+        if let before, let after {
+            kt = (before + after) / 2
+        } else if let usable = before ?? after {
+            kt = usable
+        } else {
+            return nil
+        }
+        return kt * solarCurrent * Zensun.solarConstant
+    }
+
     /// Negative observations are invalid. Prefer the next original KT, falling back to
     /// the previous one. Leave unreconstructable observations for validation to reject.
     static func reconstructNegative(_ value: Float, previous: Float, next: Float,
                                     solarPrevious: Float, solarCurrent: Float, solarNext: Float) -> Float? {
         guard value < 0, solarCurrent.isFinite else { return nil }
         if isDark(solarFactor: solarCurrent) { return 0 }
-        for (observation, solar) in [(next, solarNext), (previous, solarPrevious)] {
-            guard observation.isFinite, observation >= 0, solar.isFinite,
-                  !isDark(solarFactor: solar) else { continue }
-            let kt = observation / (solar * Zensun.solarConstant)
-            guard kt.isFinite, kt <= 0.9 else { continue }
-            let result = kt * solarCurrent * Zensun.solarConstant
-            if result.isFinite { return result }
-        }
-        return nil
+        guard let kt = observedKt(next, solar: solarNext) ?? observedKt(previous, solar: solarPrevious) else { return nil }
+        let result = kt * solarCurrent * Zensun.solarConstant
+        return result.isFinite ? result : nil
     }
 
     /// Replace radiation above 90% of extraterrestrial radiation using the next observed KT.

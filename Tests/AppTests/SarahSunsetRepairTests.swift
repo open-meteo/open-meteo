@@ -243,6 +243,22 @@ import Testing
         #expect(EumetsatSarahRepairSunsetCommand.limitRadiation(10, solarFactor: .nan) == 10)
     }
 
+    @Test func isolatedDaytimeHoles() throws {
+        typealias Repair = EumetsatSarahRepairSunsetCommand
+        let result = try #require(Repair.reconstructDaytime(previous: 0, next: 256,
+            solarPrevious: 0.18810329, solarCurrent: 0.30210087, solarNext: 0.4135804))
+        #expect(abs(result - 93.498) < 0.01)
+        #expect(Repair.reconstructDaytime(previous: 0, next: 0,
+            solarPrevious: 0.2, solarCurrent: 0.3, solarNext: 0.4) == 0)
+        let single = try #require(Repair.reconstructDaytime(previous: 9095, next: 100,
+            solarPrevious: 0.2, solarCurrent: 0.3, solarNext: 0.4))
+        #expect(abs(single - 75) < 0.001)
+        for (previous, next): (Float, Float) in [(.nan, 100), (100, .nan), (9095, 9095)] {
+            #expect(Repair.reconstructDaytime(previous: previous, next: next,
+                solarPrevious: 0.2, solarCurrent: 0.3, solarNext: 0.4) == nil)
+        }
+    }
+
     @Test func archiveValidation() {
         var check = EumetsatSarahRepairSunsetCommand.ValidationSummary()
         check.observe(value: .nan, previous: .nan, next: .nan, solarFactor: 0.1)
@@ -252,7 +268,9 @@ import Testing
         #expect(check.missing == 1 && !check.hasFailures)
         check.observe(value: .nan, previous: 1, next: .nan, solarFactor: 0.1)
         check.observe(value: .nan, previous: .nan, next: 0, solarFactor: 0.1)
-        #expect(check.missingWithNeighbours == 2 && check.hasFailures)
+        #expect(check.missingOneNeighbour == 2 && !check.hasFailures)
+        check.observe(value: .nan, previous: 1, next: 0, solarFactor: 0.1)
+        #expect(check.missingWithNeighbours == 1 && check.hasFailures)
         check.observe(value: 200, previous: 100, next: 100, solarFactor: 0.1)
         #expect(check.aboveToa == 1)
         check.observe(value: .infinity, previous: 0, next: 0, solarFactor: 0.1)
@@ -266,7 +284,9 @@ import Testing
         #expect(check.observe(value: 0, previous: 0, next: 0, solarFactor: 0) == nil)
         let limit = EumetsatSarahRepairSunsetCommand.ValidationSummary.diagnosticLimit
         for index in 0..<(limit + 5) {
-            let failure = check.observe(value: .nan, previous: 0, next: .nan, solarFactor: 0.1)
+            let warning = check.observe(value: .nan, previous: 0, next: .nan, solarFactor: 0.1)
+            #expect(warning == (index < limit ? .missingOneNeighbour : nil))
+            let failure = check.observe(value: .nan, previous: 0, next: 0, solarFactor: 0.1)
             #expect(failure == (index < limit ? .missingWithNeighbours : nil))
         }
         // These rare errors must still be logged after the missing-value budget is exhausted.
@@ -276,7 +296,7 @@ import Testing
             #expect(invalid == (index < limit ? .invalid : nil))
             #expect(aboveToa == (index < limit ? .aboveToa : nil))
         }
-        #expect(check.missing == limit + 6)
+        #expect(check.missing == 2 * (limit + 5) + 1)
         #expect(check.missingWithNeighbours == limit + 5)
         #expect(check.invalid == limit + 5 && check.aboveToa == limit + 5)
         #expect(check.hasFailures)
