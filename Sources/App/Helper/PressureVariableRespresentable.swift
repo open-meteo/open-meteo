@@ -13,26 +13,16 @@ where RawValue == String, Variable.RawValue == String {
 
 extension PressureVariableRespresentable {
     init?(rawValue: String) {
-        guard let pos = rawValue.lastIndex(of: "_"),
-            let posEnd = rawValue[pos..<rawValue.endIndex].range(of: "hPa")
+        guard let (name, level) = rawValue.splitVariableAndLevel(unit: "hPa"),
+            let variable = Variable(rawValue: String(name))
         else {
-            return nil
-        }
-        let variableString = rawValue[rawValue.startIndex..<pos]
-        guard let variable = Variable(rawValue: String(variableString)) else {
-            return nil
-        }
-
-        let start = rawValue.index(after: pos)
-        let levelString = rawValue[start..<posEnd.lowerBound]
-        guard let level = Int(levelString) else {
             return nil
         }
         self.init(variable: variable, level: level)
     }
 
     var rawValue: String {
-        return "\(variable.rawValue)_\(level)hPa"
+        return variable.rawValue.appendingLevel(level, unit: "hPa")
     }
 
     init(from decoder: Decoder) throws {
@@ -75,29 +65,17 @@ extension HeightVariableRespresentable {
     }
     
     init?(rawValue: String) {
-        guard let pos = rawValue.lastIndex(of: "_"),
-            let posEnd = rawValue[pos..<rawValue.endIndex].range(of: "m")
+        guard let (name, level) = rawValue.splitVariableAndLevel(unit: "m"),
+            Self.valid(level: level),
+            let variable = Variable(rawValue: String(name))
         else {
-            return nil
-        }
-        let variableString = rawValue[rawValue.startIndex..<pos]
-        guard let variable = Variable(rawValue: String(variableString)) else {
-            return nil
-        }
-
-        let start = rawValue.index(after: pos)
-        let levelString = rawValue[start..<posEnd.lowerBound]
-        guard let level = Int(levelString) else {
-            return nil
-        }
-        guard Self.valid(level: level) else {
             return nil
         }
         self.init(variable: variable, level: level)
     }
 
     var rawValue: String {
-        return "\(variable.rawValue)_\(level)m"
+        return variable.rawValue.appendingLevel(level, unit: "m")
     }
 
     init(from decoder: Decoder) throws {
@@ -118,6 +96,71 @@ extension HeightVariableRespresentable {
     func encode(to encoder: Encoder) throws {
         var e = encoder.singleValueContainer()
         try e.encode(rawValue)
+    }
+}
+
+/// `Hashable` types that are also `RawRepresentable` otherwise use the standard library defaults, which compare and hash
+/// `rawValue` and therefore build a new string on every dictionary lookup. `rawValue` is a function of `variable` and `level`
+/// only, so comparing those gives the same result.
+extension PressureVariableRespresentable where Self: Hashable, Variable: Hashable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        return lhs.level == rhs.level && lhs.variable == rhs.variable
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(variable)
+        hasher.combine(level)
+    }
+}
+
+extension HeightVariableRespresentable where Self: Hashable, Variable: Hashable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        return lhs.level == rhs.level && lhs.variable == rhs.variable
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(variable)
+        hasher.combine(level)
+    }
+}
+
+extension String {
+    /// Split a name like `temperature_850hPa` into `temperature` and `850`, working on UTF-8 bytes instead of Foundation string search.
+    ///
+    /// Accepts the same names as the previous `lastIndex(of: "_")` and `range(of: unit)` parser: the level is the text between the
+    /// last `_` and the first occurrence of `unit` after it, parsed with `Int` (so an optional `+` or `-` sign is accepted), and any
+    /// text after `unit` is ignored.
+    fileprivate func splitVariableAndLevel(unit: StaticString) -> (name: Substring, level: Int)? {
+        let utf8 = self.utf8
+        guard let separator = utf8.lastIndex(of: UInt8(ascii: "_")) else {
+            return nil
+        }
+        let levelStart = utf8.index(after: separator)
+        let unitStart = unit.withUTF8Buffer { unit -> String.Index? in
+            var position = levelStart
+            while position < utf8.endIndex {
+                if utf8[position...].starts(with: unit) {
+                    return position
+                }
+                position = utf8.index(after: position)
+            }
+            return nil
+        }
+        guard let unitStart, let level = Int(self[levelStart..<unitStart]) else {
+            return nil
+        }
+        return (self[..<separator], level)
+    }
+
+    /// Returns `self` followed by `_`, the level and the unit, e.g. `temperature_850hPa`.
+    fileprivate func appendingLevel(_ level: Int, unit: String) -> String {
+        let levelString = String(level)
+        var result = self
+        result.reserveCapacity(utf8.count + 1 + levelString.utf8.count + unit.utf8.count)
+        result.append("_")
+        result.append(levelString)
+        result.append(unit)
+        return result
     }
 }
 
