@@ -177,16 +177,24 @@ struct OmFileSplitter {
     }
 
     func read<Variable: GenericVariable>(variable: Variable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil) async throws -> [Float] {
+        if let data = try await readIfPresent(variable: variable, location: location, level: level, time: time, run: run) {
+            return data
+        }
+        OmMetrics.memoryReadAllocated.wrappingAdd(time.time.count * location.count * MemoryLayout<Float>.stride, ordering: .relaxed)
+        return [Float](repeating: .nan, count: time.time.count * location.count)
+    }
+
+    /// Like `read`, but returns nil if no file stores this variable for the requested time.
+    /// Callers can then skip interpolation and aggregation of data that would only contain NaN.
+    func readIfPresent<Variable: GenericVariable>(variable: Variable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil) async throws -> [Float]? {
         let indexTime = time.time.toIndexTime()
         let nTime = indexTime.count
         var start = indexTime.lowerBound
-        OmMetrics.memoryReadAllocated.wrappingAdd(nTime * location.count * MemoryLayout<Float>.stride, ordering: .relaxed)
-        
-        /// If yearly files are present, the start parameter is moved to read fewer files later
-        var out = [Float](repeating: .nan, count: nTime * location.count)
-        
+
         /// Read individual runs from dedicated database
         if let run {
+            OmMetrics.memoryReadAllocated.wrappingAdd(nTime * location.count * MemoryLayout<Float>.stride, ordering: .relaxed)
+            var out = [Float](repeating: .nan, count: nTime * location.count)
             let file = OmFileType.run(domain: domain, variable: variable.omFileName.file, run: run)
             try await OmFileSystemManager.instance.with(file: file) { omFile in
                 guard let timestamps = omFile.timestamps else {
@@ -237,8 +245,15 @@ struct OmFileSplitter {
         }
 
         guard let directory = try await OmFileSystemManager.instance.getSeriesDirectory(domain: domain, variable: variable.omFileName.file, ensembleMember: time.ensembleMember, previousDay: time.previousDay) else {
-            return out
+            return nil
         }
+        /// Without master, yearly or rolling files, only time chunks can contain data
+        if masterTimeRange == nil, directory.yearRange.isEmpty, nMembers <= 1, indexTime.divideRoundedUp(divisor: nTimePerFile).clamped(to: directory.chunkRange).isEmpty {
+            return nil
+        }
+        OmMetrics.memoryReadAllocated.wrappingAdd(nTime * location.count * MemoryLayout<Float>.stride, ordering: .relaxed)
+        /// If yearly files are present, the start parameter is moved to read fewer files later
+        var out = [Float](repeating: .nan, count: nTime * location.count)
 
         if let masterTimeRange {
             let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
