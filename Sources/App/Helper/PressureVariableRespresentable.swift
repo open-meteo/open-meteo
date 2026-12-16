@@ -357,6 +357,13 @@ where
     Surface: GenericVariableMixable, Pressure: GenericVariableMixable,
     Height: GenericVariableMixable
 {
+    var requiresStoredData: Bool {
+        switch self {
+        case .surface(let variable): return variable.requiresStoredData
+        case .pressure(let variable): return variable.requiresStoredData
+        case .height(let variable): return variable.requiresStoredData
+        }
+    }
 }
 
 enum VariableOrDerived<
@@ -485,7 +492,9 @@ where Variable: FlatBuffersVariable {
 
 extension VariableOrSpread: GenericVariableMixable
 where Variable: GenericVariableMixable {
-
+    var requiresStoredData: Bool {
+        variable.requiresStoredData
+    }
 }
 
 extension GenericVariable {

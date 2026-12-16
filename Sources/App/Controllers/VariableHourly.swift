@@ -1,7 +1,7 @@
 import Foundation
 
 /// Define all available surface weather variables
-enum ForecastSurfaceVariable: String, GenericVariableMixable {
+enum ForecastSurfaceVariable: String, GenericVariableMixable, CaseIterable {
     /// Maps to `temperature_2m`. Used for compatibility with `current_weather` block
     case temperature
     /// Maps to `windspeed_10m`. Used for compatibility with `current_weather` block
@@ -535,10 +535,22 @@ enum ForecastSurfaceVariable: String, GenericVariableMixable {
             return self
         }
     }
+
+    /// Variables computed from time and position alone have values without stored data. So has `evapotranspiration`
+    /// derived from latent heat flux: `max(0, NaN)` is 0. `DerivedVariablesWithoutDataTests` checks every other variable
+    /// against readers of empty domains.
+    var requiresStoredData: Bool {
+        switch self {
+        case .is_day, .terrestrial_radiation, .terrestrial_radiation_instant, .evapotranspiration:
+            return false
+        default:
+            return true
+        }
+    }
 }
 
 /// Available pressure level variables
-enum ForecastPressureVariableType: String, GenericVariableMixable {
+enum ForecastPressureVariableType: String, GenericVariableMixable, CaseIterable {
     case temperature
     case geopotential_height
     case relativehumidity
@@ -577,10 +589,13 @@ enum ForecastPressureVariableType: String, GenericVariableMixable {
 struct ForecastPressureVariable: PressureVariableRespresentable, GenericVariableMixable {
     let variable: ForecastPressureVariableType
     let level: Int
+
+    /// Every pressure level variable is derived from stored data
+    var requiresStoredData: Bool { true }
 }
 
 /// Available pressure level variables
-enum ForecastHeightVariableType: String, GenericVariableMixable {
+enum ForecastHeightVariableType: String, GenericVariableMixable, CaseIterable {
     case temperature
     case relativehumidity
     case relative_humidity
@@ -600,6 +615,9 @@ enum ForecastHeightVariableType: String, GenericVariableMixable {
 struct ForecastHeightVariable: HeightVariableRespresentable, GenericVariableMixable {
     let variable: ForecastHeightVariableType
     let level: Int
+
+    /// Every height level variable is derived from stored data
+    var requiresStoredData: Bool { true }
 }
 
 typealias ForecastVariable = SurfacePressureAndHeightVariable<VariableAndPreviousDay, VariableOrSpread<ForecastPressureVariable>, ForecastHeightVariable>

@@ -30,6 +30,13 @@ protocol GenericReaderOptionalProtocol<VariableOpt>: GenericReaderBaseProtocol {
 
     func get(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> DataAndUnit?
     func prefetchData(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> Bool
+
+    /// False if no time series of this reader's domain is stored. Reads of variables that `requiresStoredData` then return nil or only missing values.
+    var hasStoredData: Bool { get }
+}
+
+extension GenericReaderOptionalProtocol {
+    var hasStoredData: Bool { true }
 }
 
 extension GenericReaderProtocol {

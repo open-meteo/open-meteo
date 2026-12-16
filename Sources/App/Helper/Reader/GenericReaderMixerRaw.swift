@@ -1,6 +1,13 @@
 import Foundation
 
 protocol GenericVariableMixable: RawRepresentableString {
+    /// True if a reader returns nil or only missing values for this variable when its domain stores no time series.
+    /// False for variables computed from time and position alone, like `is_day`.
+    var requiresStoredData: Bool { get }
+}
+
+extension GenericVariableMixable {
+    var requiresStoredData: Bool { false }
 }
 
 /// Mix differnet domains together, that offer the same or similar variable set

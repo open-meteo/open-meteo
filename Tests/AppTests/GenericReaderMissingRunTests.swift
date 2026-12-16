@@ -6,6 +6,11 @@ import Vapor
 @Suite struct GenericReaderMissingRunTests {
     private let run = Timestamp(1902, 1, 1, 6).toIsoDateTime()
 
+    init() throws {
+        // Domain sources check the local data directory for stored series
+        try FileManager.default.createDirectory(atPath: OpenMeteo.dataDirectory, withIntermediateDirectories: true)
+    }
+
     private func options(run: IsoDateTime? = nil) throws -> GenericReaderOptions {
         try GenericReaderOptions(run: run)
     }
