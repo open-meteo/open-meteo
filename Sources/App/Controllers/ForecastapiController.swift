@@ -308,7 +308,9 @@ struct WeatherApiController {
             let nVariables = (nParamsHourly + nParamsMinutely + nParamsCurrent + nParamsDaily) * domains.reduce(0, { $0 + $1.countEnsembleMember }) + nVariableNonEnsemble
             // Currently the old calculation basically blocks climate data access very early. Adjust weigthing a bit
             let nVariablesAdjusted = type == .seasonal ? nVariables / 24 / 5 : nVariables
-            let options = try params.readerOptions()
+            var options = try params.readerOptions()
+            /// Locations of this request are read one after another and often share compressed chunks
+            options.decodedChunks = DecodedChunkCache()
             let temporalResolution = params.temporal_resolution ?? temporalResolutionDefault
             
             /// Only read 15 minutely data if actually necessary

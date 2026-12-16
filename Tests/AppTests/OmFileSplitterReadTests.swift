@@ -46,6 +46,77 @@ import Testing
         }
     }
 
+    /// Reads through the decoded chunk cache must match single reads: at chunk borders, in the last partial chunk of a row,
+    /// across two time chunks and for time steps outside of the stored data
+    @Test func cachedReadsMatchSingleReads() async throws {
+        let written = try await writeTestData()
+        defer { written.remove() }
+        let cache = DecodedChunkCache()
+        let cached = OmFileSplitter(domain, decodedChunks: cache)
+        let single = OmFileSplitter(domain)
+        let start = written.time.range.lowerBound
+        let windows = [
+            TimerangeDt(start: start.add(hours: -2), nTime: 16, dtSeconds: 3600), // both time chunks and missing steps
+            TimerangeDt(start: start.add(hours: 1), nTime: 4, dtSeconds: 3600), // first time chunk only
+            TimerangeDt(start: start.add(hours: 6), nTime: 6, dtSeconds: 3600) // second time chunk only
+        ]
+        let nLocations = domain.grid.count
+        // Second pass in reverse order reads everything from the cache
+        for location in Array(0..<nLocations) + (0..<nLocations).reversed() {
+            for window in windows {
+                let a = try await cached.read(variable: written.variable, location: location..<location + 1, level: 0, time: window.toSettings())
+                let b = try await single.read(variable: written.variable, location: location..<location + 1, level: 0, time: window.toSettings())
+                #expect(a.map(\.bitPattern) == b.map(\.bitPattern), "location \(location) time \(window.prettyString())")
+                #expect(a.map(\.bitPattern) == written.expected(location: location, time: window).map(\.bitPattern))
+            }
+        }
+        #expect(cache.bytes > 0)
+        // Multiple locations are not cached
+        let row = try await cached.read(variable: written.variable, location: 4..<9, level: 0, time: windows[0].toSettings())
+        let rowSingle = try await single.read(variable: written.variable, location: 4..<9, level: 0, time: windows[0].toSettings())
+        #expect(row.map(\.bitPattern) == rowSingle.map(\.bitPattern))
+        // A missing file is not cached
+        let absent = SplitterTestVariable(file: "__splitter_absent_\(UUID().uuidString)")
+        let bytes = cache.bytes
+        #expect(try await cached.readIfPresent(variable: absent, location: 3..<4, level: 0, time: windows[0].toSettings()) == nil)
+        #expect(cache.bytes == bytes)
+    }
+
+    /// Readers created with the same options share the cache and return the same values as readers without it
+    @Test func readersShareDecodedChunks() async throws {
+        let written = try await writeTestData()
+        defer { written.remove() }
+        var options = try GenericReaderOptions()
+        options.decodedChunks = DecodedChunkCache()
+        let time = TimerangeDt(start: written.time.range.lowerBound, nTime: 24, dtSeconds: 900).toSettings()
+        for position in [0, 5, 6, 11, 12, 14, 15, 44] {
+            let cached = try await GenericReader<SplitterTestDomain, SplitterTestVariable>(domain: domain, position: position, options: options)
+            let single = try await GenericReader<SplitterTestDomain, SplitterTestVariable>(domain: domain, position: position, options: GenericReaderOptions())
+            let a = try await cached.get(variable: written.variable, time: time)
+            let b = try await single.get(variable: written.variable, time: time)
+            #expect(a.data.map(\.bitPattern) == b.data.map(\.bitPattern))
+            #expect(a.unit == b.unit)
+        }
+        #expect(try #require(options.decodedChunks).bytes > 0)
+    }
+
+    @Test func decodedChunkCacheIsBounded() {
+        let cache = DecodedChunkCache(maxBytes: 4000)
+        func key(_ i: Int) -> DecodedChunkCache.Key {
+            .init(domain: .ecmwf_ifs01_ensemble, variable: "v", ensembleMember: 0, previousDay: 0, timeChunk: 0, segmentStart: i, fileTime: 0..<100)
+        }
+        for i in 0..<3000 {
+            cache.insert(key(i), [Float](repeating: Float(i), count: 100))
+            #expect(cache.bytes <= 4000)
+        }
+        #expect(cache.get(key(0)) == nil)
+        #expect(cache.get(key(2999)) == [Float](repeating: 2999, count: 100))
+        #expect(cache.get(key(2990)) != nil)
+        // Inserting an existing key keeps the first value
+        cache.insert(key(2999), [1])
+        #expect(cache.get(key(2999))?.count == 100)
+    }
+
     /// Write 12 hourly steps for every location, crossing the border between two time chunks
     private func writeTestData() async throws -> WrittenTestData {
         let splitter = OmFileSplitter(domain)

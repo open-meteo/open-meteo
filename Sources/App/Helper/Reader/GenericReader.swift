@@ -136,7 +136,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         let coords = modelCoordinates ?? domain.grid.getCoordinates(gridpoint: position)
         self.modelLat = coords.latitude
         self.modelLon = coords.longitude
-        self.omFileSplitter = OmFileSplitter(domain)
+        self.omFileSplitter = OmFileSplitter(domain, decodedChunks: options.decodedChunks)
         self.run = options.run
     }
 
@@ -154,7 +154,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         self.targetElevation = elevation.isNaN ? gridpoint.gridElevation.numeric : elevation
         self.run = options.run
 
-        omFileSplitter = OmFileSplitter(domain)
+        omFileSplitter = OmFileSplitter(domain, decodedChunks: options.decodedChunks)
 
         (modelLat, modelLon) = domain.grid.getCoordinates(gridpoint: gridpoint.gridpoint)
     }
