@@ -321,7 +321,7 @@ struct GaussianGrid: Gridable {
         let centerElevation = elevations[minDistanceIndex]
         let deltaCenter = abs(centerElevation - elevation )
         if deltaCenter <= 100 {
-            return (centerPoint, .elevation(elevation))
+            return (centerPoint, .elevation(centerElevation))
         }
         // Resolve elevation for all grid cells
         try await getSurroundingElevation(gridpoints: gridpoints, elevation: &elevations, onlyMinDistanceIndex: minDistanceIndex, firstPass: false, elevationFile: elevationFile)
