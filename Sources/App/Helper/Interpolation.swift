@@ -171,8 +171,10 @@ extension Array where Element == Float {
             let fraction = Float(t.timeIntervalSince1970 % timeLow.dtSeconds) / Float(timeLow.dtSeconds)
 
             let B = self[index]
+            // Only the outer slope samples may be missing between two source times.
+            let C = index + 1 < count ? self[index + 1] : .nan
+            if fraction != 0 && C.isNaN { return .nan }
             let A = index - 1 < 0 ? B : self[index - 1].isNaN ? B : self[index - 1]
-            let C = index + 1 >= self.count ? B : self[index + 1].isNaN ? B : self[index + 1]
             let D = index + 2 >= self.count ? C : self[index + 2].isNaN ? B : self[index + 2]
             let h = Interpolations.hermite(A: A, B: B, C: C, D: D, fraction: fraction)
             /// adjust it to scalefactor, otherwise interpolated values show more level of detail

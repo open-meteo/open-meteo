@@ -207,6 +207,8 @@ public extension RandomAccessCollection where Element == Float, Index == Int {
         assert(self.count != 0)
         assert(0 <= fraction && fraction <= 1)
 
+        if fraction == 0 { return self[i % count] }
+        if fraction == 1 { return self[(i + 1) % count] }
         let A = self[(i - 1 + count) % count]
         let B = self[i % count]
         let C = self[(i + 1) % count]
