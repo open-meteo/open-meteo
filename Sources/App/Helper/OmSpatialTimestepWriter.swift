@@ -109,6 +109,23 @@ actor OmSpatialTimestepWriter {
         return writer
     }
     
+    /// Chunk dimensions `[y, x]` of each variable in this file.
+    ///
+    /// Files kept in `data_spatial` use 32x32 chunks for spatial access. Temporary files are only read back by the
+    /// time-series conversion, which processes blocks of `OmFileSplitter.spatialReadChunkDimensions`. For ensembles,
+    /// these blocks are a fraction of a grid row (1x377 for IFS 0.25° ensemble). With 32x32 chunks, each chunk would be
+    /// decompressed again for every grid row it spans, and each timestep and member is a separate file. Chunks equal to
+    /// the conversion blocks are decompressed exactly once.
+    var spatialChunkDimensions: [Int] {
+        let isTemporary = !(storeOnDisk && domain.domainRegistry.directorySpatial != nil)
+        if isTemporary && domain.countEnsembleMember > 1 {
+            let block = OmFileSplitter(domain).spatialReadChunkDimensions
+            return [block.y, block.x]
+        }
+        let y = min(domain.grid.ny, 32)
+        return [y, min(domain.grid.nx, 1024 / y)]
+    }
+
     func contains(member: Int, variable: any GenericVariable) -> Bool {
         return writtenVariables.contains(VariableMemberKey(variable: variable, member: member))
     }
@@ -121,9 +138,8 @@ actor OmSpatialTimestepWriter {
         }
         
         let writer = try getWriter()
-        
-        let y = min(domain.grid.ny, 32)
-        let chunks = [y, min(domain.grid.nx, 1024 / y)]
+
+        let chunks = spatialChunkDimensions
         let dimensions = [domain.grid.ny, domain.grid.nx]
         guard dimensions.reduce(1, *) == data.count else {
             fatalError(#function + ": Array size \(data.count) does not match dimensions \(dimensions)")
