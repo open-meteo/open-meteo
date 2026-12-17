@@ -547,7 +547,8 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
             scan: while offset + rangeBlockCount < count {
                 let nextKey = key &+ UInt64(rangeBlockCount)
                 // Stop at cached data rather than fetching it again to bridge a gap.
-                guard cache.get(key: nextKey, count: 1) == nil else { break }
+                // Presence check only: do not refresh the LUT, so a later prefetch of that block still sees its real last access
+                guard !cache.contains(key: nextKey) else { break }
                 switch blockStates[nextKey]?.status {
                 case .running?:
                     // Running work has a fixed range and cannot be absorbed.
