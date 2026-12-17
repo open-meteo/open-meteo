@@ -73,6 +73,18 @@ extension AtomicBlockCache {
         #expect(await pages.trackedPages == 1)
     }
 
+    @Test func releasesCapacityAfterBurst() async {
+        let start = ContinuousClock.now
+        let pages = PrefetchedPages(rotationInterval: .seconds(60), now: start)
+        #expect(await pages.markPrefetched(pages: 0..<100_000, now: start) == [0..<100_000])
+        #expect(await pages.capacity >= 100_000)
+        // Light traffic afterwards: the burst moves to `previous`, then is dropped instead of kept as spare capacity
+        _ = await pages.markPrefetched(pages: 200_000..<200_001, now: start + .seconds(61))
+        _ = await pages.markPrefetched(pages: 200_001..<200_002, now: start + .seconds(122))
+        #expect(await pages.trackedPages == 2)
+        #expect(await pages.capacity < 10_000)
+    }
+
     @Test func concurrentCallersAdviseEachPageOnce() async {
         let pages = PrefetchedPages(rotationInterval: .seconds(60))
         let advised = await withTaskGroup(of: [Range<UInt32>].self) { group in
@@ -117,6 +129,9 @@ extension AtomicBlockCache {
         #expect(await file.prefetchedPages.trackedPages == 9)
         try await file.prefetchData(offset: 5, count: 0)
         #expect(await file.prefetchedPages.trackedPages == 9)
+        // Bulk ranges are advised without tracking
+        let large = MmapFileDeduplicatedPrefetch.maxTrackedPagesPerCall
+        #expect(MmapFileDeduplicatedPrefetch.pageRange(offset: 0, count: (large + 1) * pageSize, pageSize: pageSize).count > large)
 
         #expect(Data(try file.getData(offset: 3, count: 2 * pageSize)) == contents.subdata(in: 3..<(3 + 2 * pageSize)))
         let tail = try file.withData(offset: contents.count - 50, count: 50) { Data($0) }
@@ -164,6 +179,20 @@ extension AtomicBlockCache {
         // Only the stale lookup counted as an access; recent and partial lookups do not write the LUT
         #expect(cache.accessCount(key: 0) == 1)
         #expect(cache.accessCount(key: 1) == 1)
+    }
+
+    @Test func concurrentStaleLookupsAdviseOnce() async {
+        let cache = AtomicBlockCache(data: DataAsClass(data: Data(count: 80 * 4)), blockSize: 64)
+        cache.set(key: 0, value: Data(repeating: 1, count: 64))
+        cache.setLastAccess(key: 0, secondsAgo: 120)
+        let stale = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<32 {
+                group.addTask { cache.getForPrefetch(key: 0, count: 1)?.recentlyAccessed == false }
+            }
+            return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
+        }
+        #expect(stale == 1)
+        #expect(cache.accessCount(key: 0) == 1)
     }
 
     @Test func prefetchSkipsAdviceForRecentlyAccessedBlocks() async throws {

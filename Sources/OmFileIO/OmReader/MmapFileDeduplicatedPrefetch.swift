@@ -16,6 +16,9 @@ public struct MmapFileDeduplicatedPrefetch: OmFileReaderBackend, Sendable {
     /// Kernel page size, usually 4 KiB on Linux
     static let pageSize = Int(getpagesize())
 
+    /// Larger prefetches are advised directly (16 MiB with 4 KiB pages)
+    static var maxTrackedPagesPerCall: Int { 4096 }
+
     public typealias DataType = UnsafeRawBufferPointer
 
     /// Pages are advised at most once per `rotationInterval` (at least once per two intervals)
@@ -36,8 +39,8 @@ public struct MmapFileDeduplicatedPrefetch: OmFileReaderBackend, Sendable {
         }
         let pageSize = Self.pageSize
         let pages = Self.pageRange(offset: offset, count: count, pageSize: pageSize)
-        guard let upperPage = UInt32(exactly: pages.upperBound) else {
-            // Page indices beyond 32 bits (16 TiB with 4 KiB pages). Advise without deduplication.
+        guard let upperPage = UInt32(exactly: pages.upperBound), pages.count <= Self.maxTrackedPagesPerCall else {
+            // Page indices beyond 32 bits (16 TiB with 4 KiB pages), or a bulk range that would hold the actor for long. Advise without deduplication.
             file.prefetchData(offset: offset, count: count, advice: .willneed)
             return
         }
@@ -95,6 +98,11 @@ actor PrefetchedPages {
         previous.count + current.count
     }
 
+    /// Allocated capacity of both sets, in pages
+    var capacity: Int {
+        previous.capacity + current.capacity
+    }
+
     /// Mark `pages` as prefetched. Returns the runs of consecutive pages that were not prefetched recently and still need an advice.
     /// Returns an empty array if every page was prefetched recently.
     func markPrefetched(pages: Range<UInt32>, now: ContinuousClock.Instant = .now) -> [Range<UInt32>] {
@@ -102,14 +110,17 @@ actor PrefetchedPages {
         var missing = [Range<UInt32>]()
         var runStart: UInt32? = nil
         for page in pages {
-            // Most pages are hot in `current`, so one lookup suffices for them
-            if current.contains(page) || previous.contains(page) {
+            // Hot pages are usually in `current`, so one lookup suffices for them. Without `previous`, insert directly.
+            let isRecent = previous.isEmpty ? !current.insert(page).inserted : current.contains(page) || previous.contains(page)
+            if isRecent {
                 if let start = runStart {
                     missing.append(start..<page)
                     runStart = nil
                 }
             } else {
-                current.insert(page)
+                if !previous.isEmpty {
+                    current.insert(page)
+                }
                 if runStart == nil {
                     runStart = page
                 }

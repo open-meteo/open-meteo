@@ -1355,7 +1355,6 @@ struct AtomicCacheCoordinatorTests {
         let probe = FetchProbe()
         for key: UInt64 in [2, 4] {
             Data(repeating: UInt8(key), count: 64).withUnsafeBytes { _ = cache.cache.set(key: key, value: $0) }
-            cache.cache.setLastAccess(key: key, secondsAgo: 120)
         }
         let returned = Mutex(false)
         let reader = Task {

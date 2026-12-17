@@ -255,37 +255,47 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
         let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
         let recentSince = (time &- Self.prefetchAdviceIntervalSeconds * 1_000_000_000) & Self.timestampMask
         let blockCount = blockCount
-        let recent: UnsafeRawBufferPointer?? = data.withMutableUnsafeBytes { bytes in
+        return data.withMutableUnsafeBytes { bytes -> (buffer: UnsafeRawBufferPointer, recentlyAccessed: Bool)? in
             let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
-            // Read-only pass, same probing as `get`
+            // Same probing as `get`, but read-only until all blocks are found
             outer: for lookAhead: UInt64 in 0..<1024 {
-                let slot = (key &+ lookAhead) % UInt64(blockCount)
-                if slot + count > blockCount {
+                let slot = Int((key &+ lookAhead) % UInt64(blockCount))
+                if slot + Int(count) > blockCount {
                     continue
                 }
                 var isRecent = true
-                for i in 0..<count {
-                    let entry = entries[Int(slot + i)].load(ordering: .acquiring)
-                    guard entry.first == UInt(key &+ i) && entry.second & 0x1 == 1 else {
+                for i in 0..<Int(count) {
+                    let entry = entries[slot + i].load(ordering: .acquiring)
+                    guard entry.first == UInt(key &+ UInt64(i)) && entry.second & 0x1 == 1 else {
                         continue outer
                     }
                     isRecent = isRecent && (entry.second & Self.timestampMask) >= recentSince
                 }
-                guard isRecent else {
-                    return .some(nil)
+                let dest = bytes.baseAddress?.advanced(by: blockCount * MemoryLayout<WordPair>.size + blockSize * slot)
+                let buffer = UnsafeRawBufferPointer(start: dest, count: blockSize * Int(count))
+                guard !isRecent else {
+                    return (buffer, true)
                 }
-                let dest = bytes.baseAddress?.advanced(by: blockCount * MemoryLayout<WordPair>.size + blockSize * Int(slot))
-                return UnsafeRawBufferPointer(start: dest, count: blockSize * Int(count))
+                // Refresh like a read. Of concurrent callers, only those that move a block from stale to fresh advise it.
+                var refreshedStale = false
+                for i in 0..<Int(count) {
+                    while true {
+                        let entry = entries[slot + i].load(ordering: .acquiring)
+                        guard entry.first == UInt(key &+ UInt64(i)) && entry.second & 0x1 == 1 else {
+                            return nil // Replaced meanwhile
+                        }
+                        let counter = min((entry.second & Self.accessCountMask) + 2, Self.accessCountMask)
+                        let refreshed = WordPair(first: entry.first, second: (time & Self.timestampMask) | counter | 1)
+                        guard entries[slot + i].compareExchange(expected: entry, desired: refreshed, ordering: .acquiring).exchanged else {
+                            continue
+                        }
+                        refreshedStale = refreshedStale || (entry.second & Self.timestampMask) < recentSince
+                        break
+                    }
+                }
+                return (buffer, !refreshedStale)
             }
             return nil
-        }
-        switch recent {
-        case .none:
-            return nil
-        case .some(.some(let buffer)):
-            return (buffer, true)
-        case .some(.none):
-            return get(key: key, count: count).map { ($0, false) }
         }
     }
 
