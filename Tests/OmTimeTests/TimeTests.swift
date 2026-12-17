@@ -155,6 +155,7 @@ import Testing
             #expect(Array(time) == expected)
             #expect(time.map { $0 } == expected)
             #expect(time.underestimatedCount <= expected.count)
+            #expect(time.underestimatedCount == (time.dtSeconds == .dtSecondsMonthly ? 0 : time.count))
             var iterator = time.makeIterator()
             for timestamp in expected {
                 #expect(iterator.next() == timestamp)
@@ -167,5 +168,11 @@ import Testing
         #expect(Array(TimerangeDt(start: start, nTime: 3, dtSeconds: 3600)) == [start, start.add(3600), start.add(7200)])
         #expect(Array(TimerangeDt(start: start, to: start.add(7201), dtSeconds: 3600)) == [start, start.add(3600), start.add(7200)])
         #expect(Array(TimerangeDt(range: Timestamp(2021, 11, 15)..<Timestamp(2022, 2, 2), dtSeconds: .dtSecondsMonthly)) == [Timestamp(2021, 11, 1), Timestamp(2021, 12, 1), Timestamp(2022, 1, 1)])
+    }
+
+    @Test func timerangeDurationOverflow() {
+        let time = TimerangeDt(start: Timestamp(Int.min), to: Timestamp(0), dtSeconds: Int.max)
+        #expect(time.underestimatedCount == 0)
+        #expect(Array(time) == [Timestamp(Int.min), Timestamp(-1)])
     }
 }

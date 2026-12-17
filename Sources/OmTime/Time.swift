@@ -541,12 +541,13 @@ extension TimerangeDt: Sequence {
         return Iterator(range: range, dtSeconds: dtSeconds)
     }
 
-    /// Lets `map` and `Array(...)` reserve capacity. `count` rounds down for ranges that are not a multiple of `dtSeconds`, so it never overestimates.
+    /// Reserve capacity for whole steps only. A range can span more than Int.max seconds even with few steps.
     @inlinable public var underestimatedCount: Int {
         if dtSeconds == .dtSecondsMonthly || dtSeconds <= 0 {
             return 0
         }
-        return count
+        let (seconds, overflow) = range.upperBound.timeIntervalSince1970.subtractingReportingOverflow(range.lowerBound.timeIntervalSince1970)
+        return overflow ? 0 : seconds / dtSeconds
     }
 }
 
