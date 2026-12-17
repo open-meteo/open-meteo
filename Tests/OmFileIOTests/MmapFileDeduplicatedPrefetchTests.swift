@@ -119,7 +119,7 @@ extension AtomicBlockCache {
         #expect(await file.prefetchedPages.trackedPages == 9)
 
         #expect(Data(try file.getData(offset: 3, count: 2 * pageSize)) == contents.subdata(in: 3..<(3 + 2 * pageSize)))
-        let tail = try await file.withData(offset: contents.count - 50, count: 50) { Data($0) }
+        let tail = try file.withData(offset: contents.count - 50, count: 50) { Data($0) }
         #expect(tail == contents.suffix(50))
     }
 
