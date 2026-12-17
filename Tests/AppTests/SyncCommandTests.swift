@@ -197,7 +197,8 @@ struct SyncDownloadTests {
         let payloads = [Data((0..<210_000).map { UInt8($0 % 251) }), Data(repeating: 42, count: 110_000), Data(), Data([7])]
         let old = Data("old destination".utf8)
         let modified = "Mon, 01 Jun 2026 12:00:00 GMT"
-        let observed = Mutex((active: 0, maximum: 0, firstFinished: false, overlapped: false))
+        let observed = Mutex((active: 0, maximum: 0, overlapped: false))
+        let secondFileRequested = DownloadTestSignal()
         try await withApp { app in
             app.lifecycle.use(ShutdownServer())
             app.on(.HEAD, ":file") { _ -> Response in
@@ -213,15 +214,15 @@ struct SyncDownloadTests {
                 observed.withLock {
                     $0.active += 1
                     $0.maximum = max($0.maximum, $0.active)
-                    if index == 1 && !$0.firstFinished { $0.overlapped = true }
                 }
                 defer { observed.withLock { $0.active -= 1 } }
+                if index == 1 { secondFileRequested.signal() }
                 if index == 0 && range.lowerBound == 0 {
-                    try await Task.sleep(for: .milliseconds(300))
+                    if concurrent > 1 {
+                        let overlapped = await secondFileRequested.wait()
+                        observed.withLock { $0.overlapped = overlapped }
+                    }
                     #expect(try Data(contentsOf: directory.appendingPathComponent("0")) == old)
-                    observed.withLock { $0.firstFinished = true }
-                } else {
-                    try await Task.sleep(for: .milliseconds(20))
                 }
                 return Response(status: .partialContent, headers: [
                     "Content-Range": "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(payloads[index].count)",
