@@ -1,6 +1,6 @@
 
 
-enum EcmwfEcdpsIfsVariable: String, CaseIterable, GenericVariable {
+enum EcmwfEcdpsIfsVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case wind_u_component_10m
     case wind_v_component_10m
     case wind_u_component_100m
@@ -466,7 +466,7 @@ enum EcmwfEcdpsIfsVariable: String, CaseIterable, GenericVariable {
 
 
 
-enum EcmwfEcdpsIfsEuropeEnsembleVariable: String, CaseIterable, GenericVariable {
+enum EcmwfEcdpsIfsEuropeEnsembleVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case wind_u_component_10m
     case wind_v_component_10m
     case wind_u_component_100m
@@ -558,7 +558,7 @@ enum EcmwfEcdpsIfsEuropeEnsembleVariable: String, CaseIterable, GenericVariable 
     }
 }
 
-enum EcmwfEcdpsAifsEuropeEnsembleVariable: String, CaseIterable, GenericVariable {
+enum EcmwfEcdpsAifsEuropeEnsembleVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case wind_u_component_10m
     case wind_v_component_10m
     case wind_u_component_100m

@@ -9,7 +9,7 @@ Sources:
  - https://cds.climate.copernicus.eu/cdsapp#!/dataset/reanalysis-cerra-single-levels?tab=form
  - https://cds.climate.copernicus.eu/cdsapp#!/dataset/reanalysis-cerra-height-levels?tab=overview
  */
-enum CerraVariable: String, CaseIterable, GenericVariable {
+enum CerraVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case temperature_2m
     case wind_speed_10m
     case wind_direction_10m

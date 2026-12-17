@@ -1,7 +1,7 @@
 import Foundation
 
 /// Define all available surface weather variables
-enum ForecastSurfaceVariable: String, GenericVariableMixable {
+enum ForecastSurfaceVariable: String, StringEnumHashable, GenericVariableMixable {
     /// Maps to `temperature_2m`. Used for compatibility with `current_weather` block
     case temperature
     /// Maps to `windspeed_10m`. Used for compatibility with `current_weather` block
@@ -538,7 +538,7 @@ enum ForecastSurfaceVariable: String, GenericVariableMixable {
 }
 
 /// Available pressure level variables
-enum ForecastPressureVariableType: String, GenericVariableMixable {
+enum ForecastPressureVariableType: String, StringEnumHashable, GenericVariableMixable {
     case temperature
     case geopotential_height
     case relativehumidity
@@ -580,7 +580,7 @@ struct ForecastPressureVariable: PressureVariableRespresentable, GenericVariable
 }
 
 /// Available pressure level variables
-enum ForecastHeightVariableType: String, GenericVariableMixable {
+enum ForecastHeightVariableType: String, StringEnumHashable, GenericVariableMixable {
     case temperature
     case relativehumidity
     case relative_humidity

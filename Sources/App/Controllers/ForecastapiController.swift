@@ -743,7 +743,7 @@ struct MultiDomainsReader: ModelFlatbufferSerialisable {
  
  Note Nov 2022: Use the term `seamless` instead of `mix`
  */
-enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
+enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseIterable, Sendable {
     case best_match
 
     case gfs_seamless

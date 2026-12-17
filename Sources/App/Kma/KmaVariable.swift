@@ -3,7 +3,7 @@ import Foundation
 /**
  List of all surface Kma variables
  */
-enum KmaSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum KmaSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case temperature_2m
     /// Note: The provided cloud cover total is way too high
     // case cloud_cover
@@ -158,7 +158,7 @@ enum KmaSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableM
 /**
  Types of pressure level variables
  */
-enum KmaPressureVariableType: String, CaseIterable {
+enum KmaPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component

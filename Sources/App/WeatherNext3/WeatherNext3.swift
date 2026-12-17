@@ -1,6 +1,6 @@
 import Foundation
 
-enum WeatherNext3Domain: String, GenericDomain, CaseIterable {
+enum WeatherNext3Domain: String, StringEnumHashable, GenericDomain, CaseIterable {
     case surface, station
 
     var domainRegistry: DomainRegistry {
@@ -71,7 +71,7 @@ enum WeatherNext3Domain: String, GenericDomain, CaseIterable {
     }
 }
 
-enum WeatherNext3Statistic: String, CaseIterable {
+enum WeatherNext3Statistic: String, StringEnumHashable, CaseIterable {
     case mean, p10, p25, p50, p75, p90
 }
 
@@ -83,7 +83,7 @@ protocol WeatherNext3Field: RawRepresentable, CaseIterable, Hashable, Sendable w
     var statistics: [WeatherNext3Statistic] { get }
 }
 
-enum WeatherNext3StationField: String, WeatherNext3Field {
+enum WeatherNext3StationField: String, StringEnumHashable, WeatherNext3Field {
     case temperature_2m
     case dew_point_2m
 
@@ -100,7 +100,7 @@ enum WeatherNext3StationField: String, WeatherNext3Field {
     var statistics: [WeatherNext3Statistic] { WeatherNext3Statistic.allCases }
 }
 
-enum WeatherNext3SurfaceField: String, WeatherNext3Field {
+enum WeatherNext3SurfaceField: String, StringEnumHashable, WeatherNext3Field {
     case pressure_msl
     case sea_surface_temperature
     case precipitation

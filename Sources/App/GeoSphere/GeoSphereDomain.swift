@@ -5,7 +5,7 @@ import Vapor
 /// GeoSphere Austria regional models
 /// AROME 2.5km: https://data.hub.geosphere.at/dataset/nwp-v1-1h-2500m (discontinued on 4 November 2026)
 /// C-LAEF AlpeAdria 1km (deterministic control run): https://data.hub.geosphere.at/dataset/nwp-v2-1h-1km
-enum GeoSphereDomain: String, GenericDomain, CaseIterable {
+enum GeoSphereDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
     case arome_austria
     case claef_austria
 
@@ -73,7 +73,7 @@ enum GeoSphereDomain: String, GenericDomain, CaseIterable {
 
 /// The weather symbol (AROME `SYMBOL`, C-LAEF `sy`) uses GeoSphere-specific codes 1-32 (not WMO);
 /// the downloader maps them to WMO weather codes.
-enum GeoSphereVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum GeoSphereVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case temperature_2m
     case relative_humidity_2m
     case temperature_2m_min
@@ -240,7 +240,7 @@ enum GeoSphereVariable: String, CaseIterable, GenericVariable, GenericVariableMi
 }
 
 
-enum GeoSpherePressureVariableType: String, CaseIterable {
+enum GeoSpherePressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component

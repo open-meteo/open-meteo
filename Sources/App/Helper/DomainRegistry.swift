@@ -4,7 +4,7 @@ import Vapor
 /**
  List of all integrated domains
  */
-enum DomainRegistry: String, CaseIterable {
+enum DomainRegistry: String, StringEnumHashable, CaseIterable {
     case meteofrance_arome_france0025
     case meteofrance_arome_france_hd
     case meteofrance_arome_france0025_15min
@@ -688,24 +688,5 @@ struct DomainTimeSeriesMetadata {
         self.dtSeconds = domain.dtSeconds
         self.omFileLength = domain.omFileLength
         self.updateIntervalSeconds = domain.updateIntervalSeconds
-    }
-}
-
-extension DomainRegistry {
-    /// Position of the case in the declaration. A payload-free enum is stored as this index.
-    var caseIndex: Int {
-        withUnsafeBytes(of: self) { bytes in
-            bytes.count == 1 ? Int(bytes[0]) : Int(bytes.loadUnaligned(as: UInt16.self))
-        }
-    }
-
-    /// Compare the case instead of the raw string value. Domains are part of many dictionary keys in the read path.
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.caseIndex == rhs.caseIndex
-    }
-
-    /// Hash the case instead of the raw string value
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(caseIndex)
     }
 }

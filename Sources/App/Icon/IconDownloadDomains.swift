@@ -1,5 +1,5 @@
 /// Upstream ICON feeds. Download metadata does not require a loaded storage grid.
-enum IconDownloadDomains: String, CaseIterable, Sendable {
+enum IconDownloadDomains: String, StringEnumHashable, CaseIterable, Sendable {
     case aicon
     case icon
     case iconEu = "icon-eu"

@@ -1,4 +1,16 @@
 import Foundation
+import OmFileIO
+
+typealias StringEnumHashable = OmFileIO.StringEnumHashable
+
+/// A single-case enum has no stored tag. Use StringEnumHashable when adding a second case.
+protocol SingleCaseStringEnumHashable: RawRepresentable, Hashable where RawValue == String {}
+
+extension SingleCaseStringEnumHashable {
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(UInt8(0))
+    }
+}
 
 enum RawRepresentableError: Error {
     case invalidValue(value: String, availableValues: [String])

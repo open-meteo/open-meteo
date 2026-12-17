@@ -3,14 +3,31 @@ import Testing
 @testable import App
 
 @Suite struct ReadPathKeyTests {
-    @Test func domainCaseIndexMatchesDeclarationOrder() {
-        #expect(MemoryLayout<DomainRegistry>.size <= 2)
+    @Test func stringEnumsHashByCaseIndex() {
+        // Exercise the Hashable witness used by dictionaries, including a non-CaseIterable enum.
+        func hash<T: Hashable>(_ value: T) -> Int {
+            var hasher = Hasher()
+            value.hash(into: &hasher)
+            return hasher.finalize()
+        }
+        #expect(hash(ProbabilityVariable.precipitation_probability) == hash(UInt8(0)))
+        #expect(hash(GfsSurfaceField.temperature_100m) == hash(UInt8(2)))
+        #expect(hash(ForecastSurfaceVariable.cloud_cover_mid_p75) == hash(UInt16(256)))
+        #expect((1...2).contains(MemoryLayout<DomainRegistry>.size))
         for (index, domain) in DomainRegistry.allCases.enumerated() {
-            #expect(domain.caseIndex == index)
+            let expected = MemoryLayout<DomainRegistry>.size == 1 ? hash(UInt8(index)) : hash(UInt16(index))
+            #expect(hash(domain) == expected)
             #expect(DomainRegistry(rawValue: domain.rawValue) == domain)
         }
         #expect(DomainRegistry.dwd_icon != DomainRegistry.dwd_icon_eu)
         #expect(Set(DomainRegistry.allCases).count == DomainRegistry.allCases.count)
+    }
+
+    @Test func seasonalVariablesWithSameCaseIndexStayDistinct() {
+        let surface = EcmwfSeasVariableAny(variable: EcmwfSeasVariableSingleLevel.temperature_2m)
+        let upper = EcmwfSeasVariableAny(variable: EcmwfSeasVariableUpperLevel.temperature_1000hPa)
+        #expect(surface != upper)
+        #expect(Set([surface, upper, surface]).count == 2)
     }
 
     @Test func hourlyRangesMatchExpectedHashInputs() {

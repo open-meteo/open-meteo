@@ -1,4 +1,4 @@
-enum EumetsatSarahVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum EumetsatSarahVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case shortwave_radiation
     case direct_radiation
 

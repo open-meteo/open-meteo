@@ -3,7 +3,7 @@ import Foundation
 /**
  List of all surface Dmi variables
  */
-enum DmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum DmiSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case temperature_2m
     case cloud_cover
     case cloud_cover_low
@@ -212,7 +212,7 @@ enum DmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableM
 /**
  Types of pressure level variables
  */
-enum DmiPressureVariableType: String, CaseIterable {
+enum DmiPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component

@@ -3,24 +3,24 @@ import enum OpenMeteoSdk.openmeteo_sdk_Unit
 
 typealias SiUnit = openmeteo_sdk_Unit
 
-enum TemperatureUnit: String, Codable {
+enum TemperatureUnit: String, StringEnumHashable, Codable {
     case celsius
     case fahrenheit
 }
 
-enum WindspeedUnit: String, Codable {
+enum WindspeedUnit: String, StringEnumHashable, Codable {
     case kmh
     case mph
     case kn
     case ms
 }
 
-enum PrecipitationUnit: String, Codable {
+enum PrecipitationUnit: String, StringEnumHashable, Codable {
     case mm
     case inch
 }
 
-enum LengthUnit: String, Codable {
+enum LengthUnit: String, StringEnumHashable, Codable {
     case metric
     case imperial
 }

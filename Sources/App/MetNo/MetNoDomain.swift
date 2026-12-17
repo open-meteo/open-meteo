@@ -1,7 +1,7 @@
 import Foundation
 import OmFileFormat
 
-enum MetNoDomain: String, GenericDomain, CaseIterable {
+enum MetNoDomain: String, SingleCaseStringEnumHashable, GenericDomain, CaseIterable {
     case nordic_pp
 
     var domainRegistry: DomainRegistry {
@@ -56,7 +56,7 @@ enum MetNoDomain: String, GenericDomain, CaseIterable {
     }
 }
 
-enum MetNoVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum MetNoVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case temperature_2m
     case cloud_cover
     case pressure_msl

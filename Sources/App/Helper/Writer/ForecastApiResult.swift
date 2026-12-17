@@ -353,7 +353,7 @@ extension Array where Element == ApiSectionString {
     }
 }
 
-enum ForecastResultFormat: String, Codable {
+enum ForecastResultFormat: String, StringEnumHashable, Codable {
     case json
     case xlsx
     case csv

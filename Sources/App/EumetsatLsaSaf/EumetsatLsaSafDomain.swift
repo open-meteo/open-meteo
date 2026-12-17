@@ -1,4 +1,4 @@
-enum EumetsatLsaSafDomain: String, GenericDomain, CaseIterable {
+enum EumetsatLsaSafDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
     case msg
     case iodc
 
