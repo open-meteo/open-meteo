@@ -244,9 +244,28 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
         }
     }
 
+    /// A prefetch skips page advice for cached blocks that were accessed within this many seconds. Their pages were advised or read recently.
+    static var prefetchAdviceIntervalSeconds: UInt { 60 }
+
     /// Return if all keys are available sequentially in the cache
     func get(key: UInt64, count: UInt64) -> UnsafeRawBufferPointer? {
+        getWithLastAccess(key: key, count: count)?.buffer
+    }
+
+    /// Like `get(key:count:)`, but also returns whether every block was already accessed within `prefetchAdviceIntervalSeconds` before this call.
+    /// Prefetches use it to skip `madvise` for blocks the LUT shows as recently used.
+    func getForPrefetch(key: UInt64, count: UInt64) -> (buffer: UnsafeRawBufferPointer, recentlyAccessed: Bool)? {
         let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
+        guard case let (buffer, lastAccess)? = getWithLastAccess(key: key, count: count, time: time) else {
+            return nil
+        }
+        let recentSince = (time &- Self.prefetchAdviceIntervalSeconds * 1_000_000_000) & Self.timestampMask
+        return (buffer, lastAccess >= recentSince)
+    }
+
+    /// Return if all keys are available sequentially in the cache, together with the oldest access timestamp of these blocks before this call.
+    /// The timestamp has the resolution of `timestampMask`.
+    func getWithLastAccess(key: UInt64, count: UInt64, time: UInt = UInt(Date().timeIntervalSince1970 * 1_000_000_000)) -> (buffer: UnsafeRawBufferPointer, lastAccess: UInt)? {
         let lookAheadCount: UInt64 = 1024
         let blockCount = blockCount
         return data.withMutableUnsafeBytes { bytes in
@@ -256,6 +275,7 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                 if slot + count > blockCount {
                     continue // Key range would hit the end of the cache block
                 }
+                var lastAccess = UInt.max
                 for i in 0..<count {
                     let slot = Int((slot &+ i) % UInt64(blockCount))
                     let key = (key &+ UInt64(i))
@@ -275,13 +295,14 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                             continue
                         }
                         // Slot ok
+                        lastAccess = min(lastAccess, entry.second & Self.timestampMask)
                         break
                     }
                 }
                 // Get data pointer and execute closure on data
                 // There is a slight chance, that data is modified while reading, but it should practically never happen
                 let dest = bytes.baseAddress?.advanced(by: blockCount * MemoryLayout<WordPair>.size + blockSize * Int(slot))
-                return UnsafeRawBufferPointer(start: dest, count: blockSize * Int(count))
+                return (UnsafeRawBufferPointer(start: dest, count: blockSize * Int(count)), lastAccess)
             }
             return nil
         }

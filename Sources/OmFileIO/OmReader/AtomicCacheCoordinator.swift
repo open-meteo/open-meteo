@@ -520,17 +520,18 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
             try Task.checkCancellation()
             let key = keyStart &+ UInt64(offset)
             // Another fetch may have filled this block while this caller awaited the actor or data.
-            if let value = cache.get(key: key, count: 1) {
-                if let request {
-                    request.pendingCompletions += 1
-                    request.receive(offset: outputOffset + offset * cache.blockSize, with: .success(value))
-                } else {
-                    // Advise only the requested bytes within this cached block.
-                    let blockStart = offset * cache.blockSize
-                    let adviceRange = prefetchByteRange.clamped(to: blockStart..<(blockStart + cache.blockSize))
-                    if !adviceRange.isEmpty {
-                        cache.advise(key: key, byteRange: (adviceRange.lowerBound - blockStart)..<(adviceRange.upperBound - blockStart), advice: .willneed)
-                    }
+            if let request, let value = cache.get(key: key, count: 1) {
+                request.pendingCompletions += 1
+                request.receive(offset: outputOffset + offset * cache.blockSize, with: .success(value))
+                offset += 1
+                continue
+            }
+            if request == nil, case let (_, recentlyAccessed)? = cache.getForPrefetch(key: key, count: 1) {
+                // Advise only the requested bytes within this cached block. Skip it if the LUT shows an access within the last minute.
+                let blockStart = offset * cache.blockSize
+                let adviceRange = prefetchByteRange.clamped(to: blockStart..<(blockStart + cache.blockSize))
+                if !recentlyAccessed && !adviceRange.isEmpty {
+                    cache.advise(key: key, byteRange: (adviceRange.lowerBound - blockStart)..<(adviceRange.upperBound - blockStart), advice: .willneed)
                 }
                 offset += 1
                 continue
