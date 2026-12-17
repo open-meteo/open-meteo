@@ -10,6 +10,8 @@ extension ForecastapiResult {
                 var prefetchDone = prefetchLookAhead <= 0
                 var b = BufferAndAsyncWriter(writer: writer)
                 let multiLocation = results.count > 1
+                /// Readers cache data across sections. Free a location only once its last section is written
+                var remainingSections = variables.sectionCount
 
                 if withLocationHeader {
                     if !multiLocation, let location = results.first, let first = location.results.first {
@@ -29,56 +31,80 @@ extension ForecastapiResult {
                 }
 
                 if variables.currentVariables != nil {
+                    remainingSections -= 1
                     for (i, location) in results.enumerated() {
                         if !prefetchDone, prefetchLookAhead < results.count - i {
                             try await prefetchLocation(at: i + prefetchLookAhead)
                         }
                         try await location.current(variables: variables.currentVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                        if remainingSections == 0 {
+                            location.releaseCache()
+                        }
                     }
                     prefetchDone = true
                 }
                 if variables.minutely15Variables != nil {
+                    remainingSections -= 1
                     for (i, location) in results.enumerated() {
                         if !prefetchDone, prefetchLookAhead < results.count - i {
                             try await prefetchLocation(at: i + prefetchLookAhead)
                         }
                         try await location.minutely15(variables: variables.minutely15Variables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                        if remainingSections == 0 {
+                            location.releaseCache()
+                        }
                     }
                     prefetchDone = true
                 }
                 if variables.hourlyVariables != nil {
+                    remainingSections -= 1
                     for (i, location) in results.enumerated() {
                         if !prefetchDone, prefetchLookAhead < results.count - i {
                             try await prefetchLocation(at: i + prefetchLookAhead)
                         }
                         try await location.hourly(variables: variables.hourlyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                        if remainingSections == 0 {
+                            location.releaseCache()
+                        }
                     }
                     prefetchDone = true
                 }
                 if variables.dailyVariables != nil {
+                    remainingSections -= 1
                     for (i, location) in results.enumerated() {
                         if !prefetchDone, prefetchLookAhead < results.count - i {
                             try await prefetchLocation(at: i + prefetchLookAhead)
                         }
                         try await location.daily(variables: variables.dailyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                        if remainingSections == 0 {
+                            location.releaseCache()
+                        }
                     }
                     prefetchDone = true
                 }
                 if variables.weeklyVariables != nil {
+                    remainingSections -= 1
                     for (i, location) in results.enumerated() {
                         if !prefetchDone, prefetchLookAhead < results.count - i {
                             try await prefetchLocation(at: i + prefetchLookAhead)
                         }
                         try await location.weekly(variables: variables.weeklyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                        if remainingSections == 0 {
+                            location.releaseCache()
+                        }
                     }
                     prefetchDone = true
                 }
                 if variables.monthlyVariables != nil {
+                    remainingSections -= 1
                     for (i, location) in results.enumerated() {
                         if !prefetchDone, prefetchLookAhead < results.count - i {
                             try await prefetchLocation(at: i + prefetchLookAhead)
                         }
                         try await location.monthly(variables: variables.monthlyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                        if remainingSections == 0 {
+                            location.releaseCache()
+                        }
                     }
                     prefetchDone = true
                 }
