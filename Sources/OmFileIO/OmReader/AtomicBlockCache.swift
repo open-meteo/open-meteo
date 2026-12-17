@@ -256,7 +256,8 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
     /// Prefetches use it to skip `madvise` for blocks the LUT shows as recently used.
     func getForPrefetch(key: UInt64, count: UInt64) -> (buffer: UnsafeRawBufferPointer, recentlyAccessed: Bool)? {
         let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
-        guard case let (buffer, lastAccess)? = getWithLastAccess(key: key, count: count, time: time) else {
+        // A partial hit must not refresh blocks it found, otherwise they would look recently accessed without being advised
+        guard case let (buffer, lastAccess)? = getWithLastAccess(key: key, count: count, time: time, refreshPartialHits: false) else {
             return nil
         }
         let recentSince = (time &- Self.prefetchAdviceIntervalSeconds * 1_000_000_000) & Self.timestampMask
@@ -264,8 +265,8 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
     }
 
     /// Return if all keys are available sequentially in the cache, together with the oldest access timestamp of these blocks before this call.
-    /// The timestamp has the resolution of `timestampMask`.
-    func getWithLastAccess(key: UInt64, count: UInt64, time: UInt = UInt(Date().timeIntervalSince1970 * 1_000_000_000)) -> (buffer: UnsafeRawBufferPointer, lastAccess: UInt)? {
+    /// The timestamp has the resolution of `timestampMask`. With `refreshPartialHits` false, LUT entries are only refreshed if all keys are present.
+    func getWithLastAccess(key: UInt64, count: UInt64, time: UInt = UInt(Date().timeIntervalSince1970 * 1_000_000_000), refreshPartialHits: Bool = true) -> (buffer: UnsafeRawBufferPointer, lastAccess: UInt)? {
         let lookAheadCount: UInt64 = 1024
         let blockCount = blockCount
         return data.withMutableUnsafeBytes { bytes in
@@ -274,6 +275,14 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                 let slot = UInt64(key &+ lookAhead) % UInt64(blockCount)
                 if slot + count > blockCount {
                     continue // Key range would hit the end of the cache block
+                }
+                if !refreshPartialHits && count > 1 {
+                    for i in 0..<count {
+                        let entry = entries[Int((slot &+ i) % UInt64(blockCount))].load(ordering: .relaxed)
+                        guard entry.first == UInt(key &+ i) && entry.second & 0x1 == 1 else {
+                            continue outer
+                        }
+                    }
                 }
                 var lastAccess = UInt.max
                 for i in 0..<count {

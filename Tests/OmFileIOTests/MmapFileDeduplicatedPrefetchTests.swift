@@ -153,6 +153,8 @@ extension AtomicBlockCache {
         // A block written just now counts as accessed
         #expect(cache.getForPrefetch(key: 0, count: 2)?.recentlyAccessed == true)
         cache.setLastAccess(key: 1, secondsAgo: 61)
+        // A partial hit (key 2 is missing) does not refresh the blocks it found
+        #expect(cache.getForPrefetch(key: 1, count: 2)?.recentlyAccessed == nil)
         // The oldest block decides; the lookup refreshes the LUT, so the next lookup sees a recent access
         #expect(cache.getForPrefetch(key: 0, count: 2)?.recentlyAccessed == false)
         #expect(cache.getForPrefetch(key: 0, count: 2)?.recentlyAccessed == true)
