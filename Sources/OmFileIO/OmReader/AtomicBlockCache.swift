@@ -284,12 +284,15 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                         guard entry.first == UInt(key &+ UInt64(i)) && entry.second & 0x1 == 1 else {
                             return nil // Replaced meanwhile
                         }
+                        guard (entry.second & Self.timestampMask) < recentSince else {
+                            break // Already fresh, possibly refreshed by a concurrent caller
+                        }
                         let counter = min((entry.second & Self.accessCountMask) + 2, Self.accessCountMask)
                         let refreshed = WordPair(first: entry.first, second: (time & Self.timestampMask) | counter | 1)
                         guard entries[slot + i].compareExchange(expected: entry, desired: refreshed, ordering: .acquiring).exchanged else {
                             continue
                         }
-                        refreshedStale = refreshedStale || (entry.second & Self.timestampMask) < recentSince
+                        refreshedStale = true
                         break
                     }
                 }

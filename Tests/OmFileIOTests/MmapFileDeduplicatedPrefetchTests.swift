@@ -176,8 +176,8 @@ extension AtomicBlockCache {
         cache.setLastAccess(key: 0, secondsAgo: 59)
         #expect(cache.getForPrefetch(key: 0, count: 1)?.recentlyAccessed == true)
         #expect(cache.getForPrefetch(key: 2, count: 1)?.recentlyAccessed == nil)
-        // Only the stale lookup counted as an access; recent and partial lookups do not write the LUT
-        #expect(cache.accessCount(key: 0) == 1)
+        // Only the stale block counted as an access; recent blocks and partial lookups do not write the LUT
+        #expect(cache.accessCount(key: 0) == 0)
         #expect(cache.accessCount(key: 1) == 1)
     }
 
