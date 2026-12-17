@@ -1,4 +1,4 @@
-enum EcmwfEcdpsWamVariable: String, CaseIterable, GenericVariable {
+enum EcmwfEcdpsWamVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case wave_direction
     case wave_height
     case wave_period

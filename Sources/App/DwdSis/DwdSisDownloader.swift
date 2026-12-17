@@ -216,7 +216,7 @@ struct DwdSisDownloader: AsyncCommand {
     }
 }
 
-enum DwdSisDomain: String, CaseIterable, GenericDomain {
+enum DwdSisDomain: String, SingleCaseStringEnumHashable, CaseIterable, GenericDomain {
     case europe_africa_v4
     
     var grid: any Gridable {
@@ -261,7 +261,7 @@ enum DwdSisDomain: String, CaseIterable, GenericDomain {
 }
 
 
-enum DwdSisVariable: String, GenericVariable {
+enum DwdSisVariable: String, StringEnumHashable, GenericVariable {
     case shortwave_radiation
     case direct_radiation
     case shortwave_radiation_clear_sky

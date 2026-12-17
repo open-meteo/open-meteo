@@ -1,5 +1,5 @@
 /// Available daily aggregations
-enum ForecastVariableDaily: String, DailyVariableCalculatable, GenericVariableMixable {
+enum ForecastVariableDaily: String, StringEnumHashable, DailyVariableCalculatable, GenericVariableMixable {
     case apparent_temperature_max
     case apparent_temperature_mean
     case apparent_temperature_min

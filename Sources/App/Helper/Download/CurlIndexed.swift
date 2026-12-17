@@ -23,7 +23,7 @@ extension Curl {
     /// {"domain": "g", "date": "20230501", "time": "0000", "expver": "0001", "class": "od", "type": "fc", "stream": "oper", "step": "102", "levelist": "300", "levtype": "pl", "param": "t", "_offset": 6699726, "_length": 609046}
     /// {"domain": "g", "date": "20230501", "time": "0000", "expver": "0001", "class": "od", "type": "pf", "stream": "enfo", "step": "102", "levelist": "925", "levtype": "pl", "number": "4", "param": "u", "_offset": 291741552, "_length": 609069}
     struct EcmwfIndexEntry: Decodable {
-        enum LevelType: String, Decodable {
+        enum LevelType: String, StringEnumHashable, Decodable {
             case sfc
             case pl
             case sol

@@ -1,6 +1,6 @@
 import Foundation
 
-enum ItaliaMeteoArpaeVariablesDownload: String, CaseIterable {
+enum ItaliaMeteoArpaeVariablesDownload: String, StringEnumHashable, CaseIterable {
     case T_2M
     case TD_2M
     case ASOB_S
@@ -150,7 +150,7 @@ enum ItaliaMeteoArpaeVariablesDownload: String, CaseIterable {
 /**
  List of all surface ItaliaMeteoArpae variables
  */
-enum ItaliaMeteoArpaeSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum ItaliaMeteoArpaeSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case temperature_2m
     case cloud_cover
     case cloud_cover_low
@@ -393,7 +393,7 @@ enum ItaliaMeteoArpaeSurfaceVariable: String, CaseIterable, GenericVariable, Gen
 /**
  Types of pressure level variables
  */
-enum ItaliaMeteoArpaePressureVariableType: String, CaseIterable {
+enum ItaliaMeteoArpaePressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_speed
     case wind_direction

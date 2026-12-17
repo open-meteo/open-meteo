@@ -3,7 +3,7 @@ import Foundation
 /**
  List of all surface Ukmo variables
  */
-enum UkmoSurfaceVariable: String, CaseIterable, UkmoVariableDownloadable, GenericVariableMixable {
+enum UkmoSurfaceVariable: String, StringEnumHashable, CaseIterable, UkmoVariableDownloadable, GenericVariableMixable {
     case temperature_2m
     case cloud_cover
     case cloud_cover_low
@@ -451,7 +451,7 @@ enum UkmoSurfaceVariable: String, CaseIterable, UkmoVariableDownloadable, Generi
 /**
  Types of pressure level variables
  */
-enum UkmoPressureVariableType: String, CaseIterable {
+enum UkmoPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_speed
     case wind_direction
@@ -584,7 +584,7 @@ struct UkmoPressureVariable: PressureVariableRespresentable, UkmoVariableDownloa
 /**
  Types of height level variables
  */
-enum UkmoHeightVariableType: String, CaseIterable {
+enum UkmoHeightVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_speed
     case wind_direction
@@ -714,7 +714,7 @@ protocol UkmoVariableDownloadable: GenericVariable {
     func withLevel(level: Float) -> Self
 }
 
-enum UkmoGlobalDeterministicSurfaceVariable: String, CaseIterable, GenericVariable {
+enum UkmoGlobalDeterministicSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case temperature_2m
     case cloud_cover
     case cloud_cover_low
@@ -893,7 +893,7 @@ enum UkmoGlobalDeterministicSurfaceVariable: String, CaseIterable, GenericVariab
 
 
 
-enum UkmoUkvEnsembleVariable: String, CaseIterable, GenericVariable {
+enum UkmoUkvEnsembleVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case temperature_2m
     case cloud_cover
     case cloud_cover_low
@@ -1067,7 +1067,7 @@ enum UkmoUkvEnsembleVariable: String, CaseIterable, GenericVariable {
 }
 
 
-enum UkmoGlobalEnsembleVariable: String, CaseIterable, GenericVariable {
+enum UkmoGlobalEnsembleVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case temperature_2m
     case cloud_cover
 //    case cloud_cover_low

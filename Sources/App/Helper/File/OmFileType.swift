@@ -1,7 +1,7 @@
 import OmFileFormat
 import OmFileIO
 
-enum OmFileSeriesType: String {
+enum OmFileSeriesType: String, StringEnumHashable {
     case chunk
     case year
     case master

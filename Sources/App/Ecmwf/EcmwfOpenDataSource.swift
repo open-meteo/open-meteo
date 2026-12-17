@@ -4,7 +4,7 @@ import Vapor
 import OmFileIO
 
 /// Endpoints published by the ECMWF Open Data client.
-enum EcmwfOpenDataSource: String, CaseIterable {
+enum EcmwfOpenDataSource: String, StringEnumHashable, CaseIterable {
     case ecmwf, aws, azure, google
 
     var baseURL: String {
@@ -86,7 +86,7 @@ actor EcmwfAzureAccess {
         let token: String
         let expiry: String
 
-        enum CodingKeys: String, CodingKey {
+        enum CodingKeys: String, StringEnumHashable, CodingKey {
             case token
             case expiry = "msft:expiry"
         }

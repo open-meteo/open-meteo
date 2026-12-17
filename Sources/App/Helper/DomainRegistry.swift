@@ -4,7 +4,7 @@ import Vapor
 /**
  List of all integrated domains
  */
-enum DomainRegistry: String, CaseIterable {
+enum DomainRegistry: String, StringEnumHashable, CaseIterable {
     case meteofrance_arome_france0025
     case meteofrance_arome_france_hd
     case meteofrance_arome_france0025_15min

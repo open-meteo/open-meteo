@@ -3,7 +3,7 @@ import Foundation
 /**
  List of all surface MeteoSwiss variables
  */
-enum MeteoSwissSurfaceVariable: String, CaseIterable, MeteoSwissVariableDownloadable, GenericVariableMixable {
+enum MeteoSwissSurfaceVariable: String, StringEnumHashable, CaseIterable, MeteoSwissVariableDownloadable, GenericVariableMixable {
     
     case temperature_2m
     //case albedo
@@ -270,7 +270,7 @@ enum MeteoSwissSurfaceVariable: String, CaseIterable, MeteoSwissVariableDownload
 /**
  Types of pressure level variables
  */
-enum MeteoSwissPressureVariableType: String, CaseIterable {
+enum MeteoSwissPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_speed
     case wind_direction
@@ -381,7 +381,7 @@ struct MeteoSwissPressureVariable: PressureVariableRespresentable, MeteoSwissVar
 /**
  Types of height level variables
  */
-enum MeteoSwissHeightVariableType: String, CaseIterable {
+enum MeteoSwissHeightVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component

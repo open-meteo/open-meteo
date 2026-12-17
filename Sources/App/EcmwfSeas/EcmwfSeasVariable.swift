@@ -10,21 +10,18 @@ struct EcmwfSeasVariableAny: Hashable {
     let variable: any EcmwfSeasVariable
     
     static func == (lhs: EcmwfSeasVariableAny, rhs: EcmwfSeasVariableAny) -> Bool {
-        lhs.hashValue == rhs.hashValue
-    }
-    
-    var hashValue: Int {
-        return variable.hashValue
+        AnyHashable(lhs.variable) == AnyHashable(rhs.variable)
     }
     
     func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(type(of: variable)))
         variable.hash(into: &hasher)
     }
 }
 
 /// 6-hourly variables in O320 grid
 /// 10U/10V/2D/2T/MSL/SF/SSRD/SST/STL1/TCC/TP
-enum EcmwfSeasVariableSingleLevel: String, EcmwfSeasVariable {
+enum EcmwfSeasVariableSingleLevel: String, StringEnumHashable, EcmwfSeasVariable {
     case temperature_2m
     case dew_point_2m
     case pressure_msl
@@ -198,7 +195,7 @@ enum EcmwfSeasVariableSingleLevel: String, EcmwfSeasVariable {
 /// STL1/STL2/STL3/STL4/SUND/SWVL1/SWVL2/SWVL3/SWVL4
 /// MEAN2T24/MN2T24/MX2T24
 /// Note: Data is back-shifted by 24 hours for 24h aggregations like temperature and sunshine duration. Thus data on 01.01.2025 is data for the first of January
-enum EcmwfSeasVariableDailySingleLevel: String, EcmwfSeasVariable, Equatable {
+enum EcmwfSeasVariableDailySingleLevel: String, StringEnumHashable, EcmwfSeasVariable, Equatable {
     case soil_temperature_0_to_7cm_mean
     case soil_temperature_7_to_28cm_mean
     case soil_temperature_28_to_100cm_mean
@@ -343,7 +340,7 @@ enum EcmwfSeasVariableDailySingleLevel: String, EcmwfSeasVariable, Equatable {
 /// Only available as 12-hourly data in N160 grid
 /// Model levels 85/87/89 https://confluence.ecmwf.int/display/UDOC/L91+model+level+definitions
 /// 85=309.04m, 87=167.39m, 89=67.88m
-enum EcmwfSeasVariableUpperLevel: String, EcmwfSeasVariable {
+enum EcmwfSeasVariableUpperLevel: String, StringEnumHashable, EcmwfSeasVariable {
     case temperature_1000hPa
     case temperature_850hPa
     case temperature_500hPa
@@ -607,7 +604,7 @@ enum EcmwfSeasVariableUpperLevel: String, EcmwfSeasVariable {
  
  10FGA/10SIA/10UA/10VA/2DA/2TA/EVARA/EWSSARA/FALA/IEWSA/INSSA/LCCA/LICDA/LMLTA/LSPARA/MCPRA/MN2T24A/MSLA/MSRORA/MSSRORA/MX2T24A/NSSSARA/ROARA/RSNA/SDA/SFARA/SICA/SLHFARA/SOIARA/SSHFARA/SSRARA/SSRDARA/SSTA/STAL1/STAL2/STAL3/STAL4/STRARA/STRDARA/SUNDARA/SWVAL1/SWVAL2/SWVAL3/SWVAL4/TCCA/TCIWA/TCLWA/TCO3A/TCWVA/TPARA/TSRARA/TTRARA
  */
-enum EcmwfSeasVariableMonthly: String, EcmwfSeasVariable {
+enum EcmwfSeasVariableMonthly: String, StringEnumHashable, EcmwfSeasVariable {
     case wind_gusts_10m_anomaly
     
     case wind_speed_10m_mean

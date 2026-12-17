@@ -156,7 +156,7 @@ struct SatelliteDownloadCommand: AsyncCommand {
     }*/
 }
 
-enum SatelliteVariable: String, CaseIterable, GenericVariableMixable, GenericVariable {
+enum SatelliteVariable: String, SingleCaseStringEnumHashable, CaseIterable, GenericVariableMixable, GenericVariable {
     case precipitation_sum
 
     var storePreviousForecast: Bool {
@@ -187,7 +187,7 @@ enum SatelliteVariable: String, CaseIterable, GenericVariableMixable, GenericVar
     }
 }
 
-enum SatelliteDomain: String, CaseIterable, GenericDomain {
+enum SatelliteDomain: String, SingleCaseStringEnumHashable, CaseIterable, GenericDomain {
     case imerg_daily
 
     var dtSeconds: Int {
