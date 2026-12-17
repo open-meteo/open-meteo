@@ -518,6 +518,13 @@ struct MultiDomainsReader: ModelFlatbufferSerialisable {
         }
     }
 
+    func releaseCache() {
+        readerHourly?.releaseCache()
+        readerDaily?.releaseCache()
+        readerWeekly?.releaseCache()
+        readerMonthly?.releaseCache()
+    }
+
     func current(variables: [HourlyVariable]?) async throws -> ApiSectionSingle<HourlyVariable>? {
         guard let variables, let readerHourly else {
             return nil

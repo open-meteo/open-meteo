@@ -504,23 +504,30 @@ public extension Float {
 }
 
 extension TimerangeDt: Sequence {
-    public func makeIterator() -> AnyIterator<Timestamp> {
-        if dtSeconds == .dtSecondsMonthly {
-            let range = range.toYearMonth()
-            var timestamp = range.lowerBound
-            return AnyIterator<Timestamp> { () -> (Timestamp)? in
-                if timestamp >= range.upperBound {
+    /// Concrete iterator instead of `AnyIterator`, so that loops over a time range do not call a type-erased closure for every step
+    public struct Iterator: IteratorProtocol {
+        @usableFromInline var timestamp: Timestamp
+        @usableFromInline let end: Timestamp
+        @usableFromInline let dtSeconds: Int
+        /// Remaining months if `dtSeconds` is monthly
+        @usableFromInline var months: Range<YearMonth>?
+
+        @inlinable init(range: Range<Timestamp>, dtSeconds: Int) {
+            self.timestamp = range.lowerBound
+            self.end = range.upperBound
+            self.dtSeconds = dtSeconds
+            self.months = dtSeconds == .dtSecondsMonthly ? range.toYearMonth() : nil
+        }
+
+        @inlinable public mutating func next() -> Timestamp? {
+            if let months {
+                guard months.lowerBound < months.upperBound else {
                     return nil
                 }
-                defer {
-                    timestamp = timestamp.advanced(by: 1)
-                }
-                return timestamp.timestamp
+                self.months = months.lowerBound.advanced(by: 1) ..< months.upperBound
+                return months.lowerBound.timestamp
             }
-        }
-        var timestamp = range.lowerBound
-        return AnyIterator<Timestamp> { () -> (Timestamp)? in
-            if timestamp >= range.upperBound {
+            guard timestamp < end else {
                 return nil
             }
             defer {
@@ -528,6 +535,19 @@ extension TimerangeDt: Sequence {
             }
             return timestamp
         }
+    }
+
+    @inlinable public func makeIterator() -> Iterator {
+        return Iterator(range: range, dtSeconds: dtSeconds)
+    }
+
+    /// Reserve capacity for whole steps only. A range can span more than Int.max seconds even with few steps.
+    @inlinable public var underestimatedCount: Int {
+        if dtSeconds == .dtSecondsMonthly || dtSeconds <= 0 {
+            return 0
+        }
+        let (seconds, overflow) = range.upperBound.timeIntervalSince1970.subtractingReportingOverflow(range.lowerBound.timeIntervalSince1970)
+        return overflow ? 0 : seconds / dtSeconds
     }
 }
 

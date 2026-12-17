@@ -70,6 +70,10 @@ struct DailyReaderConverter<Reader: GenericReaderOptionalProtocol, DailyVariable
     var modelDtSeconds: Int {
         reader.modelDtSeconds
     }
+
+    func releaseCache() {
+        reader.releaseCache()
+    }
     
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {
         return try await reader.getStatic(type: type)

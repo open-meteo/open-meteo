@@ -61,6 +61,11 @@ final class GenericReaderCached<Domain: GenericDomain, Variable: GenericVariable
     /// Capacity reserved on the first read
     static var initialCapacity: Int { 48 }
 
+    /// Free all cached series. Called once a location is written to keep memory low for requests with many locations
+    func releaseCache() {
+        cache.removeAll()
+    }
+
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {
         return try await reader.getStatic(type: type)
     }

@@ -23,6 +23,9 @@ protocol GenericReaderProtocol: GenericReaderBaseProtocol {
 
     func get(variable: MixingVar, time: TimerangeDtAndSettings) async throws -> DataAndUnit
     func prefetchData(variable: MixingVar, time: TimerangeDtAndSettings) async throws
+
+    /// Free data cached by this reader. Later reads load it again
+    func releaseCache()
 }
 
 protocol GenericReaderOptionalProtocol<VariableOpt>: GenericReaderBaseProtocol {
@@ -30,9 +33,18 @@ protocol GenericReaderOptionalProtocol<VariableOpt>: GenericReaderBaseProtocol {
 
     func get(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> DataAndUnit?
     func prefetchData(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> Bool
+
+    /// Free data cached by this reader. Later reads load it again
+    func releaseCache()
+}
+
+extension GenericReaderOptionalProtocol {
+    func releaseCache() {}
 }
 
 extension GenericReaderProtocol {
+    func releaseCache() {}
+
     /// Try to initialise a given variable from a string
     static func variableFromString(_ string: String) -> MixingVar? {
         guard let variable = MixingVar(rawValue: string) else {
