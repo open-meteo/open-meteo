@@ -246,7 +246,7 @@ struct WeatherNext3Variable<Field: WeatherNext3Field>: GenericVariable {
         let nativeStep = WeatherNext3Domain.nativeStepSeconds
         guard time.range.lowerBound.timeIntervalSince1970.isMultiple(of: nativeStep) else { return false }
         switch interpolation {
-        case .backwards_sum, .solar_backwards_averaged:
+        case .backwards_sum, .solar_backwards_averaged, .solar_direct_backwards_averaged:
             // Interval percentiles require member-level data to calculate at a different resolution.
             return time.dtSeconds == nativeStep
         default:
@@ -257,6 +257,7 @@ struct WeatherNext3Variable<Field: WeatherNext3Field>: GenericVariable {
 
     var interpolation: ReaderInterpolation {
         if field.unit == .millimetre { return .backwards_sum }
+        if field.rawValue == "direct_radiation" { return .solar_direct_backwards_averaged }
         if field.unit == .wattPerSquareMetre { return .solar_backwards_averaged }
         return .linear
     }

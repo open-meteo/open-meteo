@@ -435,74 +435,51 @@ extension Timestamp {
 }
 
 extension Sequence where Element == Timestamp {
-    /// includes quotes characters if `quotedString` is true
-    func iterateIso8601(utc_offset_seconds: Int, quotedString: Bool, onlyDate: Bool) -> AnySequence<String> {
-        return AnySequence<String> { () -> AnyIterator<String> in
-            var iterator = self.makeIterator()
-            var t = tm()
-            var dateCalculated = Int.min
+    func iterate(format: Timeformat, utc_offset_seconds: Int, quotedString: Bool, onlyDate: Bool) -> TimestampFormattingSequence<Self> {
+        TimestampFormattingSequence(base: self, format: format, offset: utc_offset_seconds, quoted: quotedString, onlyDate: onlyDate)
+    }
+}
 
-            if onlyDate {
-                return AnyIterator<String> {
-                    guard let raw = iterator.next() else {
-                        return nil
-                    }
-                    if raw.isNoData {
-                        return "null"
-                    }
-                    let element = raw.add(utc_offset_seconds)
-                    if quotedString {
-                        return "\"\(element.iso8601_YYYY_MM_dd)\""
-                    }
-                    return element.iso8601_YYYY_MM_dd
-                }
-            }
+struct TimestampFormattingSequence<Base: Sequence>: Sequence where Base.Element == Timestamp {
+    let base: Base
+    let format: Timeformat
+    let offset: Int
+    let quoted: Bool
+    let onlyDate: Bool
 
-            return AnyIterator<String> {
-                guard let raw = iterator.next() else {
-                    return nil
-                }
-                if raw.isNoData {
-                    return "null"
-                }
-                let element = raw.add(utc_offset_seconds)
-                var time = element.timeIntervalSince1970
-                if dateCalculated != time - time.moduloPositive(86400) {
-                    dateCalculated = time - time.moduloPositive(86400)
-                    gmtime_r(&time, &t)
-                }
-                let year = Int(t.tm_year + 1900)
-                let month = Int(t.tm_mon + 1)
-                let day = Int(t.tm_mday)
-
-                let hour = time.moduloPositive(86400) / 3600
-                let minute = time.moduloPositive(3600) / 60
-                if quotedString {
-                    return "\"\(year)-\(month.zeroPadded(len: 2))-\(day.zeroPadded(len: 2))T\(hour.zeroPadded(len: 2)):\(minute.zeroPadded(len: 2))\""
-                } else {
-                    return "\(year)-\(month.zeroPadded(len: 2))-\(day.zeroPadded(len: 2))T\(hour.zeroPadded(len: 2)):\(minute.zeroPadded(len: 2))"
-                }
-            }
-        }
+    func makeIterator() -> Iterator {
+        Iterator(base: base.makeIterator(), format: format, offset: offset, quote: quoted ? "\"" : "", onlyDate: onlyDate)
     }
 
-    /// Optimised time iteration function
-    func iterate(format: Timeformat, utc_offset_seconds: Int, quotedString: Bool, onlyDate: Bool) -> AnySequence<String> {
-        switch format {
-        case .iso8601:
-            return iterateIso8601(utc_offset_seconds: utc_offset_seconds, quotedString: quotedString, onlyDate: onlyDate)
-        case .unixtime:
-            return AnySequence<String> { () -> AnyIterator<String> in
-                var iterator = self.makeIterator()
-                return AnyIterator<String> {
-                    guard let element = iterator.next() else {
-                        return nil
-                    }
-                    if element.isNoData {
-                        return "null"
-                    }
-                    return "\(element.timeIntervalSince1970)"
+    struct Iterator: IteratorProtocol {
+        var base: Base.Iterator
+        let format: Timeformat
+        let offset: Int
+        let quote: String
+        let onlyDate: Bool
+        var cachedDay: Int?
+        var date = ""
+
+        mutating func next() -> String? {
+            guard let raw = base.next() else { return nil }
+            if raw.isNoData { return "null" }
+            switch format {
+            case .unixtime:
+                return String(raw.timeIntervalSince1970)
+            case .iso8601:
+                let local = raw.add(offset)
+                let seconds = local.timeIntervalSince1970.moduloPositive(86400)
+                let day = local.timeIntervalSince1970 - seconds
+                if day != cachedDay {
+                    cachedDay = day
+                    date = "\(quote)\(local.iso8601_YYYY_MM_dd)\(onlyDate ? quote : "T")"
                 }
+                if onlyDate {
+                    return date
+                }
+                let hour = (seconds / 3600).zeroPadded(len: 2)
+                let minute = (seconds / 60 % 60).zeroPadded(len: 2)
+                return "\(date)\(hour):\(minute)\(quote)"
             }
         }
     }

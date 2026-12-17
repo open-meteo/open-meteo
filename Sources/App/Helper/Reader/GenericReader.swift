@@ -251,7 +251,8 @@ extension TimerangeDt {
         switch interpolation {
         case .linear, .linearDegrees, .hermite:
             return self.with(dtSeconds: modelDt)
-        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged, .backwards_sum, .backwards_max, .backwards:
+        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged,
+             .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged, .backwards_sum, .backwards_max, .backwards:
             // Need to read previous timesteps to sum/average the correct value
             let steps = dtSeconds / modelDt
             let backSeconds = -1 * modelDt * (steps - 1)
@@ -261,8 +262,17 @@ extension TimerangeDt {
 
     /// Adjust time for interpolation. E.g. Reads a bit more data for hermite interpolation
     func forInterpolationTo(modelDt: Int, interpolation: ReaderInterpolation) -> TimerangeDt {
-        let start = range.lowerBound.floor(toNearest: modelDt).add(-1 * modelDt * (interpolation.padding - 1))
-        let end = range.upperBound.ceil(toNearest: modelDt).add(modelDt * (interpolation.padding))
+        // Solar Hermite interpolation aligns the centres of the source and target intervals.
+        let shift: Int
+        switch interpolation {
+        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged,
+             .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged:
+            shift = modelDt / 2 - dtSeconds / 2
+        default:
+            shift = 0
+        }
+        let start = range.lowerBound.add(shift).floor(toNearest: modelDt).add(-modelDt * (interpolation.padding - 1))
+        let end = range.upperBound.add(shift).ceil(toNearest: modelDt).add(modelDt * interpolation.padding)
         return TimerangeDt(start: start, to: end, dtSeconds: modelDt)
     }
 }

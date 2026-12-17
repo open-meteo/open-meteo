@@ -94,8 +94,10 @@ enum ChmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariable
             return .backwards_sum
         case .snow_depth_water_equivalent:
             return .linear
-        case .shortwave_radiation, .direct_radiation:
+        case .shortwave_radiation:
             return .solar_backwards_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_averaged
         case .cape:
             return .hermite(bounds: 0...10e9)
         case .visibility:
