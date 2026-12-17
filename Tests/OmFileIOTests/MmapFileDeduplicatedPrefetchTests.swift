@@ -160,8 +160,10 @@ extension AtomicBlockCache {
         #expect(cache.getForPrefetch(key: 0, count: 2)?.recentlyAccessed == true)
         cache.setLastAccess(key: 0, secondsAgo: 59)
         #expect(cache.getForPrefetch(key: 0, count: 1)?.recentlyAccessed == true)
-        #expect(cache.getForPrefetch(key: 2, count: 1) == nil)
-        #expect(cache.accessCount(key: 0) == 4)
+        #expect(cache.getForPrefetch(key: 2, count: 1)?.recentlyAccessed == nil)
+        // Only the stale lookup counted as an access; recent and partial lookups do not write the LUT
+        #expect(cache.accessCount(key: 0) == 1)
+        #expect(cache.accessCount(key: 1) == 1)
     }
 
     @Test func prefetchSkipsAdviceForRecentlyAccessedBlocks() async throws {
@@ -190,6 +192,31 @@ extension AtomicBlockCache {
         cache.cache.setLastAccess(key: keys[2], secondsAgo: 120)
         try await reader.prefetchData(offset: 0, count: 3 * blockSize)
         #expect(storage.advised.load(ordering: .relaxed) == advised + 1)
+    }
+
+    @Test func mixedRangeAdvisesStaleEdgesOnce() async throws {
+        let blockSize = 64
+        let storage = CountingStorage(data: DataAsClass(data: Data(count: (16 + blockSize) * 16)))
+        let cache = AtomicCacheCoordinator(cache: AtomicBlockCache(data: storage, blockSize: blockSize))
+        let reader = OmReaderBlockCache(backend: DataAsClass(data: Data(repeating: 7, count: 3 * blockSize)), cache: cache, cacheKey: 9)
+        let keys = (0..<3).map { cache.calculateCacheKey(fileKey: reader.cacheKey, block: $0) }
+        for key in [keys[0], keys[2]] {
+            cache.cache.set(key: key, value: Data(repeating: 7, count: blockSize))
+            cache.cache.setLastAccess(key: key, secondsAgo: 120)
+        }
+        // Stale, missing, stale: both cached edges are advised, the missing block is fetched in the background
+        try await reader.prefetchData(offset: 0, count: 3 * blockSize)
+        #expect(storage.advised.load(ordering: .relaxed) == 2)
+        for _ in 0..<1000 where !cache.cache.contains(key: keys[1]) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(cache.cache.contains(key: keys[1]))
+        // Within a minute, nothing is advised again and the LUT counters stay unchanged
+        let counts = keys.map { cache.cache.accessCount(key: $0) }
+        try await reader.prefetchData(offset: 0, count: 3 * blockSize)
+        try await reader.prefetchData(offset: 0, count: 3 * blockSize)
+        #expect(storage.advised.load(ordering: .relaxed) == 2)
+        #expect(keys.map { cache.cache.accessCount(key: $0) } == counts)
     }
 }
 

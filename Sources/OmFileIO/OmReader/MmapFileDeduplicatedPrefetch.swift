@@ -9,7 +9,7 @@ import OmFileFormat
 
  Reads are forwarded unchanged. Only `prefetchData(offset:count:)` is deduplicated, through `PrefetchedPages`.
  */
-public final class MmapFileDeduplicatedPrefetch: OmFileReaderBackend, Sendable {
+public struct MmapFileDeduplicatedPrefetch: OmFileReaderBackend, Sendable {
     public let file: MmapFile
     let prefetchedPages: PrefetchedPages
 
@@ -36,12 +36,12 @@ public final class MmapFileDeduplicatedPrefetch: OmFileReaderBackend, Sendable {
         }
         let pageSize = Self.pageSize
         let pages = Self.pageRange(offset: offset, count: count, pageSize: pageSize)
-        guard pages.upperBound <= Int(UInt32.max) else {
-            // Beyond 2^32 pages, page indices do not fit into 32 bits. Advise without deduplication.
+        guard let upperPage = UInt32(exactly: pages.upperBound) else {
+            // Page indices beyond 32 bits (16 TiB with 4 KiB pages). Advise without deduplication.
             file.prefetchData(offset: offset, count: count, advice: .willneed)
             return
         }
-        let missing = await prefetchedPages.markPrefetched(pages: UInt32(pages.lowerBound)..<UInt32(pages.upperBound))
+        let missing = await prefetchedPages.markPrefetched(pages: UInt32(pages.lowerBound)..<upperPage)
         for run in missing {
             let start = max(offset, Int(run.lowerBound) * pageSize)
             let end = min(offset + count, Int(run.upperBound) * pageSize)
@@ -64,7 +64,7 @@ public final class MmapFileDeduplicatedPrefetch: OmFileReaderBackend, Sendable {
     /// Indices of all kernel pages that intersect the byte range. `count` must be greater than 0.
     static func pageRange(offset: Int, count: Int, pageSize: Int) -> Range<Int> {
         precondition(offset >= 0 && count > 0 && pageSize > 0)
-        return offset / pageSize ..< (offset + count - 1) / pageSize + 1
+        return offset / pageSize ..< (offset + (count - 1)) / pageSize + 1
     }
 }
 
@@ -75,7 +75,8 @@ public final class MmapFileDeduplicatedPrefetch: OmFileReaderBackend, Sendable {
  interval before. Every `rotationInterval` the sets are swapped and the new `current` is cleared, keeping its capacity. A page is therefore advised
  again after one to two intervals. After two intervals without a prefetch, both sets are released.
 
- Memory is about 5 bytes per page advised within the last two intervals (4 bytes per entry, load factor 0.75), roughly 0.25 MB per GB prefetched.
+ Memory is 5 to 11 bytes per page advised within the last two intervals (4 bytes per entry, load factor 0.75, power of two capacity),
+ 1.3 to 2.7 MB per GB prefetched. A set whose capacity is far above the recent working set is released at rotation instead of kept.
  */
 actor PrefetchedPages {
     private var previous = Set<UInt32>()
@@ -101,13 +102,17 @@ actor PrefetchedPages {
         var missing = [Range<UInt32>]()
         var runStart: UInt32? = nil
         for page in pages {
-            if previous.contains(page) || !current.insert(page).inserted {
+            // Most pages are hot in `current`, so one lookup suffices for them
+            if current.contains(page) || previous.contains(page) {
                 if let start = runStart {
                     missing.append(start..<page)
                     runStart = nil
                 }
-            } else if runStart == nil {
-                runStart = page
+            } else {
+                current.insert(page)
+                if runStart == nil {
+                    runStart = page
+                }
             }
         }
         if let start = runStart {
@@ -129,6 +134,11 @@ actor PrefetchedPages {
             return
         }
         swap(&previous, &current)
-        current.removeAll(keepingCapacity: true)
+        if current.capacity > 8 * max(previous.count, 1024) {
+            // Capacity left from a burst, far above the recent working set
+            current = []
+        } else {
+            current.removeAll(keepingCapacity: true)
+        }
     }
 }

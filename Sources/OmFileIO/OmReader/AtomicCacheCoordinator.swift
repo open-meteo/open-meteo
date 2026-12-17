@@ -526,12 +526,13 @@ public final actor AtomicCacheCoordinator<Backend: AtomicBlockCacheStorable> {
                 offset += 1
                 continue
             }
-            if request == nil, case let (_, recentlyAccessed)? = cache.getForPrefetch(key: key, count: 1) {
+            if request == nil, case let (value, recentlyAccessed)? = cache.getForPrefetch(key: key, count: 1) {
                 // Advise only the requested bytes within this cached block. Skip it if the LUT shows an access within the last minute.
                 let blockStart = offset * cache.blockSize
                 let adviceRange = prefetchByteRange.clamped(to: blockStart..<(blockStart + cache.blockSize))
                 if !recentlyAccessed && !adviceRange.isEmpty {
-                    cache.advise(key: key, byteRange: (adviceRange.lowerBound - blockStart)..<(adviceRange.upperBound - blockStart), advice: .willneed)
+                    let physicalOffset = cache.data.withMutableUnsafeBytes { UnsafeRawPointer($0.baseAddress!).distance(to: value.baseAddress!) }
+                    cache.data.adviseData(offset: physicalOffset + adviceRange.lowerBound - blockStart, count: adviceRange.count, advice: .willneed)
                 }
                 offset += 1
                 continue

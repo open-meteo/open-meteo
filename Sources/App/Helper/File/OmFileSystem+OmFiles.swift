@@ -23,8 +23,11 @@ extension OmFileLocalRemoteOmReader: OmFilePayload {
         if OpenMeteo.dataReadBackendPread {
             try await self.init(localFile: FileHandleWithCount(fd))
         } else {
+            let mmap = try MmapFile(fn: fd, advice: .random)
+            // OmFileFormat advises the chunk index on open only for a plain `MmapFile` backend. Keep that for the wrapped file.
+            _ = try await OmFileReader(fn: mmap).asArray(of: Float.self)
             // Each kernel page is advised at most about once per minute, shared by all requests reading this file
-            try await self.init(localFile: MmapFileDeduplicatedPrefetch(file: MmapFile(fn: fd, advice: .random)))
+            try await self.init(localFile: MmapFileDeduplicatedPrefetch(file: mmap))
         }
     }
 

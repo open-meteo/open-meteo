@@ -244,29 +244,54 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
         }
     }
 
-    /// A prefetch skips page advice for cached blocks that were accessed within this many seconds. Their pages were advised or read recently.
+    /// A prefetch skips page advice for cached blocks that were accessed within this many seconds: their pages were advised or read recently.
     static var prefetchAdviceIntervalSeconds: UInt { 60 }
+
+    /// Look up blocks for a prefetch. Returns nil unless all keys are available sequentially, and whether every block was accessed within
+    /// `prefetchAdviceIntervalSeconds`. Recently accessed blocks are returned without updating the LUT, so repeated prefetches neither
+    /// write the LUT nor count as accesses, and they are advised again one interval after the last real access. Stale blocks are refreshed
+    /// like a read. A partial hit does not refresh the blocks it found.
+    func getForPrefetch(key: UInt64, count: UInt64) -> (buffer: UnsafeRawBufferPointer, recentlyAccessed: Bool)? {
+        let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
+        let recentSince = (time &- Self.prefetchAdviceIntervalSeconds * 1_000_000_000) & Self.timestampMask
+        let blockCount = blockCount
+        let recent: UnsafeRawBufferPointer?? = data.withMutableUnsafeBytes { bytes in
+            let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
+            // Read-only pass, same probing as `get`
+            outer: for lookAhead: UInt64 in 0..<1024 {
+                let slot = (key &+ lookAhead) % UInt64(blockCount)
+                if slot + count > blockCount {
+                    continue
+                }
+                var isRecent = true
+                for i in 0..<count {
+                    let entry = entries[Int(slot + i)].load(ordering: .acquiring)
+                    guard entry.first == UInt(key &+ i) && entry.second & 0x1 == 1 else {
+                        continue outer
+                    }
+                    isRecent = isRecent && (entry.second & Self.timestampMask) >= recentSince
+                }
+                guard isRecent else {
+                    return .some(nil)
+                }
+                let dest = bytes.baseAddress?.advanced(by: blockCount * MemoryLayout<WordPair>.size + blockSize * Int(slot))
+                return UnsafeRawBufferPointer(start: dest, count: blockSize * Int(count))
+            }
+            return nil
+        }
+        switch recent {
+        case .none:
+            return nil
+        case .some(.some(let buffer)):
+            return (buffer, true)
+        case .some(.none):
+            return get(key: key, count: count).map { ($0, false) }
+        }
+    }
 
     /// Return if all keys are available sequentially in the cache
     func get(key: UInt64, count: UInt64) -> UnsafeRawBufferPointer? {
-        getWithLastAccess(key: key, count: count)?.buffer
-    }
-
-    /// Like `get(key:count:)`, but also returns whether every block was already accessed within `prefetchAdviceIntervalSeconds` before this call.
-    /// Prefetches use it to skip `madvise` for blocks the LUT shows as recently used.
-    func getForPrefetch(key: UInt64, count: UInt64) -> (buffer: UnsafeRawBufferPointer, recentlyAccessed: Bool)? {
         let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
-        // A partial hit must not refresh blocks it found, otherwise they would look recently accessed without being advised
-        guard case let (buffer, lastAccess)? = getWithLastAccess(key: key, count: count, time: time, refreshPartialHits: false) else {
-            return nil
-        }
-        let recentSince = (time &- Self.prefetchAdviceIntervalSeconds * 1_000_000_000) & Self.timestampMask
-        return (buffer, lastAccess >= recentSince)
-    }
-
-    /// Return if all keys are available sequentially in the cache, together with the oldest access timestamp of these blocks before this call.
-    /// The timestamp has the resolution of `timestampMask`. With `refreshPartialHits` false, LUT entries are only refreshed if all keys are present.
-    func getWithLastAccess(key: UInt64, count: UInt64, time: UInt = UInt(Date().timeIntervalSince1970 * 1_000_000_000), refreshPartialHits: Bool = true) -> (buffer: UnsafeRawBufferPointer, lastAccess: UInt)? {
         let lookAheadCount: UInt64 = 1024
         let blockCount = blockCount
         return data.withMutableUnsafeBytes { bytes in
@@ -276,15 +301,6 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                 if slot + count > blockCount {
                     continue // Key range would hit the end of the cache block
                 }
-                if !refreshPartialHits && count > 1 {
-                    for i in 0..<count {
-                        let entry = entries[Int((slot &+ i) % UInt64(blockCount))].load(ordering: .relaxed)
-                        guard entry.first == UInt(key &+ i) && entry.second & 0x1 == 1 else {
-                            continue outer
-                        }
-                    }
-                }
-                var lastAccess = UInt.max
                 for i in 0..<count {
                     let slot = Int((slot &+ i) % UInt64(blockCount))
                     let key = (key &+ UInt64(i))
@@ -304,14 +320,13 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                             continue
                         }
                         // Slot ok
-                        lastAccess = min(lastAccess, entry.second & Self.timestampMask)
                         break
                     }
                 }
                 // Get data pointer and execute closure on data
                 // There is a slight chance, that data is modified while reading, but it should practically never happen
                 let dest = bytes.baseAddress?.advanced(by: blockCount * MemoryLayout<WordPair>.size + blockSize * Int(slot))
-                return (UnsafeRawBufferPointer(start: dest, count: blockSize * Int(count)), lastAccess)
+                return UnsafeRawBufferPointer(start: dest, count: blockSize * Int(count))
             }
             return nil
         }
