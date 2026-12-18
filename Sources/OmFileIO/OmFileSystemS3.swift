@@ -395,7 +395,7 @@ public struct OmFileSystemS3: Sendable {
         }
     }
 
-    public struct DirectoryWithContext: OmFileSystemDirectory {
+    public struct DirectoryWithContext: OmFileSystemDirectory, Sendable {
         public let directory: Directory
         let context: S3ServerHealth
         

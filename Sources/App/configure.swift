@@ -25,6 +25,14 @@ enum OpenMeteo {
         return value
     }()
 
+    /// Number of time-series files of one variable prefetched at once. One keeps prefetching sequential.
+    static let prefetchConcurrentFiles: Int = {
+        guard let value = Int(Environment.get("PREFETCH_CONCURRENT_FILES") ?? "1"), value > 0 else {
+            fatalError("PREFETCH_CONCURRENT_FILES must be a positive integer")
+        }
+        return value
+    }()
+
     /// Only preload blocks accessed within this many seconds. Zero disables preloading.
     static let remoteDataPreloadMaxAgeSeconds: UInt = {
         guard let value = UInt(Environment.get("REMOTE_DATA_PRELOAD_MAX_AGE_SECONDS") ?? "900") else {
