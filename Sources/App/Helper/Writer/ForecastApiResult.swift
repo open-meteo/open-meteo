@@ -393,6 +393,12 @@ struct BufferAndAsyncWriter{
     let writer: any AsyncBodyStreamWriter
     var buffer: ByteBuffer
 
+    /// Number of buffered bytes after which `flushIfRequired` hands the buffer to the response stream.
+    /// Every flush suspends the generating task until the event loop accepted the chunk. With a few KB, multi-location
+    /// responses paid one round trip to the event loop per location. 16 KB keeps the buffer small enough for the
+    /// CPU cache while reducing the number of flushes by more than 5x.
+    @usableFromInline static let flushThreshold = 16 * 1024
+
     @inlinable init(writer: any AsyncBodyStreamWriter) {
         self.writer = writer
         self.buffer = ByteBufferAllocator().buffer(capacity: 4 * 1024)
@@ -400,7 +406,7 @@ struct BufferAndAsyncWriter{
 
     /// Check if enough data has been written to the buffer and flush if required
     @inlinable mutating func flushIfRequired() async throws {
-        if buffer.writerIndex > 3 * 1024 {
+        if buffer.writerIndex > Self.flushThreshold {
             try await flush()
         }
     }
