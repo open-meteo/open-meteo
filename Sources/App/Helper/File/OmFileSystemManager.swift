@@ -27,14 +27,13 @@ final class OmFileSystemManager: Sendable {
     
     let remoteFileSystem: OmFileSystemS3?
 
-    /// Recent local series directory lookups, including missing ones. Only used without a remote file system.
-    /// Parallel requests otherwise queue on the shared root and domain directory actors for every read.
-    private let localSeriesCache = Mutex<[LocalSeriesKey: LocalSeriesEntry]>([:])
+    /// Preallocated cache of resolved local series directories (including missing ones).
+    /// Entries have no TTL: `OmFileSystemLocal.Directory` invalidates affected keys explicitly on
+    /// `forceUpdate`, `publishedFile`, `reopenFile`, 60-second idle ignore, and 10-minute eject.
+    /// Preallocating `minimumCapacity` prevents dictionary reallocations while holding the lock.
+    private let localSeriesCache: Mutex<LocalSeriesCacheState>
 
-    /// How long a local series lookup is reused. Directories are only revalidated every 5 to 10 seconds anyway.
-    private let localSeriesCacheNanoseconds: UInt64
-
-    /// Upper bound of cached lookups. Expired entries are removed by the background task.
+    /// Upper bound and preallocated capacity of cached local series lookups.
     static let localSeriesCacheMaxEntries = 10_000
 
     private init() {
@@ -52,13 +51,19 @@ final class OmFileSystemManager: Sendable {
         self.remoteFileSystem = OpenMeteo.remoteDataDirectory.map {
             OmFileSystemS3(server: S3ServerHealth(client: .sharedRemoteData, logger: .init(label: "RemoteData"), servers: $0))
         }
-        self.localSeriesCacheNanoseconds = 1_000_000_000
+        self.localSeriesCache = Mutex(LocalSeriesCacheState(maxEntries: Self.localSeriesCacheMaxEntries))
+        self.localFileSystem.setSeriesInvalidationHandler { [weak self] invalidation in
+            self?.invalidateLocalSeries(invalidation)
+        }
     }
     
-    init(localFileSystem: OmFileSystemLocal.Directory, remoteFileSystem: OmFileSystemS3?, localSeriesCacheNanoseconds: UInt64 = 1_000_000_000) {
+    init(localFileSystem: OmFileSystemLocal.Directory, remoteFileSystem: OmFileSystemS3?, localSeriesCacheCapacity: Int = OmFileSystemManager.localSeriesCacheMaxEntries) {
         self.localFileSystem = localFileSystem
         self.remoteFileSystem = remoteFileSystem
-        self.localSeriesCacheNanoseconds = localSeriesCacheNanoseconds
+        self.localSeriesCache = Mutex(LocalSeriesCacheState(maxEntries: localSeriesCacheCapacity))
+        self.localFileSystem.setSeriesInvalidationHandler { [weak self] invalidation in
+            self?.invalidateLocalSeries(invalidation)
+        }
     }
 
     func getDirectoryContents(path: String, localOnly: Bool) async throws -> (directories: Set<String>, files: [String: (lastModified: Timestamp, size: Int64)])? {
@@ -119,7 +124,6 @@ final class OmFileSystemManager: Sendable {
         let logger = Logger(label: "OmFileSystemManager backgroundTaskLocal")
         let start = DispatchTime.now()
         await localFileSystem.updateRecursivelyIfRequired(now: .now())
-        removeExpiredLocalSeries(now: DispatchTime.now().uptimeNanoseconds)
         let duration = start.timeElapsedSeconds()
         if duration > 5 {
             logger.warning("Local file system background update took \(duration.asSecondsPrettyPrint)")
@@ -134,30 +138,16 @@ extension OmFileSystemManager {
         guard remoteFileSystem == nil else {
             return try await resolveSeriesDirectory(domain: domain, variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
         }
-        // Local only: reuse a lookup of the last second. The lock is never held while resolving.
-        let key = LocalSeriesKey(domain: domain, variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
-        let now = DispatchTime.now().uptimeNanoseconds
-        if let entry = localSeriesCache.withLock({ $0[key] }), now < entry.validUntil {
-            return entry.local.map { SeriesDirectory(local: $0, remote: nil) }
-        }
-        let name = Self.seriesDirectoryName(variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
-        let local = await getLocalSeries(domain: domain, name: name)
-        let entry = LocalSeriesEntry(local: local, validUntil: now + localSeriesCacheNanoseconds)
-        localSeriesCache.withLock {
-            if $0.count >= Self.localSeriesCacheMaxEntries && $0[key] == nil {
-                $0.removeAll(keepingCapacity: true)
-            }
-            $0[key] = entry
-        }
+        let local = await getCachedLocalSeries(domain: domain, variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
         return local.map { SeriesDirectory(local: $0, remote: nil) }
     }
 
-    /// Drop expired local series lookups, so they do not keep replaced directories open.
-    func removeExpiredLocalSeries(now: UInt64) {
-        localSeriesCache.withLock { cache in
-            guard !cache.isEmpty else { return }
-            cache = cache.filter { now < $0.value.validUntil }
-        }
+    var localSeriesCacheCount: Int {
+        localSeriesCache.withLock { $0.entries.count }
+    }
+
+    var localSeriesCacheCapacity: Int {
+        localSeriesCache.withLock { $0.entries.capacity }
     }
 
     struct LocalSeriesKey: Hashable {
@@ -169,11 +159,145 @@ extension OmFileSystemManager {
 
     typealias LocalSeries = (index: OmFileSeriesIndex<OmFileSystemLocal.File>, directory: OmFileSystemLocal.Directory)
 
-    struct LocalSeriesEntry: Sendable {
-        /// Nil if the series directory does not exist locally
-        let local: LocalSeries?
-        /// Uptime in nanoseconds
-        let validUntil: UInt64
+    private enum LocalSeriesEntry: Sendable {
+        case found(LocalSeries)
+        /// Retain the deepest existing ancestor (`domain` or `data`) to keep its `lastAccessed` updated.
+        case missing(OmFileSystemLocal.Directory)
+    }
+
+    private struct LocalSeriesCacheState {
+        var entries: [LocalSeriesKey: LocalSeriesEntry]
+        var generation: UInt64 = 0
+        let maxEntries: Int
+
+        init(maxEntries: Int) {
+            self.maxEntries = maxEntries
+            self.entries = maxEntries > 0 ? Dictionary(minimumCapacity: maxEntries) : [:]
+        }
+    }
+
+    private func getCachedLocalSeries(domain: DomainRegistry, variable: String, ensembleMember: Int, previousDay: Int) async -> LocalSeries? {
+        let key = LocalSeriesKey(domain: domain, variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
+        let (cached, generation, enabled) = localSeriesCache.withLock { state -> (LocalSeriesEntry?, UInt64, Bool) in
+            guard state.maxEntries > 0 else { return (nil, 0, false) }
+            return (state.entries[key], state.generation, true)
+        }
+        if let cached {
+            switch cached {
+            case .found(let local):
+                local.directory.markAccessedIfNeeded()
+                return local
+            case .missing(let ancestor):
+                ancestor.markAccessedIfNeeded()
+                return nil
+            }
+        }
+        let name = Self.seriesDirectoryName(variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
+        guard let dataDir = await localFileSystem.getDirectory(name: "data") else {
+            return nil
+        }
+        guard let domainDir = await dataDir.getDirectory(name: domain.rawValue) else {
+            if enabled {
+                storeLocalSeries(.missing(dataDir), for: key, ifGeneration: generation)
+            }
+            return nil
+        }
+        guard let variableDir = await domainDir.getDirectory(name: name) else {
+            if enabled {
+                storeLocalSeries(.missing(domainDir), for: key, ifGeneration: generation)
+            }
+            return nil
+        }
+        let local: LocalSeries = (index: await variableDir.getSeriesIndex(), directory: variableDir)
+        if enabled {
+            storeLocalSeries(.found(local), for: key, ifGeneration: generation)
+        }
+        return local
+    }
+
+    private func storeLocalSeries(_ entry: LocalSeriesEntry, for key: LocalSeriesKey, ifGeneration expectedGeneration: UInt64) {
+        localSeriesCache.withLock { state in
+            guard state.generation == expectedGeneration else { return }
+            if state.entries.count >= state.maxEntries && state.entries[key] == nil {
+                state.entries.removeAll(keepingCapacity: true)
+            }
+            state.entries[key] = entry
+        }
+    }
+
+    private func invalidateLocalSeries(_ invalidation: OmFileSystemLocal.SeriesInvalidation) {
+        switch invalidation {
+        case .all:
+            localSeriesCache.withLock { state in
+                state.generation &+= 1
+                state.entries.removeAll(keepingCapacity: true)
+            }
+        case .domain(let domain):
+            guard let registry = DomainRegistry(rawValue: domain) else { return }
+            var toRemove = [LocalSeriesKey]()
+            toRemove.reserveCapacity(256)
+            localSeriesCache.withLock { state in
+                state.generation &+= 1
+                guard !state.entries.isEmpty else { return }
+                for key in state.entries.keys where key.domain == registry {
+                    toRemove.append(key)
+                }
+                for key in toRemove {
+                    state.entries.removeValue(forKey: key)
+                }
+            }
+        case .domains(let domains):
+            var registries = Set<DomainRegistry>()
+            registries.reserveCapacity(domains.count)
+            for domain in domains {
+                if let registry = DomainRegistry(rawValue: domain) {
+                    registries.insert(registry)
+                }
+            }
+            guard !registries.isEmpty else { return }
+            var toRemove = [LocalSeriesKey]()
+            toRemove.reserveCapacity(256)
+            localSeriesCache.withLock { state in
+                state.generation &+= 1
+                guard !state.entries.isEmpty else { return }
+                for key in state.entries.keys where registries.contains(key.domain) {
+                    toRemove.append(key)
+                }
+                for key in toRemove {
+                    state.entries.removeValue(forKey: key)
+                }
+            }
+        case .variable(let domain, let name):
+            guard let registry = DomainRegistry(rawValue: domain) else { return }
+            let parsed = Self.parseSeriesKey(domain: registry, name: name)
+            let raw = (parsed.ensembleMember != 0 || parsed.previousDay != 0)
+                ? LocalSeriesKey(domain: registry, variable: name, ensembleMember: 0, previousDay: 0)
+                : nil
+            localSeriesCache.withLock { state in
+                state.generation &+= 1
+                state.entries.removeValue(forKey: parsed)
+                if let raw {
+                    state.entries.removeValue(forKey: raw)
+                }
+            }
+        case .variables(let domain, let names):
+            guard let registry = DomainRegistry(rawValue: domain) else { return }
+            var keys = [LocalSeriesKey]()
+            keys.reserveCapacity(names.count)
+            for name in names {
+                let parsed = Self.parseSeriesKey(domain: registry, name: name)
+                keys.append(parsed)
+                if parsed.ensembleMember != 0 || parsed.previousDay != 0 {
+                    keys.append(LocalSeriesKey(domain: registry, variable: name, ensembleMember: 0, previousDay: 0))
+                }
+            }
+            localSeriesCache.withLock { state in
+                state.generation &+= 1
+                for key in keys {
+                    state.entries.removeValue(forKey: key)
+                }
+            }
+        }
     }
 
     private static func seriesDirectoryName(variable: String, ensembleMember: Int, previousDay: Int) -> String {
@@ -190,19 +314,29 @@ extension OmFileSystemManager {
         return name
     }
 
-    private func getLocalSeries(domain: DomainRegistry, name: String) async -> LocalSeries? {
-        guard let localDirectory = await localFileSystem
-            .getDirectory(name: "data")?
-            .getDirectory(name: domain.rawValue)?
-            .getDirectory(name: name) else {
-            return nil
+    /// Invert `seriesDirectoryName` so directory-level invalidations map back to cache keys in O(1).
+    private static func parseSeriesKey(domain: DomainRegistry, name: String) -> LocalSeriesKey {
+        var variable = name[...]
+        var ensembleMember = 0
+        var previousDay = 0
+        if let range = variable.rangeFast(of: "_member"),
+           let member = Int(variable[range.upperBound...]),
+           member > 0 {
+            ensembleMember = member
+            variable = variable[..<range.lowerBound]
         }
-        return (index: await localDirectory.getSeriesIndex(), directory: localDirectory)
+        if let range = variable.rangeFast(of: "_previous_day"),
+           let day = Int(variable[range.upperBound...]),
+           day > 0 {
+            previousDay = day
+            variable = variable[..<range.lowerBound]
+        }
+        return LocalSeriesKey(domain: domain, variable: String(variable), ensembleMember: ensembleMember, previousDay: previousDay)
     }
 
     private func resolveSeriesDirectory(domain: DomainRegistry, variable: String, ensembleMember: Int, previousDay: Int) async throws -> SeriesDirectory? {
+        let local = await getCachedLocalSeries(domain: domain, variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
         let name = Self.seriesDirectoryName(variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
-        let local = await getLocalSeries(domain: domain, name: name)
         var remoteDirectory: OmFileSystemS3.DirectoryWithContext?
         if !OpenMeteo.remotePressureLevelsOnly || variable.rangeFast(of: "hPa") != nil, let remoteFileSystem {
             remoteDirectory = try await remoteFileSystem.getRoot()

@@ -3,6 +3,7 @@ import OmFileFormat
 @testable import OmFileIO
 import Testing
 import OmTime
+import Synchronization
 
 @Suite(.serialized) struct FileSystemTests {
     @Test func descriptorMetadataFailureThrowsWithoutCaching() async throws {
@@ -334,5 +335,75 @@ import OmTime
         let refreshTime = Timestamp.now().add(OmFileSystemLocal.revalidateBackgroundInterval + 1)
         await root.updateRecursivelyIfRequired(now: refreshTime)
         #expect(await dataDirectory.getFile(name: "new-file") != nil)
+    }
+
+    @Test func seriesInvalidationHandlerCoversAllMutationsAndAccessPropagation() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let tempDir = url.appendingPathComponent("dwd_icon/temperature_2m")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let chunk1 = tempDir.appendingPathComponent("chunk_1.om")
+        try Data("v1".utf8).write(to: chunk1)
+
+        let dataDir = try OmFileSystemLocal.Directory(path: url.path)
+        let root = OmFileSystemLocal.Directory(directories: ["data": dataDir])
+        let events = Mutex<[OmFileSystemLocal.SeriesInvalidation]>([])
+        root.setSeriesInvalidationHandler { invalidation in
+            events.withLock { $0.append(invalidation) }
+        }
+
+        // Initial cold walk does not emit spurious invalidations
+        let domainDir = try #require(await root.getDirectory(name: "data")?.getDirectory(name: "dwd_icon"))
+        let varDir = try #require(await domainDir.getDirectory(name: "temperature_2m"))
+        #expect(events.withLock { $0.isEmpty })
+
+        // markAccessedIfNeeded propagates access timestamp up through domain and data directories
+        let oldTime = Timestamp.now().add(-(OmFileSystemLocal.revalidateBackgroundIgnoreInterval + 20))
+        await {
+            await dataDir.updateRecursivelyIfRequired(now: oldTime)
+        }()
+        varDir.markAccessedIfNeeded()
+        await root.updateRecursivelyIfRequired(now: Timestamp.now())
+        #expect(await varDir.lastAccessed.timeIntervalSince1970 > oldTime.timeIntervalSince1970)
+        #expect(await domainDir.lastAccessed.timeIntervalSince1970 > oldTime.timeIntervalSince1970)
+        #expect(await dataDir.lastAccessed.timeIntervalSince1970 > oldTime.timeIntervalSince1970)
+
+        // forceUpdate file change emits .variable
+        try Data("v2".utf8).write(to: tempDir.appendingPathComponent("chunk_2.om"))
+        await root.updateRecursivelyIfRequired(now: Timestamp.now().add(OmFileSystemLocal.revalidateBackgroundInterval + 1))
+        let afterForceUpdate = events.withLock { let copy = $0; $0.removeAll(); return copy }
+        #expect(afterForceUpdate.count == 1)
+        if case .variable(domain: "dwd_icon", name: "temperature_2m") = afterForceUpdate.first {
+            // expected
+        } else {
+            Issue.record("Expected .variable invalidation, got \(afterForceUpdate)")
+        }
+
+        // publishedFile emits .variable
+        try Data("v3".utf8).write(to: chunk1, options: .atomic)
+        await root.publishedFile(at: "data/dwd_icon/temperature_2m/chunk_1.om")
+        let afterPublish = events.withLock { let copy = $0; $0.removeAll(); return copy }
+        #expect(afterPublish.count == 1)
+
+        // reopenFile emits .variable
+        let stale = try #require(await varDir.getFile(name: "chunk_1.om"))
+        try Data("v4".utf8).write(to: chunk1, options: .atomic)
+        _ = try await varDir.reopenFile(stale: stale)
+        let afterReopen = events.withLock { let copy = $0; $0.removeAll(); return copy }
+        #expect(afterReopen.count == 1)
+
+        // 10-minute eject on data emits .all once (not repeatedly)
+        let ejectTime = Timestamp.now().add(OmFileSystemLocal.revalidateBackgroundEjectInterval + 1)
+        await root.updateRecursivelyIfRequired(now: ejectTime)
+        await root.updateRecursivelyIfRequired(now: ejectTime)
+        let afterEject = events.withLock { let copy = $0; $0.removeAll(); return copy }
+        #expect(afterEject.count == 1)
+        if case .all = afterEject.first {
+            // expected
+        } else {
+            Issue.record("Expected .all invalidation, got \(afterEject)")
+        }
     }
 }

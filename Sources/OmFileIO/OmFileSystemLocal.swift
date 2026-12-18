@@ -6,6 +6,7 @@ import Logging
 //import NIOFileSystem
 import OmFileFormat
 import OmTime
+import Synchronization
 
 #if os(Linux)
 import Glibc
@@ -49,10 +50,80 @@ public enum OmFileSystemLocal {
     /// Release the descriptor and payload of a file nobody read for 5 minutes, checked once a minute
     static let releaseIdleFileInterval = 300
     static let releaseCheckInterval = 60
+
+    /// Describes which part of the `data/<domain>/<variable>` tree changed so an external series cache
+    /// can drop affected entries without using a TTL.
+    public enum SeriesInvalidation: Sendable {
+        case all
+        case domain(String)
+        case domains([String])
+        case variable(domain: String, name: String)
+        case variables(domain: String, names: [String])
+    }
+
+    /// Lock-free access timestamp propagated from a child directory up to its ancestors at most once per second.
+    final class AccessedChain: Sendable {
+        let timestamp = Atomic<Int>(0)
+        private let parent: AccessedChain?
+
+        init(parent: AccessedChain? = nil) {
+            self.parent = parent
+        }
+
+        func mark(now: Int) {
+            var node: AccessedChain? = self
+            while let current = node {
+                guard current.timestamp.load(ordering: .relaxed) < now else { return }
+                current.timestamp.store(now, ordering: .relaxed)
+                node = current.parent
+            }
+        }
+    }
+
+    /// Shared slot attaching a `data` directory (and any already-scanned descendants) to an invalidation callback.
+    final class InvalidationSink: Sendable {
+        private let handler = Mutex<(@Sendable (SeriesInvalidation) -> Void)?>(nil)
+
+        func set(_ handler: @escaping @Sendable (SeriesInvalidation) -> Void) {
+            self.handler.withLock { $0 = handler }
+        }
+
+        func emit(_ invalidation: SeriesInvalidation) {
+            if let fn = handler.withLock({ $0 }) {
+                fn(invalidation)
+            }
+        }
+    }
+
+    enum SeriesCacheRole: Sendable {
+        case none
+        case data
+        case domain(String)
+        case variable(domain: String, name: String)
+
+        func childRole(for name: String) -> SeriesCacheRole {
+            switch self {
+            case .data: return .domain(name)
+            case .domain(let domain): return .variable(domain: domain, name: name)
+            case .variable, .none: return .none
+            }
+        }
+    }
     
     public actor Directory: Sendable, OmFileSystemDirectory {
         let fd: FileHandle?
         let inode: UInt64
+        /// Fast-path flag cleared once per second by `updateRecursivelyIfRequired` so cache hits
+        /// only pay one relaxed byte load on the hot path and propagate timestamps at most once per second.
+        private nonisolated let accessedFlag = Atomic<Bool>(false)
+        private nonisolated let accessedTimestamp = Atomic<Int>(0)
+        private nonisolated let accessedChain: AccessedChain?
+        private nonisolated let parentAccessed: AccessedChain?
+        private nonisolated let invalidationSink: InvalidationSink?
+        private nonisolated let dataInvalidationSink: InvalidationSink?
+        private nonisolated let cacheRole: SeriesCacheRole
+        private var hasRefreshedOnce = false
+        private var isBackgroundIgnored = false
         var lastRefresh: Timestamp
         var lastAccessed: Timestamp
         var lastReleaseCheck = Timestamp(0)
@@ -68,44 +139,141 @@ public enum OmFileSystemLocal {
             return index
         }
         private var directories: [String: Directory]
-        
+
         public init(fd: FileHandle, inode: UInt64) {
             OmFileSystemMetrics.fileLocalDirectoriesOpen.add(1, ordering: .relaxed)
             self.fd = fd
             self.inode = inode
+            self.accessedChain = nil
+            self.parentAccessed = nil
+            self.invalidationSink = nil
+            self.dataInvalidationSink = nil
+            self.cacheRole = .none
             self.files = [:]
             self.directories = [:]
             lastRefresh = Timestamp(0)
             lastAccessed = Timestamp(0)
         }
-        
+
+        private init(fd: FileHandle, inode: UInt64, accessedChain: AccessedChain?, parentAccessed: AccessedChain?, invalidationSink: InvalidationSink?, cacheRole: SeriesCacheRole) {
+            OmFileSystemMetrics.fileLocalDirectoriesOpen.add(1, ordering: .relaxed)
+            self.fd = fd
+            self.inode = inode
+            self.accessedChain = accessedChain
+            self.parentAccessed = parentAccessed
+            self.invalidationSink = invalidationSink
+            self.dataInvalidationSink = nil
+            self.cacheRole = cacheRole
+            self.files = [:]
+            self.directories = [:]
+            lastRefresh = Timestamp(0)
+            lastAccessed = Timestamp(0)
+        }
+
         public init(directories: [String: Directory]) {
             self.fd = nil
             self.inode = 0
+            self.accessedChain = nil
+            self.parentAccessed = nil
+            self.invalidationSink = nil
+            self.dataInvalidationSink = directories["data"]?.invalidationSink
+            self.cacheRole = .none
             self.lastRefresh = Timestamp(0)
             self.directories = directories
             self.files = [:]
             lastAccessed = Timestamp(0)
         }
-        
+
         public init(path: String) throws {
             OmFileSystemMetrics.fileLocalDirectoriesOpen.add(1, ordering: .relaxed)
             self.fd = try FileHandle.openFor(path: path, mode: .pathReadOnly)
             self.inode = 0
+            let sink = InvalidationSink()
+            self.accessedChain = AccessedChain(parent: nil)
+            self.parentAccessed = nil
+            self.invalidationSink = sink
+            self.dataInvalidationSink = sink
+            self.cacheRole = .data
             self.files = [:]
             self.directories = [:]
             lastRefresh = Timestamp(0)
             lastAccessed = Timestamp(0)
         }
-        
+
         deinit {
             OmFileSystemMetrics.fileLocalDirectoriesOpen.add(-1, ordering: .relaxed)
+        }
+
+        /// Register an invalidation callback for changes under `data/<domain>/<variable>`.
+        public nonisolated func setSeriesInvalidationHandler(_ handler: @escaping @Sendable (SeriesInvalidation) -> Void) {
+            dataInvalidationSink?.set(handler)
+        }
+
+        /// Record a cache hit without entering the actor. The common path is a single relaxed Bool load;
+        /// at most once per second it records the current timestamp and propagates it to ancestor directories.
+        public nonisolated func markAccessedIfNeeded() {
+            if !accessedFlag.load(ordering: .relaxed) {
+                markAccessedSlow()
+            }
+        }
+
+        private nonisolated func markAccessedSlow() {
+            accessedFlag.store(true, ordering: .relaxed)
+            let now = Timestamp.now().timeIntervalSince1970
+            accessedTimestamp.store(now, ordering: .relaxed)
+            parentAccessed?.mark(now: now)
+        }
+
+        private func invalidateSeriesFiles() {
+            guard case .variable(let domain, let name) = cacheRole, let sink = invalidationSink else {
+                return
+            }
+            sink.emit(.variable(domain: domain, name: name))
+        }
+
+        private func invalidateSeriesChild(name: String) {
+            guard let sink = invalidationSink else { return }
+            switch cacheRole {
+            case .data:
+                sink.emit(.domain(name))
+            case .domain(let domain):
+                sink.emit(.variable(domain: domain, name: name))
+            case .variable, .none:
+                break
+            }
+        }
+
+        private func invalidateSeriesChildren(names: [String]) {
+            guard let sink = invalidationSink else { return }
+            switch cacheRole {
+            case .data:
+                sink.emit(.domains(names))
+            case .domain(let domain):
+                sink.emit(.variables(domain: domain, names: names))
+            case .variable, .none:
+                break
+            }
+        }
+
+        private func invalidateSeriesEject() {
+            guard let sink = invalidationSink else { return }
+            switch cacheRole {
+            case .data:
+                sink.emit(.all)
+            case .domain(let domain):
+                sink.emit(.domain(domain))
+            case .variable(let domain, let name):
+                sink.emit(.variable(domain: domain, name: name))
+            case .none:
+                break
+            }
         }
         
         /// Should be called before any access to its contents
         public func updateIfRequired() {
             let now = Timestamp.now()
             lastAccessed = now
+            isBackgroundIgnored = false
             if lastRefresh.olderThan(seconds: OmFileSystemLocal.revalidateOnAccessInterval, now: now) {
                 forceUpdate()
             }
@@ -113,12 +281,28 @@ public enum OmFileSystemLocal {
         
         /// Should be called every second from a life cycle handler
         public func updateRecursivelyIfRequired(now: Timestamp) async {
+            _ = accessedFlag.exchange(false, ordering: .relaxed)
+            let hitTs = max(
+                accessedTimestamp.load(ordering: .relaxed),
+                accessedChain?.timestamp.load(ordering: .relaxed) ?? 0
+            )
+            if hitTs > lastAccessed.timeIntervalSince1970 {
+                lastAccessed = Timestamp(hitTs)
+                isBackgroundIgnored = false
+            }
             if self.fd != nil && lastAccessed.olderThan(seconds: OmFileSystemLocal.revalidateBackgroundEjectInterval, now: now) {
-                /// If not used for more than 10 minutes, release cached file handles and payloads
-                self.files = [:]
-                self.directories = [:]
-                lastRefresh = Timestamp(0)
-                lastAccessed = Timestamp(0)
+                if !self.files.isEmpty || !self.directories.isEmpty || lastRefresh != Timestamp(0) {
+                    /// If not used for more than 10 minutes, release cached file handles and payloads
+                    self.files = [:]
+                    self.directories = [:]
+                    hasRefreshedOnce = false
+                    isBackgroundIgnored = false
+                    lastRefresh = Timestamp(0)
+                    lastAccessed = Timestamp(0)
+                    accessedTimestamp.store(0, ordering: .relaxed)
+                    accessedChain?.timestamp.store(0, ordering: .relaxed)
+                    invalidateSeriesEject()
+                }
                 return
             }
             if lastReleaseCheck.olderThan(seconds: OmFileSystemLocal.releaseCheckInterval, now: now) {
@@ -128,6 +312,10 @@ public enum OmFileSystemLocal {
                 }
             }
             if self.fd != nil && lastAccessed.olderThan(seconds: OmFileSystemLocal.revalidateBackgroundIgnoreInterval, now: now) {
+                if !isBackgroundIgnored {
+                    isBackgroundIgnored = true
+                    invalidateSeriesEject()
+                }
                 return // Skip if not accessed for more than 60 seconds
             }
             if lastRefresh.olderThan(seconds: OmFileSystemLocal.revalidateBackgroundInterval, now: now) {
@@ -161,6 +349,8 @@ public enum OmFileSystemLocal {
 
             var seenFiles = Set<String>()
             var seenDirectories = Set<String>()
+            var filesChanged = false
+            var changedDirectories = [String]()
 
             while let entry = readdir(dir) {
                 let name = withUnsafeBytes(of: entry.pointee.d_name) {
@@ -184,10 +374,24 @@ public enum OmFileSystemLocal {
                     OmFileSystemMetrics.fileLocalDirectoryModifiedTotal.add(1, ordering: .relaxed)
                     do {
                         let fileFd = try fd.openRelative(path: name, mode: .pathReadOnly)
+                        let nextRole = cacheRole.childRole(for: name)
+                        let nextChain: AccessedChain?
+                        if case .domain = nextRole {
+                            nextChain = AccessedChain(parent: accessedChain)
+                        } else {
+                            nextChain = nil
+                        }
                         directories[name] = Directory(
                             fd: fileFd,
-                            inode: entryInode
+                            inode: entryInode,
+                            accessedChain: nextChain,
+                            parentAccessed: accessedChain,
+                            invalidationSink: invalidationSink,
+                            cacheRole: nextRole
                         )
+                        if hasRefreshedOnce {
+                            changedDirectories.append(name)
+                        }
                     } catch {
                         print("[ WARNING ] OmFileSystemLocal: Failed to open directory \(name): \(error)")
                     }
@@ -198,16 +402,30 @@ public enum OmFileSystemLocal {
                     }
                     OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
                     files[name] = File(name: name, inode: entryInode)
+                    filesChanged = true
                 }
             }
             for name in files.keys where !seenFiles.contains(name) {
                 OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
                 files.removeValue(forKey: name)
+                filesChanged = true
             }
             for name in directories.keys where !seenDirectories.contains(name) {
                 OmFileSystemMetrics.fileLocalDirectoryModifiedTotal.add(1, ordering: .relaxed)
                 directories.removeValue(forKey: name)
+                if hasRefreshedOnce {
+                    changedDirectories.append(name)
+                }
             }
+            if hasRefreshedOnce {
+                if filesChanged {
+                    invalidateSeriesFiles()
+                }
+                if !changedDirectories.isEmpty {
+                    invalidateSeriesChildren(names: changedDirectories)
+                }
+            }
+            hasRefreshedOnce = true
             lastRefresh = .now()
         }
         
@@ -270,6 +488,7 @@ public enum OmFileSystemLocal {
                 guard let child = directories[name] else {
                     // Discover the new directory on the next lookup.
                     lastRefresh = Timestamp(0)
+                    invalidateSeriesChild(name: name)
                     return
                 }
                 await child.publishedFile(at: path.suffix(from: path.index(after: slash)))
@@ -279,15 +498,18 @@ public enum OmFileSystemLocal {
             guard lastRefresh != Timestamp(0), let fd, isCacheableName(name) else { return }
             guard let handle = try? fd.openRelative(path: name, mode: .fileReadOnly) else {
                 lastRefresh = Timestamp(0)
+                invalidateSeriesFiles()
                 return
             }
             guard let stat = try? handle.fileStats() else {
                 lastRefresh = Timestamp(0)
+                invalidateSeriesFiles()
                 return
             }
             guard files[name]?.inode != UInt64(stat.st_ino) else { return }
             OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
             files[name] = File(name: name, fd: handle, info: stat)
+            invalidateSeriesFiles()
         }
 
         /// Open `stale.name` again in place of `stale`, for a read that failed because another machine replaced the file. Returns the current entry if another request already did so
@@ -302,6 +524,7 @@ public enum OmFileSystemLocal {
             }
             let reopened = File(name: name, inode: stale.inode, fd: handle)
             files[name] = reopened
+            invalidateSeriesFiles()
             return reopened
         }
 
