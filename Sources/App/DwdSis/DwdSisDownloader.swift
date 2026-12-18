@@ -89,7 +89,7 @@ struct DwdSisDownloader: AsyncCommand {
         var runs = Set<Timestamp>()
         var searchStart = html.startIndex
 
-        while let markerRange = html.rangeFast(of: filePrefix, from: searchStart) {
+        while let markerRange = html.utf8[searchStart...].rangeFast(of: filePrefix) {
             let timestampStart = markerRange.upperBound
             guard let timestampEnd = html.index(timestampStart, offsetBy: 12, limitedBy: html.endIndex) else {
                 break

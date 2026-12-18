@@ -32,12 +32,15 @@ import Darwin
         #expect(unicode[match.upperBound...] == "_2m")
     }
 
-    @Test func rangeFastFromIndex() throws {
+    @Test func rangeFastOnSubstring() throws {
         let input = "☀️://first://second"
         let first = try #require(input.rangeFast(of: "://"))
-        let second = try #require(input.rangeFast(of: "://", from: first.upperBound))
+        let second = try #require(input[first.upperBound...].rangeFast(of: "://"))
         #expect(input[first.upperBound..<second.lowerBound] == "first")
-        #expect(input.rangeFast(of: "://", from: input.endIndex) == nil)
+        #expect(input[first.upperBound..<second.lowerBound].rangeFast(of: "://") == nil)
+        #expect(input[first.upperBound..<second.upperBound].rangeFast(of: "://") == second)
+        #expect(input.utf8[first.upperBound..<second.upperBound].rangeFast(of: "://") == second)
+        #expect(input[input.endIndex...].rangeFast(of: "://") == nil)
     }
 
     @Test func chunkedDownloadUsesListingMetadataWithoutHead() async throws {

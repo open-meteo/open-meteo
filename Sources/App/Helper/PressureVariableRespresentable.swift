@@ -137,7 +137,7 @@ extension String {
             return nil
         }
         let levelStart = utf8.index(after: separator)
-        guard let unitRange = rangeFast(of: unit, from: levelStart),
+        guard let unitRange = utf8[levelStart...].rangeFast(of: unit),
             let level = Int(self[levelStart..<unitRange.lowerBound])
         else {
             return nil
