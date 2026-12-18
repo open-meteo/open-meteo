@@ -1,4 +1,4 @@
-enum JaxaHimawariVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum JaxaHimawariVariable: String, SingleCaseStringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case shortwave_radiation
 
     var omFileName: (file: String, level: Int) {

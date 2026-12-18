@@ -1,7 +1,7 @@
 import Foundation
 
 /// Define all available surface weather variables
-enum ForecastSurfaceVariable: String, GenericVariableMixable, CaseIterable {
+enum ForecastSurfaceVariable: String, StringEnumHashable, GenericVariableMixable, CaseIterable {
     /// Maps to `temperature_2m`. Used for compatibility with `current_weather` block
     case temperature
     /// Maps to `windspeed_10m`. Used for compatibility with `current_weather` block
@@ -550,7 +550,7 @@ enum ForecastSurfaceVariable: String, GenericVariableMixable, CaseIterable {
 }
 
 /// Available pressure level variables
-enum ForecastPressureVariableType: String, GenericVariableMixable, CaseIterable {
+enum ForecastPressureVariableType: String, StringEnumHashable, GenericVariableMixable, CaseIterable {
     case temperature
     case geopotential_height
     case relativehumidity
@@ -595,7 +595,7 @@ struct ForecastPressureVariable: PressureVariableRespresentable, GenericVariable
 }
 
 /// Available pressure level variables
-enum ForecastHeightVariableType: String, GenericVariableMixable, CaseIterable {
+enum ForecastHeightVariableType: String, StringEnumHashable, GenericVariableMixable, CaseIterable {
     case temperature
     case relativehumidity
     case relative_humidity
@@ -701,6 +701,10 @@ struct GenericReaderProtocolOptionally<Reader: GenericReaderProtocol>: GenericRe
     
     func prefetchData(variable: ForecastVariable, time: TimerangeDtAndSettings) async throws -> Bool {
         return try await reader.prefetchData(mixed: variable.rawValue, time: time)
+    }
+
+    func releaseCache() {
+        reader.releaseCache()
     }
     
     var modelLat: Float {

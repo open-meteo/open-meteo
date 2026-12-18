@@ -41,6 +41,12 @@ struct GenericReaderMixerByVariableName<Variable: GenericVariable>: GenericReade
         try await reader.last?.getStatic(type: type)
     }
 
+    func releaseCache() {
+        for reader in reader {
+            reader.releaseCache()
+        }
+    }
+
     func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {
         for reader in reader {
             _ = try await reader.prefetchData(mixed: variable.rawValue, time: time)
@@ -77,6 +83,12 @@ extension GenericReaderMixerRaw {
     }
     var modelDtSeconds: Int {
         reader.last?.modelDtSeconds ?? 3600
+    }
+
+    func releaseCache() {
+        for reader in reader {
+            reader.releaseCache()
+        }
     }
 
     func prefetchData(variable: Reader.MixingVar, time: TimerangeDtAndSettings) async throws {

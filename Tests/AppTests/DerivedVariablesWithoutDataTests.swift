@@ -159,6 +159,7 @@ import Testing
         let data: [Float]?
         let unit: SiUnit
         let hasStoredData: Bool
+        var onReleaseCache: (() -> Void)? = nil
         let modelLat: Float = 47
         let modelLon: Float = 8
         let modelElevation = ElevationOrSea.elevation(500)
@@ -172,6 +173,10 @@ import Testing
         }
 
         func prefetchData(variable: ForecastVariable, time: TimerangeDtAndSettings) async throws -> Bool { false }
+
+        func releaseCache() {
+            onReleaseCache?()
+        }
     }
 
     private let time = TimerangeDt(start: Timestamp(2026, 12, 16), nTime: 4, dtSeconds: 3600).toSettings()
@@ -221,5 +226,18 @@ import Testing
             FixedReader(data: [0, 1, 1, 1], unit: .dimensionless, hasStoredData: false)
         ])
         #expect(try await multi.get(variable: isDay, time: time)?.data == [0, 1, 1, 1])
+    }
+
+    @Test func readerWithoutStoredDataForwardsReleaseCache() {
+        var released = 0
+        let wrapped = ReaderWithoutStoredData(reader: FixedReader(
+            data: nil,
+            unit: .dimensionless,
+            hasStoredData: true,
+            onReleaseCache: { released += 1 }
+        ))
+        #expect(wrapped.hasStoredData == false)
+        wrapped.releaseCache()
+        #expect(released == 1)
     }
 }

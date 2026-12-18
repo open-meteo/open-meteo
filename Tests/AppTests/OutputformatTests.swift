@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 @testable import App
 import Testing
@@ -20,6 +21,8 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
 
     var onPrefetch: (() async -> Void)?
     var onHourly: (() async -> Void)?
+    var onDaily: (() async -> Void)?
+    var onRelease: (@Sendable () -> Void)?
 
     var latitude: Float = 41
     var longitude: Float = 2
@@ -27,6 +30,10 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
 
     func prefetch(currentVariables: [App.ForecastVariable]?, minutely15Variables: [App.ForecastVariable]?, hourlyVariables: [App.ForecastVariable]?, dailyVariables: [App.ForecastVariableDaily]?, weeklyVariables: [App.ForecastVariableDaily]?, monthlyVariables: [App.ForecastVariableDaily]?) async throws {
         await onPrefetch?()
+    }
+
+    func releaseCache() {
+        onRelease?()
     }
 
     func current(variables: [App.ForecastVariable]?) async throws -> App.ApiSectionSingle<App.ForecastVariable>? {
@@ -49,7 +56,8 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
     }
 
     func daily(variables: [App.ForecastVariableDaily]?) async throws -> App.ApiSection<App.ForecastVariableDaily>? {
-        ApiSection<ForecastVariableDaily>(name: "daily", time: TimerangeDt(start: Timestamp(2022, 7, 12, 0), nTime: 2, dtSeconds: 86400), columns: [
+        await onDaily?()
+        return ApiSection<ForecastVariableDaily>(name: "daily", time: TimerangeDt(start: Timestamp(2022, 7, 12, 0), nTime: 2, dtSeconds: 86400), columns: [
             ApiColumn(variable: .temperature_2m_mean, unit: .celsius, variables: [.float(.init(repeating: 20, count: 2))]),
             ApiColumn(variable: .windspeed_10m_mean, unit: .kilometresPerHour, variables: [.float(.init(repeating: 10, count: 2))])
         ])
@@ -174,6 +182,54 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
             }
             let actual = await events.events
             #expect(actual == expected)
+        }
+    }
+
+    private final class SyncEvents: Sendable {
+        private let state = Mutex<[String]>([])
+
+        func record(_ event: String) {
+            state.withLock { $0.append(event) }
+        }
+
+        var events: [String] {
+            state.withLock { $0 }
+        }
+    }
+
+    @Test(arguments: [1, 3])
+    func releaseCacheAfterLastSection(locationCount: Int) async throws {
+        for format: ForecastResultFormatWithOptions in [.json(), .csv(), .xlsx(), .flatbuffers()] {
+            let events = SyncEvents()
+            let template = DummyDataProvider.makeData(timeformat: .iso8601, locationCount: 1).results[0]
+            let locations = (0..<locationCount).map { index in
+                ForecastapiResult<DummyDataProvider>.PerLocation(
+                    timezone: template.timezone, time: template.time, locationId: index,
+                    results: [DummyDataProvider(
+                        onHourly: { events.record("hourly \(index)") },
+                        onDaily: { events.record("daily \(index)") },
+                        onRelease: { events.record("release \(index)") }
+                    )]
+                )
+            }
+            let data = ForecastapiResult<DummyDataProvider>(
+                timeformat: .iso8601, results: locations,
+                currentVariables: nil, minutely15Variables: nil,
+                hourlyVariables: [.surface(.init(.temperature_2m, 0))],
+                dailyVariables: [.temperature_2m_mean], weeklyVariables: nil, monthlyVariables: nil
+            )
+            let response = try await data.response(format: format, prefetchLookAhead: 0, logger: Logger(label: "OutputformatTests"))
+            _ = await drainData(response)
+            let expected: [String]
+            switch format {
+            case .csv, .xlsx:
+                // Sections are written one after another for all locations. The daily section may still read cached hourly data
+                expected = (0..<locationCount).map { "hourly \($0)" }
+                    + (0..<locationCount).flatMap { ["daily \($0)", "release \($0)"] }
+            case .json, .flatbuffers:
+                expected = (0..<locationCount).flatMap { ["hourly \($0)", "daily \($0)", "release \($0)"] }
+            }
+            #expect(events.events == expected)
         }
     }
 

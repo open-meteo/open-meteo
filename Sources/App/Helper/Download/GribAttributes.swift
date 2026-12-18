@@ -29,7 +29,7 @@ struct GribAttributes {
     /// For ERA5 ensemble, `em` mean and `es` spread
     let dataType: String?
 
-    enum LevelType: String {
+    enum LevelType: String, StringEnumHashable {
         case surface
         case isobaricInhPa
         case meanSea
@@ -43,7 +43,7 @@ struct GribAttributes {
         case unknown // only KMA
     }
 
-    enum StepType: String {
+    enum StepType: String, StringEnumHashable {
         case accum
         case avg
         case instant

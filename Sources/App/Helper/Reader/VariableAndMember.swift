@@ -1,4 +1,4 @@
-import Foundation
+import OmFileIO
 
 struct VariableAndPreviousDay: RawRepresentableString {
     let variable: ForecastSurfaceVariable
@@ -10,20 +10,19 @@ struct VariableAndPreviousDay: RawRepresentableString {
     }
 
     init?(rawValue: String) {
-        guard
-            let pos = rawValue.range(of: "_previous_day"),
-            let previousDay = Int(rawValue[pos.upperBound..<rawValue.endIndex])
-        else {
-            guard let variable = ForecastSurfaceVariable(rawValue: rawValue) else {
+        if let marker = rawValue.rangeFast(of: "_previous_day") {
+            guard let previousDay = Int(rawValue[marker.upperBound...]),
+                let variable = ForecastSurfaceVariable(rawValue: String(rawValue[..<marker.lowerBound]))
+            else {
                 return nil
             }
-            self.init(variable, 0)
+            self.init(variable, previousDay)
             return
         }
-        guard let variable = ForecastSurfaceVariable(rawValue: String(rawValue[rawValue.startIndex..<pos.lowerBound])) else {
+        guard let variable = ForecastSurfaceVariable(rawValue: rawValue) else {
             return nil
         }
-        self.init(variable, previousDay)
+        self.init(variable, 0)
     }
 
     var rawValue: String {

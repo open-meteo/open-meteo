@@ -238,7 +238,7 @@ extension GribMessage {
     }
 }
 
-enum JmaSurfaceVariable: String, CaseIterable, JmaVariableDownloadable, GenericVariableMixable {
+enum JmaSurfaceVariable: String, StringEnumHashable, CaseIterable, JmaVariableDownloadable, GenericVariableMixable {
     case temperature_2m
     case cloud_cover
     case cloud_cover_low
@@ -380,7 +380,7 @@ enum JmaSurfaceVariable: String, CaseIterable, JmaVariableDownloadable, GenericV
 /**
  Types of pressure level variables
  */
-enum JmaPressureVariableType: String, CaseIterable {
+enum JmaPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component
@@ -484,7 +484,7 @@ struct JmaPressureVariable: PressureVariableRespresentable, JmaVariableDownloada
  */
 typealias JmaVariable = SurfaceAndPressureVariable<JmaSurfaceVariable, JmaPressureVariable>
 
-enum JmaDomain: String, GenericDomain, CaseIterable {
+enum JmaDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
     case gsm
     case msm
     case msm_upper_level

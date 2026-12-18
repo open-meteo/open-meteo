@@ -289,7 +289,7 @@ extension Gridable {
     }
 }
 
-enum GridSelectionMode: String, Codable {
+enum GridSelectionMode: String, StringEnumHashable, Codable {
     case land
     case sea
     case nearest

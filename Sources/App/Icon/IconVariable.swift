@@ -1,6 +1,6 @@
 import Foundation
 
-enum IconPressureVariableType: String, CaseIterable {
+enum IconPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component
@@ -83,7 +83,7 @@ typealias IconVariable = SurfaceAndPressureVariable<IconSurfaceVariable, IconPre
 /**
  Available variables to download from the DWD open data server
  */
-enum IconSurfaceVariable: String, CaseIterable, GenericVariableMixable, Sendable {
+enum IconSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariableMixable, Sendable {
     case temperature_2m
     case cloud_cover // cloudcover total
     case cloud_cover_low
@@ -451,7 +451,7 @@ enum IconSurfaceVariable: String, CaseIterable, GenericVariableMixable, Sendable
 }
 
 
-enum DwdIconEpsGlobalVariable: String, Hashable, GenericVariable {
+enum DwdIconEpsGlobalVariable: String, StringEnumHashable, GenericVariable {
     case precipitation
     case shortwave_radiation
     // Historical total shortwave values used the `diffuse_radiation` filename.
@@ -545,7 +545,7 @@ enum DwdIconEpsGlobalVariable: String, Hashable, GenericVariable {
     }
 }
 
-enum DwdIconEuEpsGlobalVariable: String, Hashable, GenericVariable {
+enum DwdIconEuEpsGlobalVariable: String, StringEnumHashable, GenericVariable {
     case precipitation
     case direct_radiation
     case diffuse_radiation
@@ -639,7 +639,7 @@ enum DwdIconEuEpsGlobalVariable: String, Hashable, GenericVariable {
     }
 }
 
-enum DwdIconD2EpsGlobalVariable: String, Hashable, GenericVariable {
+enum DwdIconD2EpsGlobalVariable: String, StringEnumHashable, GenericVariable {
     case precipitation
     case rain
     case showers

@@ -23,6 +23,9 @@ protocol GenericReaderProtocol: GenericReaderBaseProtocol {
 
     func get(variable: MixingVar, time: TimerangeDtAndSettings) async throws -> DataAndUnit
     func prefetchData(variable: MixingVar, time: TimerangeDtAndSettings) async throws
+
+    /// Free data cached by this reader. Later reads load it again
+    func releaseCache()
 }
 
 protocol GenericReaderOptionalProtocol<VariableOpt>: GenericReaderBaseProtocol {
@@ -31,15 +34,21 @@ protocol GenericReaderOptionalProtocol<VariableOpt>: GenericReaderBaseProtocol {
     func get(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> DataAndUnit?
     func prefetchData(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> Bool
 
+    /// Free data cached by this reader. Later reads load it again
+    func releaseCache()
+
     /// False if no time series of this reader's domain is stored. Reads of variables that `requiresStoredData` then return nil or only missing values.
     var hasStoredData: Bool { get }
 }
 
 extension GenericReaderOptionalProtocol {
+    func releaseCache() {}
     var hasStoredData: Bool { true }
 }
 
 extension GenericReaderProtocol {
+    func releaseCache() {}
+
     /// Try to initialise a given variable from a string
     static func variableFromString(_ string: String) -> MixingVar? {
         guard let variable = MixingVar(rawValue: string) else {
@@ -60,6 +69,22 @@ struct TimerangeDtAndSettings: Hashable  {
     let ensembleMemberLevel: Int
 
     let previousDay: Int
+
+    /// Combine the cached read settings once. Equality still compares every field.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(hashInput)
+    }
+
+    var hashInput: Int {
+        let start = time.range.lowerBound.timeIntervalSince1970
+        let end = time.range.upperBound.timeIntervalSince1970
+        let members = ensembleMember &+ (ensembleMemberLevel &<< 16) &+ (previousDay &<< 32)
+        // A large odd multiplier separates nearby ranges whose bounds move in whole time steps.
+        return start
+            &+ (end &* 0x1e37_79b9_7f4a_7c15)
+            &+ (time.dtSeconds &* 131)
+            &+ (members &<< 20)
+    }
 
     var dtSeconds: Int {
         time.dtSeconds

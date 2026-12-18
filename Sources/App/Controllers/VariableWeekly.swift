@@ -1,4 +1,4 @@
-enum ForecastVariableWeekly: String, GenericVariableMixable, RawRepresentableString, FlatBuffersVariable {
+enum ForecastVariableWeekly: String, StringEnumHashable, GenericVariableMixable, RawRepresentableString, FlatBuffersVariable {
     case wind_speed_10m_mean
     case wind_speed_10m_anomaly
     case wind_speed_100m_mean

@@ -1,5 +1,6 @@
 import NIOCore
 import Crypto
+import OmFileIO
 
 enum HttpResponseSHA256VerifierError: Error {
     case checksumMismatch
@@ -39,7 +40,7 @@ struct HttpResponseSHA256Verifier<T: AsyncSequence>: Sendable, AsyncSequence whe
                 return try await self.iterator.next()
             }
             guard let data = try await self.iterator.next() else {
-                let expected = sha256fn.finalize().hex
+                let expected = sha256fn.finalize().lowercaseHex
                 guard expected == checksum else {
                     throw HttpResponseSHA256VerifierError.checksumMismatch
                 }
@@ -52,11 +53,5 @@ struct HttpResponseSHA256Verifier<T: AsyncSequence>: Sendable, AsyncSequence whe
 
     public func makeAsyncIterator() -> AsyncIterator {
         AsyncIterator(checksum: checksum, iterator: sequence.makeAsyncIterator())
-    }
-}
-
-fileprivate extension SHA256.Digest {
-    var hex: String {
-        return map { String(format: "%02x", $0) }.joined()
     }
 }

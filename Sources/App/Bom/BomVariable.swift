@@ -1,6 +1,6 @@
 import Foundation
 
-enum BomVariable: String, CaseIterable, GenericVariableMixable, GenericVariable {
+enum BomVariable: String, StringEnumHashable, CaseIterable, GenericVariableMixable, GenericVariable {
     case showers
     case precipitation
     case pressure_msl
