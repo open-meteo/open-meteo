@@ -45,4 +45,7 @@ struct VariableAndPreviousDay: RawRepresentableString {
 extension VariableAndPreviousDay: Hashable, Equatable {}
 
 extension VariableAndPreviousDay: GenericVariableMixable {
+    var requiresStoredData: Bool {
+        variable.requiresStoredData
+    }
 }
