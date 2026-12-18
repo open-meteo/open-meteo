@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.10.0](https://github.com/open-meteo/open-meteo/compare/1.9.0...1.10.0) (2026-12-18)
+
+
+### Features
+
+* **DNI calculation:** Use Meinel & Meinel (1976) direct-beam transmission ([#2437](https://github.com/open-meteo/open-meteo/issues/2437)) ([db3bc57](https://github.com/open-meteo/open-meteo/commit/db3bc577ba2095ce44054fab932e665c135b56fd))
+
+
+### Bug Fixes
+
+* cams europe unit conversion ([#2439](https://github.com/open-meteo/open-meteo/issues/2439)) ([18c9926](https://github.com/open-meteo/open-meteo/commit/18c9926b0f4e6005eac4dee96d0ec90b9dd448d8))
+* flacky test ([ffd6230](https://github.com/open-meteo/open-meteo/commit/ffd6230b977bcba595d9ef325a3eadbcf912700a))
+* IFS elevation correction ([#2451](https://github.com/open-meteo/open-meteo/issues/2451)) ([6e40383](https://github.com/open-meteo/open-meteo/commit/6e403839f3cace763608afd4e960bfc749ac1230))
+* Interpolation bounds at fraction 0 and 1 ([#2452](https://github.com/open-meteo/open-meteo/issues/2452)) ([1b3e088](https://github.com/open-meteo/open-meteo/commit/1b3e088ef66b3766d6726027100307dc20b6802a))
+* keep the last frame in linear and linear-degrees time interpolation ([#2230](https://github.com/open-meteo/open-meteo/issues/2230)) ([1d6c031](https://github.com/open-meteo/open-meteo/commit/1d6c0312fe466daa8f3a4bda4dea485b5a1a7a96))
+
+
+### Performance Improvements
+
+* build OmFileIO and OmTime with cross-module optimisation ([#2459](https://github.com/open-meteo/open-meteo/issues/2459)) ([929aefb](https://github.com/open-meteo/open-meteo/commit/929aefbba844e9e8cb9c369669d45b3982e08e37))
+* cheaper dictionary keys in the read path ([#2453](https://github.com/open-meteo/open-meteo/issues/2453)) ([6d3fdb1](https://github.com/open-meteo/open-meteo/commit/6d3fdb1223653376459bff56575b37b24880369e))
+* concrete TimerangeDt iterator instead of AnyIterator ([#2448](https://github.com/open-meteo/open-meteo/issues/2448)) ([6a086a2](https://github.com/open-meteo/open-meteo/commit/6a086a29df138075ecdbef3b09b7d0ef4144a4aa))
+* flush streamed responses in 16 KB steps ([#2458](https://github.com/open-meteo/open-meteo/issues/2458)) ([3e59b74](https://github.com/open-meteo/open-meteo/commit/3e59b74c7b340a476dc61713f742109163ef69f4))
+* free cached reader data once a location is written ([#2450](https://github.com/open-meteo/open-meteo/issues/2450)) ([0ede551](https://github.com/open-meteo/open-meteo/commit/0ede551a94d002f544d768eb57f9dcfa3c48c065))
+* more string fixes ([6408da6](https://github.com/open-meteo/open-meteo/commit/6408da638a814f2001ab832676a00bc889cee517))
+* parse and hash level variable names without string round-trips ([#2445](https://github.com/open-meteo/open-meteo/issues/2445)) ([996e6bd](https://github.com/open-meteo/open-meteo/commit/996e6bdd98849accc6b4d15dc8bee81f155e1b86))
+* replace range(of: with faster implementation ([#2467](https://github.com/open-meteo/open-meteo/issues/2467)) ([220b5f5](https://github.com/open-meteo/open-meteo/commit/220b5f5ba0bc57d9b793b7efd2c84997ce995176))
+* Replace timestamp anyiterators ([#2462](https://github.com/open-meteo/open-meteo/issues/2462)) ([7cd5be0](https://github.com/open-meteo/open-meteo/commit/7cd5be08c3e48617adf1a9f46d7f648f1edbfbfb))
+
 ## [1.9.0](https://github.com/open-meteo/open-meteo/compare/1.8.0...1.9.0) (2026-12-14)
 
 
