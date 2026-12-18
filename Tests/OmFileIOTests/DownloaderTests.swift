@@ -13,6 +13,36 @@ import Darwin
 #endif
 
 @Suite(.serialized) struct DownloaderTests {
+    @Test func rangeFast() throws {
+        for prefix in ["", "x", "temperature_2m", "relative_humidity_2m"] {
+            for tail in ["", "_previous_day2_extra"] {
+                let input = prefix + "_previous_day" + tail
+                let match = try #require(input.rangeFast(of: "_previous_day"))
+                #expect(input[..<match.lowerBound] == prefix)
+                #expect(input[match.upperBound...] == tail)
+            }
+        }
+        let overlapping = "aaaaab" + String(repeating: "a", count: 32)
+        #expect(overlapping.rangeFast(of: "aaab")?.lowerBound == overlapping.index(overlapping.startIndex, offsetBy: 2))
+        #expect(overlapping.rangeFast(of: "abba") == nil)
+        #expect("short".rangeFast(of: "_previous_day") == nil)
+        #expect("abc".rangeFast(of: "") == nil)
+        let unicode = "🌦️\0temperature_2m"
+        let match = try #require(unicode.rangeFast(of: "\0temperature"))
+        #expect(unicode[match.upperBound...] == "_2m")
+    }
+
+    @Test func rangeFastOnSubstring() throws {
+        let input = "☀️://first://second"
+        let first = try #require(input.rangeFast(of: "://"))
+        let second = try #require(input[first.upperBound...].rangeFast(of: "://"))
+        #expect(input[first.upperBound..<second.lowerBound] == "first")
+        #expect(input[first.upperBound..<second.lowerBound].rangeFast(of: "://") == nil)
+        #expect(input[first.upperBound..<second.upperBound].rangeFast(of: "://") == second)
+        #expect(input.utf8[first.upperBound..<second.upperBound].rangeFast(of: "://") == second)
+        #expect(input[input.endIndex...].rangeFast(of: "://") == nil)
+    }
+
     @Test func chunkedDownloadUsesListingMetadataWithoutHead() async throws {
         let client = HTTPClient(eventLoopGroupProvider: .singleton)
         defer { let _ = client.shutdown() }

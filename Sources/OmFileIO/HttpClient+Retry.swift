@@ -382,7 +382,7 @@ extension String {
     // If there is no schema (no "://"), return nil.
     // Replaces schema "s3://" with "https://". On 127.0.0.1 regular http is used
     public func extractSchemaUserNamePasswordCleanUrl() -> (schema: Substring, user: Substring?, password: Substring?, url: String)? {
-        guard let schemeRange = self.range(of: "://") else {
+        guard let schemeRange = self.rangeFast(of: "://") else {
             return nil
         }
         let schema = self[..<schemeRange.lowerBound]

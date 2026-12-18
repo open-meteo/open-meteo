@@ -40,7 +40,7 @@ public extension HTTPClientResponse {
 public extension String {
     func stripHttpPassword() -> String {
         guard
-            let slashIndex = firstRange(of: "://")?.lowerBound,
+            let slashIndex = rangeFast(of: "://")?.lowerBound,
             let atIndex = self[slashIndex...].firstIndex(of: "@")
         else {
             return self

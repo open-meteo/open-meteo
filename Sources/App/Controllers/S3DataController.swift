@@ -727,7 +727,7 @@ extension Request {
         guard let referer = headers.first(name: .referer) else {
             return nil
         }
-        guard let schemeRange = referer.range(of: "http://") ?? referer.range(of: "https://") else {
+        guard let schemeRange = referer.rangeFast(of: "http://") ?? referer.rangeFast(of: "https://") else {
             return nil
         }
         let hostStart = schemeRange.upperBound
@@ -1002,7 +1002,7 @@ extension Request {
         }) {
             return response
         }
-        guard !localOnly, !OpenMeteo.remotePressureLevelsOnly || path.contains("hPa"),
+        guard !localOnly, !OpenMeteo.remotePressureLevelsOnly || path.rangeFast(of: "hPa") != nil,
               let remote = fileSystem.remoteFileSystem,
               let file = try await remote.getRoot().getFile(fullPath: path) else {
             throw Abort(.notFound)
