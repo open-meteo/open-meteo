@@ -2,6 +2,7 @@ import Foundation
 import AsyncHTTPClient
 import Crypto
 import NIOHTTP1
+import OmTime
 
 extension CharacterSet {
     static let awsUriAllowed: CharacterSet = {
@@ -46,6 +47,8 @@ extension SHA256 {
 
 /// Sign AWS URLs with AWS4-HMAC-SHA256
 public struct AWSSigner {
+    package static let emptyPayloadHash = SHA256.hash(data: Data()).lowercaseHex
+
     public let accessKey: String
     public let secretKey: String
     public let region: String
@@ -83,8 +86,15 @@ public struct AWSSigner {
             .sorted()
             .joined(separator: "&") ?? ""
 
-        let amzDate = now.iso8601DateTime
-        let dateStamp = now.shortDate
+        guard let seconds = Int(exactly: now.timeIntervalSince1970.rounded(.down)) else {
+            throw SigningError.invalidXAmzDate
+        }
+        let timestamp = Timestamp(seconds)
+        var amzDate = timestamp.iso8601_YYYYMMddTHHmm
+        amzDate.append(timestamp.second.zeroPadded(len: 2))
+        amzDate.append("Z")
+        // The SigV4 credential scope uses the UTC calendar date from the same timestamp.
+        let dateStamp = amzDate.prefix(8)
         
         request.headers.replaceOrAdd(name: "Host", value: hostHeaderValue)
         
@@ -92,7 +102,7 @@ public struct AWSSigner {
         if let hash = request.headers.first(name: "x-amz-content-sha256") {
             payloadHash = hash
         } else {
-            payloadHash = Data().sha256Hex
+            payloadHash = Self.emptyPayloadHash
             request.headers.add(name: "x-amz-content-sha256", value: payloadHash)
         }
         
@@ -113,7 +123,7 @@ public struct AWSSigner {
         let stringToSign = "AWS4-HMAC-SHA256\n\(amzDate)\n\(credentialScope)\n\((canonicalRequest.data(using: .utf8) ?? Data()).sha256Hex)"
 
         let signingKey = getSignatureKey(date: dateStamp)
-        let signature = stringToSign.hmacSHA256(key: signingKey).awsHex
+        let signature = stringToSign.hmacSHA256(key: signingKey).lowercaseHex
 
         let authorizationHeader = """
         AWS4-HMAC-SHA256 Credential=\(accessKey)/\(credentialScope), SignedHeaders=\(signedHeaders), Signature=\(signature)
@@ -223,7 +233,7 @@ public struct AWSSigner {
         canonicalRequestHash.update(signedHeadersString)
         canonicalRequestHash.update("\n")
         canonicalRequestHash.update(headerPayloadHash)
-        let canonicalRequestHashHex = canonicalRequestHash.finalize().awsHex
+        let canonicalRequestHashHex = canonicalRequestHash.finalize().lowercaseHex
 
         let signingKey = getSignatureKey(date: dateStamp, region: requestedRegion)
         var stringToSignHmac = HMAC<SHA256>(key: SymmetricKey(data: signingKey))
@@ -238,7 +248,7 @@ public struct AWSSigner {
         stringToSignHmac.update(service)
         stringToSignHmac.update("/aws4_request\n")
         stringToSignHmac.update(canonicalRequestHashHex)
-        let computedSignature = stringToSignHmac.finalize().awsHex
+        let computedSignature = stringToSignHmac.finalize().lowercaseHex
         guard computedSignature == expectedSignature else {
             throw SigningError.invalidSignature
         }
@@ -517,30 +527,27 @@ fileprivate extension Date {
         formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
         return formatter.date(from: value)
     }
-
-    var iso8601DateTime: String {
-        let formatter = DateFormatter()
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        return formatter.string(from: self)
-    }
-    
-    var shortDate: String {
-        let formatter = DateFormatter()
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "yyyyMMdd"
-        return formatter.string(from: self)
-    }
 }
 
 public extension DataProtocol {
     var sha256Hex: String {
-        let hash = SHA256.hash(data: self)
-        return hash.map { String(format: "%02x", $0) }.joined()
+        isEmpty ? AWSSigner.emptyPayloadHash : SHA256.hash(data: self).lowercaseHex
     }
-    
+
     var hex: String {
-        return map { String(format: "%02x", $0) }.joined()
+        let digits: StaticString = "0123456789abcdef"
+        // Each input byte produces exactly two ASCII characters in the final string.
+        let (capacity, overflow) = count.multipliedReportingOverflow(by: 2)
+        guard !overflow else { fatalError("Hex string exceeds maximum length") }
+        return String(unsafeUninitializedCapacity: capacity) { output in
+            var i = 0
+            for byte in self {
+                output[i] = digits.utf8Start[Int(byte >> 4)]
+                output[i + 1] = digits.utf8Start[Int(byte & 0x0f)]
+                i += 2
+            }
+            return i
+        }
     }
 }
 
@@ -602,15 +609,8 @@ extension HTTPClientRequest {
     }
 }
 
-private extension Sequence where Element == UInt8 {
-    var awsHex: String {
-        let digits = Array("0123456789abcdef".utf8)
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(underestimatedCount * 2)
-        for byte in self {
-            bytes.append(digits[Int(byte >> 4)])
-            bytes.append(digits[Int(byte & 0x0f)])
-        }
-        return String(decoding: bytes, as: UTF8.self)
+extension ContiguousBytes {
+    package var lowercaseHex: String {
+        withUnsafeBytes { $0.hex }
     }
 }

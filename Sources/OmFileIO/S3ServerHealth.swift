@@ -92,7 +92,7 @@ public actor S3ServerHealth {
             do {
                 var request = HTTPClientRequest(url: server.uploadServer)
                 request.method = .HEAD
-                request.headers.add(name: "x-amz-content-sha256", value: Data().sha256Hex)
+                request.headers.add(name: "x-amz-content-sha256", value: AWSSigner.emptyPayloadHash)
                 // Keep probes independent of the remote-data connection limit.
                 _ = try await HTTPClient.shared.executeRetry(
                     request,

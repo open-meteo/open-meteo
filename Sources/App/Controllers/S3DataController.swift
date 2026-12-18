@@ -439,7 +439,7 @@ struct S3DataController: RouteCollection {
                     guard parts.count == 1, parts[0].partNumber == 1 else {
                         throw S3ApiError.invalidNumberOfParts
                     }
-                    guard parts[0].etagSha256.caseInsensitiveCompare(Data().sha256Hex) == .orderedSame else {
+                    guard parts[0].etagSha256.caseInsensitiveCompare(AWSSigner.emptyPayloadHash) == .orderedSame else {
                         throw S3ApiError.multipartPartHashMismatch
                     }
                 }
@@ -628,7 +628,7 @@ struct S3DataController: RouteCollection {
         try await servers.foreachConcurrent(nConcurrent: 4) { server in
             var request = HTTPClientRequest(url: server.uploadURL(remotePath: "\(req.url.path.dropFirst(1))?uploads"))
             request.method = .POST
-            request.headers.add(name: "x-amz-content-sha256", value: Data().sha256Hex)
+            request.headers.add(name: "x-amz-content-sha256", value: AWSSigner.emptyPayloadHash)
             request.headers.add(name: "x-amz-meta-mtime", value: "\(lastModified.timeIntervalSince1970)")
             request.headers.add(name: "x-replication", value: "false")
             request.headers.add(name: "x-upload-id", value: "\(uploadId)")
@@ -687,7 +687,7 @@ struct S3DataController: RouteCollection {
         try await servers.foreachConcurrent(nConcurrent: 4) { server in
             var request = HTTPClientRequest(url: server.uploadURL(remotePath: "\(req.url.path.dropFirst(1))?uploadId=\(uploadId)"))
             request.method = .DELETE
-            request.headers.add(name: "x-amz-content-sha256", value: Data().sha256Hex)
+            request.headers.add(name: "x-amz-content-sha256", value: AWSSigner.emptyPayloadHash)
             request.headers.add(name: "x-replication", value: "false")
             _ = try await req.application.dedicatedHttpClient.executeRetry(request, logger: req.logger, deadline: .minutes(2), timeoutPerRequest: .seconds(5))
         }

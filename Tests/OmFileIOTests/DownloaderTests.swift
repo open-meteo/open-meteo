@@ -13,6 +13,23 @@ import Darwin
 #endif
 
 @Suite(.serialized) struct DownloaderTests {
+    @Test func hexEncoding() {
+        #expect(Data([0, 1, 15, 16, 171, 255]).hex == "00010f10abff")
+        #expect(Data().sha256Hex == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        #expect(Data("abc".utf8).sha256Hex == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+
+    @Test func signingDateAtMidnight() throws {
+        let signer = AWSSigner(accessKey: "key", secretKey: "secret", region: "us-west-2", service: "s3")
+        for (seconds, expected) in [(1_704_067_199.75, "20231231T235959Z"), (1_704_067_200.0, "20240101T000000Z")] {
+            var request = HTTPClientRequest(url: "https://example.com/test")
+            try signer.sign(request: &request, now: Date(timeIntervalSince1970: seconds))
+            #expect(request.headers.first(name: "x-amz-date") == expected)
+            let authorization = try #require(request.headers.first(name: "Authorization"))
+            #expect(authorization.contains("Credential=key/\(expected.prefix(8))/us-west-2/s3/aws4_request"))
+        }
+    }
+
     @Test func rangeFast() throws {
         for prefix in ["", "x", "temperature_2m", "relative_humidity_2m"] {
             for tail in ["", "_previous_day2_extra"] {
