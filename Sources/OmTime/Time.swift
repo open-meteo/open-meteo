@@ -23,18 +23,6 @@ public enum TimeError: Error, Equatable {
     }
 }
 
-/// Number of days in a month of the Gregorian calendar
-func daysInMonth(year: Int, month: Int) -> Int {
-    switch month {
-    case 2:
-        return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 ? 29 : 28
-    case 4, 6, 9, 11:
-        return 30
-    default:
-        return 31
-    }
-}
-
 public struct Timestamp: Hashable, Sendable {
     public let timeIntervalSince1970: Int
 
@@ -79,7 +67,7 @@ public struct Timestamp: Hashable, Sendable {
         self.timeIntervalSince1970 = timeIntervalSince1970
     }
 
-    /// Decode strings like `20231231` or even with hours, minutes or seconds `20231231235959`
+    /// Parse `yyyyMMdd[HH[mm[ss]]]` in UTC, e.g. `20231231` or `20231231235959`. Omitted time fields default to zero.
     public static func from(yyyymmdd str: String) throws -> Timestamp {
         guard str.count >= 8, str.count <= 14 else {
             throw TimeError.InvalidDateFromat
@@ -161,37 +149,32 @@ public struct Timestamp: Hashable, Sendable {
 
     /// Day of the week
     public var weekday: Weekday {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        return Weekday(rawValue: Int8(t.tm_wday))!
+        // The Unix epoch was a Thursday (Sunday = 0).
+        return Weekday(rawValue: Int8((unixDay + 4).moduloPositive(7)))!
+    }
+
+    package static let httpWeekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    package static let httpMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    /// HTTP `Last-Modified` value in GMT using English weekday and month abbreviations.
+    /// Format `EEE, dd MMM yyyy HH:mm:ss GMT`, for example `Thu, 01 Jan 1970 00:00:00 GMT`.
+    public var lastModifiedHttpDateFormat: String {
+        let (year, month, day) = utcDateComponents
+        let weekdayName = Self.httpWeekdays[Int(weekday.rawValue)]
+        let monthName = Self.httpMonths[Int(month) - 1]
+        return "\(weekdayName), \(Int(day).zeroPadded(len: 2)) \(monthName) \(year) \(hh):\(mm):\(second.zeroPadded(len: 2)) GMT"
     }
 
     /// With format `yyyy-MM-dd'T'HH:mm'`
     public var iso8601_YYYY_MM_dd_HH_mm: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let year = Int(t.tm_year + 1900)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        let hour = Int(t.tm_hour)
-        let minute = Int(t.tm_min)
-        return "\(year)-\(month.zeroPadded(len: 2))-\(day.zeroPadded(len: 2))T\(hour.zeroPadded(len: 2)):\(minute.zeroPadded(len: 2))"
+        let (year, month, day) = utcDateComponents
+        return "\(year)-\(Int(month).zeroPadded(len: 2))-\(Int(day).zeroPadded(len: 2))T\(hour.zeroPadded(len: 2)):\(minute.zeroPadded(len: 2))"
     }
     
     /// With format `yyyy-MM-dd'T'HH:mm:ss'`
     public var iso8601_YYYY_MM_dd_HH_mm_ss: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let year = Int(t.tm_year + 1900)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        let hour = Int(t.tm_hour)
-        let minute = Int(t.tm_min)
-        let second = Int(t.tm_sec)
-        return "\(year)-\(month.zeroPadded(len: 2))-\(day.zeroPadded(len: 2))T\(hour.zeroPadded(len: 2)):\(minute.zeroPadded(len: 2)):\(second.zeroPadded(len: 2))"
+        let (year, month, day) = utcDateComponents
+        return "\(year)-\(Int(month).zeroPadded(len: 2))-\(Int(day).zeroPadded(len: 2))T\(hour.zeroPadded(len: 2)):\(minute.zeroPadded(len: 2)):\(second.zeroPadded(len: 2))"
     }
     
     public var iso8601_YYYY_MM_dd_HH_mmZ: String {
@@ -200,109 +183,56 @@ public struct Timestamp: Hashable, Sendable {
 
     /// With format `yyyy-MM-dd'T'HHmm'`
     public var iso8601_YYYY_MM_dd_HHmm: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let year = Int(t.tm_year + 1900)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        let hour = Int(t.tm_hour)
-        let minute = Int(t.tm_min)
-        return "\(year)-\(month.zeroPadded(len: 2))-\(day.zeroPadded(len: 2))T\(hour.zeroPadded(len: 2))\(minute.zeroPadded(len: 2))"
+        let (year, month, day) = utcDateComponents
+        return "\(year)-\(Int(month).zeroPadded(len: 2))-\(Int(day).zeroPadded(len: 2))T\(hour.zeroPadded(len: 2))\(minute.zeroPadded(len: 2))"
     }
 
     /// With format `yyyyMMdd'T'HHmm'`
     public var iso8601_YYYYMMddTHHmm: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let year = Int(t.tm_year + 1900)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        let hour = Int(t.tm_hour)
-        let minute = Int(t.tm_min)
-        return "\(year)\(month.zeroPadded(len: 2))\(day.zeroPadded(len: 2))T\(hour.zeroPadded(len: 2))\(minute.zeroPadded(len: 2))"
+        let (year, month, day) = utcDateComponents
+        return "\(year)\(Int(month).zeroPadded(len: 2))\(Int(day).zeroPadded(len: 2))T\(hour.zeroPadded(len: 2))\(minute.zeroPadded(len: 2))"
     }
 
     /// With format `yyyy-MM-dd`
     public var iso8601_YYYY_MM_dd: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let year = Int(t.tm_year + 1900)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        return "\(year)-\(month.zeroPadded(len: 2))-\(day.zeroPadded(len: 2))"
+        let (year, month, day) = utcDateComponents
+        return "\(year)-\(Int(month).zeroPadded(len: 2))-\(Int(day).zeroPadded(len: 2))"
     }
 
     /// With format `yyyyMMdd`
     public var format_YYYYMMdd: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let year = Int(t.tm_year + 1900)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        return "\(year)\(month.zeroPadded(len: 2))\(day.zeroPadded(len: 2))"
+        let (year, month, day) = utcDateComponents
+        return "\(year)\(Int(month).zeroPadded(len: 2))\(Int(day).zeroPadded(len: 2))"
     }
 
     /// With format `yyyy/MM/dd`
     public var format_directoriesYYYYMMdd: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let year = Int(t.tm_year + 1900)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        return "\(year)/\(month.zeroPadded(len: 2))/\(day.zeroPadded(len: 2))"
+        let (year, month, day) = utcDateComponents
+        return "\(year)/\(Int(month).zeroPadded(len: 2))/\(Int(day).zeroPadded(len: 2))"
     }
     
     /// With format `yyyy/MM/dd/hh:mmZ`
     public var format_directoriesYYYYMMddhhmm: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let year = Int(t.tm_year + 1900)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        let hour = Int(t.tm_hour)
-        let minute = Int(t.tm_min)
-        return "\(year)/\(month.zeroPadded(len: 2))/\(day.zeroPadded(len: 2))/\(hour.zeroPadded(len: 2))\(minute.zeroPadded(len: 2))Z"
+        let (year, month, day) = utcDateComponents
+        return "\(year)/\(Int(month).zeroPadded(len: 2))/\(Int(day).zeroPadded(len: 2))/\(hour.zeroPadded(len: 2))\(minute.zeroPadded(len: 2))Z"
     }
 
     /// With format `yyyyMMddHH`
     public var format_YYYYMMddHH: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let year = Int(t.tm_year + 1900)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        let hour = Int(t.tm_hour)
-        return "\(year)\(month.zeroPadded(len: 2))\(day.zeroPadded(len: 2))\(hour.zeroPadded(len: 2))"
+        let (year, month, day) = utcDateComponents
+        return "\(year)\(Int(month).zeroPadded(len: 2))\(Int(day).zeroPadded(len: 2))\(hour.zeroPadded(len: 2))"
     }
 
     /// With format `yyyyMMddHHmm`
     public var format_YYYYMMddHHmm: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let year = Int(t.tm_year + 1900)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        let hour = Int(t.tm_hour)
-        return "\(year)\(month.zeroPadded(len: 2))\(day.zeroPadded(len: 2))\(hour.zeroPadded(len: 2))\(minute.zeroPadded(len: 2))"
+        let (year, month, day) = utcDateComponents
+        return "\(year)\(Int(month).zeroPadded(len: 2))\(Int(day).zeroPadded(len: 2))\(hour.zeroPadded(len: 2))\(minute.zeroPadded(len: 2))"
     }
     
     /// With format `MMddHH` for ECMWF ECPDS
     public var format_MMddHH: String {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        let month = Int(t.tm_mon + 1)
-        let day = Int(t.tm_mday)
-        let hour = Int(t.tm_hour)
-        return "\(month.zeroPadded(len: 2))\(day.zeroPadded(len: 2))\(hour.zeroPadded(len: 2))"
+        let (_, month, day) = utcDateComponents
+        return "\(Int(month).zeroPadded(len: 2))\(Int(day).zeroPadded(len: 2))\(hour.zeroPadded(len: 2))"
     }
 
     // Return hour string as 2 character
@@ -360,7 +290,7 @@ extension Timestamp: Strideable {
 }
 
 public extension Timestamp {
-    /// Parse range in format `yyymmdd-yymmdd`
+    /// Parse an inclusive `yyyyMMdd-yyyyMMdd` range, e.g. `20231231-20240102`. Both endpoints are midnight UTC.
     static func parseRange(yyyymmdd str: String) throws -> ClosedRange<Timestamp> {
         guard str.count == 17, str.contains("-") else {
             throw TimeError.InvalidDateFromat
@@ -554,37 +484,11 @@ extension TimerangeDt: Sequence {
 public extension Sequence where Element == Timestamp {
     /// With format `yyyy-MM-dd'T'HH:mm'`
     var iso8601_YYYYMMddHHmm: [String] {
-        var time = 0
-        var t = tm()
-        var dateCalculated = Int.min
-        return map {
-            // only do date calculation if the actual date changes
-            if dateCalculated != $0.timeIntervalSince1970 - $0.timeIntervalSince1970.moduloPositive(86400) {
-                time = $0.timeIntervalSince1970
-                dateCalculated = $0.timeIntervalSince1970 - $0.timeIntervalSince1970.moduloPositive(86400)
-                gmtime_r(&time, &t)
-            }
-            let year = Int(t.tm_year + 1900)
-            let month = Int(t.tm_mon + 1)
-            let day = Int(t.tm_mday)
-
-            let hour = $0.hour
-            let minute = $0.minute
-            return "\(year)-\(month.zeroPadded(len: 2))-\(day.zeroPadded(len: 2))T\(hour.zeroPadded(len: 2)):\(minute.zeroPadded(len: 2))"
-        }
+        map { $0.iso8601_YYYY_MM_dd_HH_mm }
     }
 
     /// With format `yyyy-MM-dd`
     var iso8601_YYYYMMdd: [String] {
-        var time = 0
-        var t = tm()
-        return map {
-            time = $0.timeIntervalSince1970
-            gmtime_r(&time, &t)
-            let year = Int(t.tm_year + 1900)
-            let month = Int(t.tm_mon + 1)
-            let day = Int(t.tm_mday)
-            return "\(year)-\(month.zeroPadded(len: 2))-\(day.zeroPadded(len: 2))"
-        }
+        map { $0.iso8601_YYYY_MM_dd }
     }
 }

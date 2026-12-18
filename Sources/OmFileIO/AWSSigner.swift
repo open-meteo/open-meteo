@@ -198,13 +198,13 @@ public struct AWSSigner {
         guard let amzDate = headers.first(name: "x-amz-date") else {
             throw SigningError.missingXAmzDate
         }
-        guard amzDate.count >= 8, amzDate.prefix(8) == dateStamp else {
+        guard amzDate.utf8.count >= 8, amzDate.prefix(8) == dateStamp else {
             throw SigningError.invalidCredentialScope
         }
-        guard let requestDate = Date.awsIso8601DateTime(amzDate) else {
+        guard let requestDate = amzDate.parseAWSDate() else {
             throw SigningError.invalidXAmzDate
         }
-        if abs(requestDate.timeIntervalSince(now)) > 15 * 60 {
+        if abs(TimeInterval(requestDate.timeIntervalSince1970) - now.timeIntervalSince1970) > 15 * 60 {
             throw SigningError.requestDateOutOfRange
         }
 
@@ -517,15 +517,6 @@ public struct AWSSigner {
         let kService = service.hmacSHA256(key: kRegion)
         let kSigning = "aws4_request".hmacSHA256(key: kService)
         return kSigning
-    }
-}
-
-fileprivate extension Date {
-    static func awsIso8601DateTime(_ value: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        return formatter.date(from: value)
     }
 }
 

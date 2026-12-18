@@ -4,6 +4,7 @@ public extension Timestamp {
     /// Parse comma-separated days, runs, or inclusive ranges into unique, chronological runs.
     /// Days (`YYYYMMDD`) include every model cycle. Explicit runs use `YYYYMMDDHH`,
     /// optionally followed by minutes and seconds, aligned to `modelUpdateDt` from midnight UTC.
+    /// For example, `20260101,2026010206-2026010218` selects a full day and an inclusive run range.
     /// `modelUpdateDt` is in seconds and must be positive and divide a day exactly.
     static func parseRangeOrRuns(_ input: String, modelUpdateDt: Int = 6 * 3600) throws -> [Timestamp] {
         guard modelUpdateDt > 0, modelUpdateDt <= 86400, 86400 % modelUpdateDt == 0 else {

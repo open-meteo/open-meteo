@@ -17,7 +17,7 @@ public extension String {
         return Int(self)
     }
 
-    /// Convert to `Timestamp` if possible
+    /// Parse integer Unix seconds, e.g. `1704067200` for `2024-01-01T00:00:00Z`.
     func toTimestamp() -> Timestamp? {
         guard let timeIntervalSince1970 = toInt() else {
             return nil

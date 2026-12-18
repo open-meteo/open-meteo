@@ -22,6 +22,7 @@
 - Preserve `Float.nan` for missing meteorological data.
 - Prefer `Float` for weather data. Use `Double` when precision requires it.
 - Use `Timestamp` and `TimerangeDt` for time calculations.
+- Avoid Foundation date parsing and formatting. Use `Timestamp` and helpers in package `OmTime`.
 - Maintain Linux x86-64 and macOS ARM64 compatibility.
 
 ## Maintainability

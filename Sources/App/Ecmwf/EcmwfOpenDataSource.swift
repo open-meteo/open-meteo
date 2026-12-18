@@ -69,7 +69,7 @@ actor EcmwfAzureAccess {
     static let shared = EcmwfAzureAccess()
     private struct Token: Sendable {
         let token: String
-        let expiry: Date
+        let expiry: Timestamp
     }
 
     private var cached: Token?
@@ -99,7 +99,7 @@ actor EcmwfAzureAccess {
             return url
         }
         let token: Token
-        if let cached, cached.expiry > Date().addingTimeInterval(300) {
+        if let cached, cached.expiry > Timestamp.now().add(300) {
             token = cached
         } else {
             // Share a refresh across all concurrent chunk requests.
@@ -116,7 +116,7 @@ actor EcmwfAzureAccess {
                     let buffer = try await response.body.collect(upTo: 64 * 1024)
                     guard let response = try buffer.readJSONDecodable(TokenResponse.self),
                           !response.token.isEmpty,
-                          let expiry = ISO8601DateFormatter().date(from: response.expiry), expiry > Date() else {
+                          let expiry = response.expiry.parseInternetDateTime(), expiry > Timestamp.now() else {
                         throw Abort(.badGateway, reason: "Invalid ECMWF Azure SAS token response")
                     }
                     return Token(token: response.token, expiry: expiry)
