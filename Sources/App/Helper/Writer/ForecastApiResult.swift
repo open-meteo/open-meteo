@@ -12,6 +12,16 @@ protocol ForecastapiResponder {
     func response(format: ForecastResultFormatWithOptions?, concurrencySlot: Int?, prefetchLookAhead: Int, logger: Logger) async throws -> Response
 }
 
+protocol ForecastModel: SendableMetatype, SpatialPositionProvider {
+    associatedtype Output: ModelFlatbufferSerialisable
+
+    var latitude: Float { get }
+    var longitude: Float { get }
+    var elevation: Float? { get }
+
+    func prepare(variables: ForecastapiResult<Self>.RequestVariables, in batch: ReadBatch) async throws -> Output
+}
+
 protocol ModelFlatbufferSerialisable {
     associatedtype HourlyVariable: FlatBuffersVariable
     associatedtype DailyVariable: FlatBuffersVariable
@@ -31,17 +41,15 @@ protocol ModelFlatbufferSerialisable {
     /// Desired elevation from a DEM. Used in statistical downscaling
     var elevation: Float? { get }
 
-    func prefetch(currentVariables: [HourlyVariable]?, minutely15Variables: [HourlyVariable]?, hourlyVariables: [HourlyVariable]?, dailyVariables: [DailyVariable]?, weeklyVariables: [WeeklyVariable]?, monthlyVariables: [MonthlyVariable]?) async throws -> Void
-
-    /// Free data cached by the readers. Called once all sections of this location are written
+    /// Release this location when the writer finishes the current pass.
     func releaseCache()
 
-    func current(variables: [HourlyVariable]?) async throws -> ApiSectionSingle<HourlyVariable>?
-    func hourly(variables: [HourlyVariable]?) async throws -> ApiSection<HourlyVariable>?
-    func minutely15(variables: [HourlyVariable]?) async throws -> ApiSection<HourlyVariable>?
-    func daily(variables: [DailyVariable]?) async throws -> ApiSection<DailyVariable>?
-    func monthly(variables: [MonthlyVariable]?) async throws -> ApiSection<MonthlyVariable>?
-    func weekly(variables: [WeeklyVariable]?) async throws -> ApiSection<WeeklyVariable>?
+    func current() async throws -> ApiSectionSingle<HourlyVariable>?
+    func hourly() async throws -> ApiSection<HourlyVariable>?
+    func minutely15() async throws -> ApiSection<HourlyVariable>?
+    func daily() async throws -> ApiSection<DailyVariable>?
+    func monthly() async throws -> ApiSection<MonthlyVariable>?
+    func weekly() async throws -> ApiSection<WeeklyVariable>?
 }
 
 struct FlatBuffersVariableNone: FlatBuffersVariable {
@@ -66,6 +74,9 @@ extension ModelFlatbufferSerialisable {
 
     func releaseCache() {}
 
+}
+
+extension ForecastModel {
     /// e.g. `52.52N13.42E38m`
     var formatedCoordinatesFilename: String {
         let lat = latitude < 0 ? "\(abs(latitude).formatted(decimals: 2))S" : "\(latitude.formatted(decimals: 2))N"
@@ -74,36 +85,59 @@ extension ModelFlatbufferSerialisable {
     }
 }
 
+enum ForecastSection { case current, minutely, hourly, daily, weekly, monthly }
+
 /// Stores the API output for multiple locations
-struct ForecastapiResult<Model: ModelFlatbufferSerialisable>: ForecastapiResponder, @unchecked Sendable {
+struct ForecastapiResult<Model: ForecastModel>: ForecastapiResponder {
     let timeformat: Timeformat
     /// per location, per model
     let results: [PerLocation]
 
-    /// Number of variables times number of somains. Used to rate limiting
+    /// Variable count weighted by model, used for rate limiting.
     let nVariablesTimesDomains: Int
 
     struct RequestVariables {
-        let currentVariables: [Model.HourlyVariable]?
-        let minutely15Variables: [Model.HourlyVariable]?
-        let hourlyVariables: [Model.HourlyVariable]?
-        let dailyVariables: [Model.DailyVariable]?
-        let weeklyVariables: [Model.WeeklyVariable]?
-        let monthlyVariables: [Model.MonthlyVariable]?
+        let currentVariables: [Model.Output.HourlyVariable]?
+        let minutely15Variables: [Model.Output.HourlyVariable]?
+        let hourlyVariables: [Model.Output.HourlyVariable]?
+        let dailyVariables: [Model.Output.DailyVariable]?
+        let weeklyVariables: [Model.Output.WeeklyVariable]?
+        let monthlyVariables: [Model.Output.MonthlyVariable]?
 
-        /// Number of requested sections. Used to free the cache of a location after its last section is written
-        var sectionCount: Int {
-            [currentVariables != nil, minutely15Variables != nil, hourlyVariables != nil, dailyVariables != nil, weeklyVariables != nil, monthlyVariables != nil].count(where: { $0 })
+        var sections: [ForecastSection] {
+            var result = [ForecastSection]()
+            result.reserveCapacity(6)
+            if currentVariables != nil { result.append(.current) }
+            if minutely15Variables != nil { result.append(.minutely) }
+            if hourlyVariables != nil { result.append(.hourly) }
+            if dailyVariables != nil { result.append(.daily) }
+            if weeklyVariables != nil { result.append(.weekly) }
+            if monthlyVariables != nil { result.append(.monthly) }
+            return result
+        }
+
+        func selecting(_ section: ForecastSection) -> Self {
+            Self(currentVariables: section == .current ? currentVariables : nil,
+                 minutely15Variables: section == .minutely ? minutely15Variables : nil,
+                 hourlyVariables: section == .hourly ? hourlyVariables : nil,
+                 dailyVariables: section == .daily ? dailyVariables : nil,
+                 weeklyVariables: section == .weekly ? weeklyVariables : nil,
+                 monthlyVariables: section == .monthly ? monthlyVariables : nil)
         }
     }
+
     let variables: RequestVariables
 
 
-    init(timeformat: Timeformat, results: [PerLocation], currentVariables: [Model.HourlyVariable]?, minutely15Variables: [Model.HourlyVariable]?, hourlyVariables: [Model.HourlyVariable]?, dailyVariables: [Model.DailyVariable]?, weeklyVariables: [Model.WeeklyVariable]?, monthlyVariables: [Model.MonthlyVariable]?, nVariablesTimesDomains: Int = 1) {
+    init(timeformat: Timeformat, results: [PerLocation], currentVariables: [Model.Output.HourlyVariable]?, minutely15Variables: [Model.Output.HourlyVariable]?, hourlyVariables: [Model.Output.HourlyVariable]?, dailyVariables: [Model.Output.DailyVariable]?, weeklyVariables: [Model.Output.WeeklyVariable]?, monthlyVariables: [Model.Output.MonthlyVariable]?, nVariablesTimesDomains: Int = 1) {
+        self.init(timeformat: timeformat, results: results, variables: RequestVariables(currentVariables: currentVariables, minutely15Variables: minutely15Variables, hourlyVariables: hourlyVariables, dailyVariables: dailyVariables, weeklyVariables: weeklyVariables, monthlyVariables: monthlyVariables), nVariablesTimesDomains: nVariablesTimesDomains)
+    }
+
+    init(timeformat: Timeformat, results: [PerLocation], variables: RequestVariables, nVariablesTimesDomains: Int) {
         self.timeformat = timeformat
         self.results = results
         self.nVariablesTimesDomains = nVariablesTimesDomains
-        self.variables = RequestVariables(currentVariables: currentVariables, minutely15Variables: minutely15Variables, hourlyVariables: hourlyVariables, dailyVariables: dailyVariables, weeklyVariables: weeklyVariables, monthlyVariables: monthlyVariables)
+        self.variables = variables
     }
 
     struct PerLocation {
@@ -116,12 +150,14 @@ struct ForecastapiResult<Model: ModelFlatbufferSerialisable>: ForecastapiRespond
             timezone.utcOffsetSeconds
         }
 
-        /// Free data cached by the readers of all models. Call it once this location is written
-        func releaseCache() {
-            for model in results {
-                model.releaseCache()
-            }
-        }
+    }
+
+    struct PreparedLocation {
+        let timezone: TimezoneWithOffset
+        let locationId: Int
+        let results: [Model.Output]
+
+        var utc_offset_seconds: Int { timezone.utcOffsetSeconds }
 
         func runAllSections(variables: RequestVariables) async throws -> [ApiSectionString] {
             return [
@@ -133,12 +169,12 @@ struct ForecastapiResult<Model: ModelFlatbufferSerialisable>: ForecastapiRespond
             ].compactMap({ $0 })
         }
 
-        func current(variables: [Model.HourlyVariable]?) async throws -> ApiSectionSingle<String>? {
-            guard let variables else {
+        func current(variables: [Model.Output.HourlyVariable]?) async throws -> ApiSectionSingle<String>? {
+            guard variables != nil else {
                 return nil
             }
             let sections = try await results.asyncCompactMap({ perModel -> ApiSectionSingle<String>? in
-                guard let h = try await perModel.current(variables: variables) else {
+                guard let h = try await perModel.current() else {
                     return nil
                 }
                 return ApiSectionSingle<String>(name: h.name, time: h.time, dtSeconds: h.dtSeconds, columns: h.columns.map { c in
@@ -153,65 +189,65 @@ struct ForecastapiResult<Model: ModelFlatbufferSerialisable>: ForecastapiRespond
         }
 
         /// Merge all hourly sections and prefix with the domain name if required
-        func hourly(variables: [Model.HourlyVariable]?) async throws -> ApiSectionString? {
-            guard let variables else {
+        func hourly(variables: [Model.Output.HourlyVariable]?) async throws -> ApiSectionString? {
+            guard variables != nil else {
                 return nil
             }
             let run: [ApiSectionString] = try await results.asyncCompactMap({ perModel -> ApiSectionString? in
-                guard let h = try await perModel.hourly(variables: variables) else {
+                guard let h = try await perModel.hourly() else {
                     return nil
                 }
-                return h.toApiSectionString(memberOffset: Model.memberOffset, model: results.count > 1 ? perModel : nil)
+                return h.toApiSectionString(memberOffset: Model.Output.memberOffset, model: results.count > 1 ? perModel : nil)
             })
             return try run.merge()
         }
 
-        func daily(variables: [Model.DailyVariable]?) async throws -> ApiSectionString? {
-            guard let variables else {
+        func daily(variables: [Model.Output.DailyVariable]?) async throws -> ApiSectionString? {
+            guard variables != nil else {
                 return nil
             }
             let run: [ApiSectionString] = try await results.asyncCompactMap({ perModel -> ApiSectionString? in
-                guard let h = try await perModel.daily(variables: variables) else {
+                guard let h = try await perModel.daily() else {
                     return nil
                 }
-                return h.toApiSectionString(memberOffset: Model.memberOffset, model: results.count > 1 ? perModel : nil)
+                return h.toApiSectionString(memberOffset: Model.Output.memberOffset, model: results.count > 1 ? perModel : nil)
             })
             return try run.merge()
         }
-        func minutely15(variables: [Model.HourlyVariable]?) async throws -> ApiSectionString? {
-            guard let variables else {
+        func minutely15(variables: [Model.Output.HourlyVariable]?) async throws -> ApiSectionString? {
+            guard variables != nil else {
                 return nil
             }
             let run: [ApiSectionString] = try await results.asyncCompactMap({ perModel -> ApiSectionString? in
-                guard let h = try await perModel.minutely15(variables: variables) else {
+                guard let h = try await perModel.minutely15() else {
                     return nil
                 }
-                return h.toApiSectionString(memberOffset: Model.memberOffset, model: results.count > 1 ? perModel : nil)
+                return h.toApiSectionString(memberOffset: Model.Output.memberOffset, model: results.count > 1 ? perModel : nil)
             })
             return try run.merge()
         }
 
-        func weekly(variables: [Model.WeeklyVariable]?) async throws -> ApiSectionString? {
-            guard let variables else {
+        func weekly(variables: [Model.Output.WeeklyVariable]?) async throws -> ApiSectionString? {
+            guard variables != nil else {
                 return nil
             }
             let run: [ApiSectionString] = try await results.asyncCompactMap({ perModel -> ApiSectionString? in
-                guard let h = try await perModel.weekly(variables: variables) else {
+                guard let h = try await perModel.weekly() else {
                     return nil
                 }
-                return h.toApiSectionString(memberOffset: Model.memberOffset, model: results.count > 1 ? perModel : nil)
+                return h.toApiSectionString(memberOffset: Model.Output.memberOffset, model: results.count > 1 ? perModel : nil)
             })
             return try run.merge()
         }
-        func monthly(variables: [Model.MonthlyVariable]?) async throws -> ApiSectionString? {
-            guard let variables else {
+        func monthly(variables: [Model.Output.MonthlyVariable]?) async throws -> ApiSectionString? {
+            guard variables != nil else {
                 return nil
             }
             let run: [ApiSectionString] = try await results.asyncCompactMap({ perModel -> ApiSectionString? in
-                guard let h = try await perModel.monthly(variables: variables) else {
+                guard let h = try await perModel.monthly() else {
                     return nil
                 }
-                return h.toApiSectionString(memberOffset: Model.memberOffset, model: results.count > 1 ? perModel : nil)
+                return h.toApiSectionString(memberOffset: Model.Output.memberOffset, model: results.count > 1 ? perModel : nil)
             })
             return try run.merge()
         }
@@ -223,36 +259,31 @@ struct ForecastapiResult<Model: ModelFlatbufferSerialisable>: ForecastapiRespond
         if case .xlsx = format, results.count > 100 {
             throw ForecastApiError.generic(message: "XLSX supports only up to 100 locations")
         }
-        if prefetchLookAhead > 0 {
-            for index in results.indices.prefix(prefetchLookAhead) {
-                try await prefetchLocation(at: index)
-            }
+        let sectionMajor: Bool
+        switch format {
+        case .csv, .xlsx: sectionMajor = true
+        default: sectionMajor = false
         }
+        let stream = try await ForecastStream(request: self, lookAhead: prefetchLookAhead, sectionMajor: sectionMajor)
         switch format ?? .json() {
         case .json(let fixedGenerationTime):
-            return try toJsonResponse(fixedGenerationTime: fixedGenerationTime, concurrencySlot: concurrencySlot, prefetchLookAhead: prefetchLookAhead, logger: logger)
+            return try stream.toJsonResponse(fixedGenerationTime: fixedGenerationTime, concurrencySlot: concurrencySlot, logger: logger)
         case .xlsx(let timestamp, let locationInformation):
             switch locationInformation {
             case .omit:
-                return try await toXlsxResponse(timestamp: timestamp, withLocationHeader: false, prefetchLookAhead: prefetchLookAhead)
+                return try await stream.toXlsxResponse(timestamp: timestamp, withLocationHeader: false)
             case .section:
-                return try await toXlsxResponse(timestamp: timestamp, withLocationHeader: true, prefetchLookAhead: prefetchLookAhead)
+                return try await stream.toXlsxResponse(timestamp: timestamp, withLocationHeader: true)
             }
         case .csv(let locationInformation):
             switch locationInformation {
                 case .omit:
-                return try toCsvResponse(concurrencySlot: concurrencySlot, withLocationHeader: false, prefetchLookAhead: prefetchLookAhead, logger: logger)
+                return try stream.toCsvResponse(concurrencySlot: concurrencySlot, withLocationHeader: false, logger: logger)
                 case .section:
-                return try toCsvResponse(concurrencySlot: concurrencySlot, withLocationHeader: true, prefetchLookAhead: prefetchLookAhead, logger: logger)
+                return try stream.toCsvResponse(concurrencySlot: concurrencySlot, withLocationHeader: true, logger: logger)
             }
         case .flatbuffers(let fixedGenerationTime):
-            return try toFlatbuffersResponse(fixedGenerationTime: fixedGenerationTime, concurrencySlot: concurrencySlot, prefetchLookAhead: prefetchLookAhead, logger: logger)
-        }
-    }
-
-    func prefetchLocation(at index: Int) async throws {
-        for model in results[index].results {
-            try await model.prefetch(currentVariables: variables.currentVariables, minutely15Variables: variables.minutely15Variables, hourlyVariables: variables.hourlyVariables, dailyVariables: variables.dailyVariables, weeklyVariables: variables.weeklyVariables, monthlyVariables: variables.monthlyVariables)
+            return try stream.toFlatbuffersResponse(fixedGenerationTime: fixedGenerationTime, concurrencySlot: concurrencySlot, logger: logger)
         }
     }
 
@@ -265,17 +296,14 @@ struct ForecastapiResult<Model: ModelFlatbufferSerialisable>: ForecastapiRespond
     /// `weight = max(variables / 10, variables / 10 * days / 14) * locations`
     ///
     /// See: https://github.com/open-meteo/open-meteo/issues/438#issuecomment-1722945326
+    static func locationWeight(duration: Int, variables: Int) -> Float {
+        let days = Float(duration / 86400) / 14
+        let fields = Float(variables) / 10
+        return max(1, fields, days * fields)
+    }
+
     func calculateQueryWeight() -> Float {
-        let referenceDays = 14
-        let referenceVariables = 10
-        // Sum up weights for each location. Technically each location can have a different time interval
-        return results.reduce(0, {
-            let nDays = $1.time.range.durationSeconds / 86400
-            let timeFraction = Float(nDays) / Float(referenceDays)
-            let variablesFraction = Float(nVariablesTimesDomains) / Float(referenceVariables)
-            let weight = max(variablesFraction, timeFraction * variablesFraction)
-            return $0 + max(1, weight)
-        })
+        results.reduce(0) { $0 + Self.locationWeight(duration: $1.time.range.durationSeconds, variables: nVariablesTimesDomains) }
     }
 }
 

@@ -8,11 +8,7 @@ protocol GenericReaderDerived: GenericReaderProtocol {
 
     var reader: ReaderNext { get }
 
-    func get(derived: Derived, time: TimerangeDtAndSettings) async throws -> DataAndUnit
-    func prefetchData(derived: Derived, time: TimerangeDtAndSettings) async throws
-
-    func get(raw: ReaderNext.MixingVar, time: TimerangeDtAndSettings) async throws -> DataAndUnit
-    func prefetchData(raw: ReaderNext.MixingVar, time: TimerangeDtAndSettings) async throws
+    func getPrepared(derived: Derived, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead
 }
 
 /// Options for reader construction and derived calculations
@@ -53,8 +49,8 @@ struct GenericReaderOptions {
 }
 
 extension GenericReaderDerived {
-    func releaseCache() {
-        reader.releaseCache()
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        reader.visitGridPoints(visit)
     }
 
     var modelLat: Float {
@@ -81,45 +77,16 @@ extension GenericReaderDerived {
         reader.targetElevation
     }
 
-    func prefetchData(variable: VariableOrDerived<ReaderNext.MixingVar, Derived>, time: TimerangeDtAndSettings) async throws {
+    func getPrepared(variable: VariableOrDerived<ReaderNext.MixingVar, Derived>, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
         switch variable {
         case .raw(let raw):
-            return try await prefetchData(raw: raw, time: time)
+            return reader.getPrepared(variable: raw, time: time, in: context)
         case .derived(let derived):
-            return try await prefetchData(derived: derived, time: time)
-        }
-    }
-
-    func get(variable: VariableOrDerived<ReaderNext.MixingVar, Derived>, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        switch variable {
-        case .raw(let raw):
-            return try await get(raw: raw, time: time)
-        case .derived(let derived):
-            return try await get(derived: derived, time: time)
+            return getPrepared(derived: derived, time: time, in: context)
         }
     }
 
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {
-        return try await reader.getStatic(type: type)
-    }
-
-    func prefetchData(variables: [VariableOrDerived<ReaderNext.MixingVar, Derived>], time: TimerangeDtAndSettings) async throws {
-        for variable in variables {
-            try await prefetchData(variable: variable, time: time)
-        }
-    }
-}
-
-/// A reader that does not modify reader. E.g. pass all reads directly to reader
-protocol GenericReaderDerivedSimple: GenericReaderDerived {
-}
-
-extension GenericReaderDerivedSimple {
-    func get(raw: ReaderNext.MixingVar, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        try await reader.get(variable: raw, time: time)
-    }
-
-    func prefetchData(raw: ReaderNext.MixingVar, time: TimerangeDtAndSettings) async throws {
-        try await reader.prefetchData(variable: raw, time: time)
+        try await reader.getStatic(type: type)
     }
 }

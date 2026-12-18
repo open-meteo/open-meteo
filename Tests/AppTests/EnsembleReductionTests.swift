@@ -35,14 +35,15 @@ import Testing
 
     private var time: TimerangeDtAndSettings {
         TimerangeDt(start: Timestamp(2026, 1, 1), nTime: 2, dtSeconds: 86400)
-            .toSettings(ensembleMember: 2, previousDay: 1, ensembleMemberLevel: 3)
+            .toSettings(ensembleMember: 2, previousDay: 1)
     }
 
     @Test func dailyDeriverSharesMemberDependencies() async throws {
         let reader = MemberReader(values: [[2, 12], [4, 14]])
         let derived = VariableDailyDeriver(reader: reader, countEnsembleMember: 2)
-        #expect(try await derived.get(variable: .river_discharge_mean, time: time)?.data == [3, 13])
-        #expect(try await derived.prefetchData(variable: .river_discharge_mean, time: time))
+        let plan = try #require(await derived.getPrepared(variable: .river_discharge_mean, time: time))
+        #expect(reader.reads.isEmpty)
+        #expect(try await plan.getSingle().data == [3, 13])
         let dependencies = (0..<2).map { time.with(ensembleMember: $0) }
         #expect(reader.reads == dependencies)
         #expect(reader.prefetches == dependencies)
@@ -54,6 +55,28 @@ import Testing
         let mixed = GenericReaderMultiSameType<ForecastVariableDaily>(reader: [lower, higher], prefetchAllReaders: true)
         // Raw-member fallback would produce 51 at the first sample instead of 6.
         #expect(try await mixed.get(variable: .river_discharge_mean, time: time)?.data == [6, 30])
+    }
+
+    @Test func preparedReadsCaptureMappingsAndMemberSettings() async throws {
+        let derived = CountingDeriver()
+        let first = try #require(await derived.getPrepared(variable: .river_discharge, time: time.with(ensembleMember: 0)))
+        let second = try #require(await derived.getPrepared(variable: .river_discharge, time: time.with(ensembleMember: 1)))
+        #expect(derived.resolutions == 2)
+        #expect(derived.reader.reads.isEmpty)
+        #expect(try await second.getSingle().data == [4, 14])
+        #expect(try await first.getSingle().data == [2, 12])
+        #expect(derived.resolutions == 2)
+    }
+
+    private final class CountingDeriver: GenericDeriverProtocol {
+        typealias VariableOpt = ForecastVariableDaily
+        let reader = MemberReader(values: [[2, 12], [4, 14]])
+        var resolutions = 0
+
+        func getDeriverMap(variable: ForecastVariableDaily) -> DerivedMapping<GloFasVariable>? {
+            resolutions += 1
+            return variable == .river_discharge ? .direct(.river_discharge) : nil
+        }
     }
 
     private final class MemberReader: GenericReaderProtocol {
@@ -71,12 +94,12 @@ import Testing
         }
 
         func getStatic(type: ReaderStaticVariable) async throws -> Float? { nil }
-        func get(variable: GloFasVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-            reads.append(time)
-            return DataAndUnit(values[time.ensembleMember], .cubicMetrePerSecond)
-        }
-        func prefetchData(variable: GloFasVariable, time: TimerangeDtAndSettings) async throws {
+        func getPrepared(variable: GloFasVariable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
             prefetches.append(time)
+            return PreparedRead(time: time.time) { [self] in
+                reads.append(time)
+                return DataAndUnit(values[time.ensembleMember], .cubicMetrePerSecond)
+            }
         }
     }
 }

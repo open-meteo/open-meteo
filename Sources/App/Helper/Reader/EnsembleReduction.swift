@@ -18,10 +18,6 @@ struct EnsembleReduction {
         self.statistic = statistic
     }
 
-    func readTimes(_ time: TimerangeDtAndSettings) -> [TimerangeDtAndSettings] {
-        members.map { time.with(ensembleMember: $0) }
-    }
-
     func calculate(_ data: [DataAndUnit]) -> DataAndUnit {
         precondition(data.count == members.count)
         let first = data[0]

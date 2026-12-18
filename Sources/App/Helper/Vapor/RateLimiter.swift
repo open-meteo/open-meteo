@@ -123,16 +123,16 @@ final actor RateLimiter {
 
     /// Reset expired windows before comparing usage. Construct quota metadata only
     /// when a limit is exceeded.
-    func check(_ client: Int?, now: Int? = nil) throws {
+    func check(_ client: Int?, cost: Float = 0, now: Int? = nil) throws {
         guard let client, limits.minute > 0 || limits.hour > 0 || limits.day > 0 else { return }
         let now = now ?? Timestamp.now().timeIntervalSince1970
         let lastReset = resetIfNeeded(for: client, now: now)
         let minute = limits.minute > 0 ? minuteUsage[client, default: 0] : 0
         let hour = limits.hour > 0 ? hourUsage[client, default: 0] : 0
         let day = limits.day > 0 ? dayUsage[client, default: 0] : 0
-        guard (limits.minute > 0 && minute >= limits.minute)
-            || (limits.hour > 0 && hour >= limits.hour)
-            || (limits.day > 0 && day >= limits.day) else { return }
+        guard (limits.minute > 0 && (minute >= limits.minute || cost > limits.minute - minute))
+            || (limits.hour > 0 && (hour >= limits.hour || cost > limits.hour - hour))
+            || (limits.day > 0 && (day >= limits.day || cost > limits.day - day)) else { return }
         guard let quota = quota(minute: minute, hour: hour, day: day, lastReset: lastReset, now: now) else { return }
         let retryAfter = max(0, quota.reset - now)
         switch quota.window {

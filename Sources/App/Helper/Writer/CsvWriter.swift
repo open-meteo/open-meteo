@@ -2,16 +2,13 @@ import Foundation
 import Vapor
 
 
-extension ForecastapiResult {
+extension ForecastStream {
     /// Streaming CSV format. Once 16 KB of text is accumulated, flush to next handler -> response compressor
-    func toCsvResponse(concurrencySlot: Int?, withLocationHeader: Bool = true, prefetchLookAhead: Int = OpenMeteo.prefetchLookAhead, logger: Logger) throws -> Response {
-        let response = Response(body: .init(asyncStream: { writer in
-            try await writer.submit(concurrencySlot: concurrencySlot, logger: logger) {
-                var prefetchDone = prefetchLookAhead <= 0
+    func toCsvResponse(concurrencySlot: Int?, withLocationHeader: Bool = true, logger: Logger) throws -> Response {
+        let response = Response(body: .init(asyncStream: { [self] writer in
+            try await writer.submit(concurrencySlot: concurrencySlot, logger: logger) { [self] in
                 var b = BufferAndAsyncWriter(writer: writer)
                 let multiLocation = results.count > 1
-                /// Readers cache data across sections. Free a location only once its last section is written
-                var remainingSections = variables.sectionCount
 
                 if withLocationHeader {
                     if !multiLocation, let location = results.first, let first = location.results.first {
@@ -30,83 +27,26 @@ extension ForecastapiResult {
                     }
                 }
 
-                if variables.currentVariables != nil {
-                    remainingSections -= 1
-                    for (i, location) in results.enumerated() {
-                        if !prefetchDone, prefetchLookAhead < results.count - i {
-                            try await prefetchLocation(at: i + prefetchLookAhead)
+                for section in sections {
+                    for i in results.indices {
+                        let location = try await self.location(at: i, section: section)
+                        let id = multiLocation ? location.locationId : nil
+                        switch section {
+                        case .current:
+                            try await location.current(variables: variables.currentVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: id)
+                        case .minutely:
+                            try await location.minutely15(variables: variables.minutely15Variables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: id)
+                        case .hourly:
+                            try await location.hourly(variables: variables.hourlyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: id)
+                        case .daily:
+                            try await location.daily(variables: variables.dailyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: id)
+                        case .weekly:
+                            try await location.weekly(variables: variables.weeklyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: id)
+                        case .monthly:
+                            try await location.monthly(variables: variables.monthlyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: id)
                         }
-                        try await location.current(variables: variables.currentVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
-                        if remainingSections == 0 {
-                            location.releaseCache()
-                        }
+                        release(i, section: section)
                     }
-                    prefetchDone = true
-                }
-                if variables.minutely15Variables != nil {
-                    remainingSections -= 1
-                    for (i, location) in results.enumerated() {
-                        if !prefetchDone, prefetchLookAhead < results.count - i {
-                            try await prefetchLocation(at: i + prefetchLookAhead)
-                        }
-                        try await location.minutely15(variables: variables.minutely15Variables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
-                        if remainingSections == 0 {
-                            location.releaseCache()
-                        }
-                    }
-                    prefetchDone = true
-                }
-                if variables.hourlyVariables != nil {
-                    remainingSections -= 1
-                    for (i, location) in results.enumerated() {
-                        if !prefetchDone, prefetchLookAhead < results.count - i {
-                            try await prefetchLocation(at: i + prefetchLookAhead)
-                        }
-                        try await location.hourly(variables: variables.hourlyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
-                        if remainingSections == 0 {
-                            location.releaseCache()
-                        }
-                    }
-                    prefetchDone = true
-                }
-                if variables.dailyVariables != nil {
-                    remainingSections -= 1
-                    for (i, location) in results.enumerated() {
-                        if !prefetchDone, prefetchLookAhead < results.count - i {
-                            try await prefetchLocation(at: i + prefetchLookAhead)
-                        }
-                        try await location.daily(variables: variables.dailyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
-                        if remainingSections == 0 {
-                            location.releaseCache()
-                        }
-                    }
-                    prefetchDone = true
-                }
-                if variables.weeklyVariables != nil {
-                    remainingSections -= 1
-                    for (i, location) in results.enumerated() {
-                        if !prefetchDone, prefetchLookAhead < results.count - i {
-                            try await prefetchLocation(at: i + prefetchLookAhead)
-                        }
-                        try await location.weekly(variables: variables.weeklyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
-                        if remainingSections == 0 {
-                            location.releaseCache()
-                        }
-                    }
-                    prefetchDone = true
-                }
-                if variables.monthlyVariables != nil {
-                    remainingSections -= 1
-                    for (i, location) in results.enumerated() {
-                        if !prefetchDone, prefetchLookAhead < results.count - i {
-                            try await prefetchLocation(at: i + prefetchLookAhead)
-                        }
-                        try await location.monthly(variables: variables.monthlyVariables)?.writeCsv(into: &b, timeformat: timeformat, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
-                        if remainingSections == 0 {
-                            location.releaseCache()
-                        }
-                    }
-                    prefetchDone = true
                 }
                 try await b.flush()
                 try await b.end()

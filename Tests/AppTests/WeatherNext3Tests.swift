@@ -78,9 +78,10 @@ import Testing
 
         func getStatic(type: ReaderStaticVariable) async throws -> Float? { nil }
 
-        func prefetchData(variable: V, time: TimerangeDtAndSettings) async throws {}
-
-        func get(variable: V, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+        func getPrepared(variable: V, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+            return PreparedRead(time: time.time) { try await self.read(variable: variable, time: time) }
+        }
+        private func read(variable: V, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
             DataAndUnit([values[variable.rawValue] ?? .nan], variable.unit)
         }
     }

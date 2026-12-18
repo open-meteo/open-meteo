@@ -2,7 +2,7 @@ import Foundation
 import OmFileFormat
 import Vapor
 
-protocol GenericReaderBaseProtocol {
+protocol GenericReaderBaseProtocol: SpatialPositionProvider {
     var modelLat: Float { get }
     var modelLon: Float { get }
     var modelElevation: ElevationOrSea { get }
@@ -21,29 +21,40 @@ extension GenericReaderBaseProtocol {
 protocol GenericReaderProtocol: GenericReaderBaseProtocol {
     associatedtype MixingVar: GenericVariableMixable
 
-    func get(variable: MixingVar, time: TimerangeDtAndSettings) async throws -> DataAndUnit
-    func prefetchData(variable: MixingVar, time: TimerangeDtAndSettings) async throws
-
-    /// Free data cached by this reader. Later reads load it again
-    func releaseCache()
+    func getPrepared(variable: MixingVar, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead
 }
 
 protocol GenericReaderOptionalProtocol<VariableOpt>: GenericReaderBaseProtocol {
     associatedtype VariableOpt: GenericVariableMixable
 
-    func get(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> DataAndUnit?
-    func prefetchData(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> Bool
-
-    /// Free data cached by this reader. Later reads load it again
-    func releaseCache()
+    func getPrepared(variable: VariableOpt, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead?
 }
 
 extension GenericReaderOptionalProtocol {
-    func releaseCache() {}
+    func getPrepared(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> PreparedRead? {
+        let context = ReadBatch()
+        let read = getPrepared(variable: variable, time: time, in: context)
+        try await context.prepare()
+        return read
+    }
+
+    func get(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
+        try await getPrepared(variable: variable, time: time)?.getSingle()
+    }
 }
 
 extension GenericReaderProtocol {
-    func releaseCache() {}
+    func getPrepared(variable: MixingVar, time: TimerangeDtAndSettings) async throws -> PreparedRead {
+        let context = ReadBatch()
+        let read = getPrepared(variable: variable, time: time, in: context)
+        try await context.prepare()
+        return read
+    }
+
+    /// Convenience for single reads outside the response pipeline.
+    func get(variable: MixingVar, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+        try await getPrepared(variable: variable, time: time).getSingle()
+    }
 
     /// Try to initialise a given variable from a string
     static func variableFromString(_ string: String) -> MixingVar? {
@@ -54,15 +65,25 @@ extension GenericReaderProtocol {
     }
 }
 
-/**
- Each call to `get` or `prefetch` is accompanied by time, ensemble member and previous day information
- */
-struct TimerangeDtAndSettings: Hashable  {
+/// The controller selects a deterministic series or a complete ensemble before building the graph.
+enum EnsembleSelection: Hashable, Sendable {
+    case none
+    case all(Int)
+    case separateFiles(Int)
+
+    var count: Int {
+        switch self {
+        case .none: return 1
+        case .all(let count), .separateFiles(let count): return count
+        }
+    }
+}
+
+struct TimerangeDtAndSettings: Hashable, Sendable {
     let time: TimerangeDt
     /// Member stored in separate files
     let ensembleMember: Int
-    /// Member stored as an additional dimension int the same file
-    let ensembleMemberLevel: Int
+    let ensemble: EnsembleSelection
 
     let previousDay: Int
 
@@ -74,7 +95,7 @@ struct TimerangeDtAndSettings: Hashable  {
     var hashInput: Int {
         let start = time.range.lowerBound.timeIntervalSince1970
         let end = time.range.upperBound.timeIntervalSince1970
-        let members = ensembleMember &+ (ensembleMemberLevel &<< 16) &+ (previousDay &<< 32)
+        let members = ensembleMember &+ ((ensemble.count &- 1) &<< 16) &+ (previousDay &<< 32)
         // A large odd multiplier separates nearby ranges whose bounds move in whole time steps.
         return start
             &+ (end &* 0x1e37_79b9_7f4a_7c15)
@@ -91,21 +112,21 @@ struct TimerangeDtAndSettings: Hashable  {
     }
 
     func with(start: Timestamp) -> TimerangeDtAndSettings {
-        return TimerangeDtAndSettings(time: time.with(start: start), ensembleMember: ensembleMember, ensembleMemberLevel: ensembleMemberLevel, previousDay: previousDay)
+        return TimerangeDtAndSettings(time: time.with(start: start), ensembleMember: ensembleMember, ensemble: ensemble, previousDay: previousDay)
     }
 
     func with(time: TimerangeDt? = nil, ensembleMember: Int? = nil) -> TimerangeDtAndSettings {
-        return TimerangeDtAndSettings(time: time ?? self.time, ensembleMember: ensembleMember ?? self.ensembleMember, ensembleMemberLevel: ensembleMemberLevel, previousDay: previousDay)
+        return TimerangeDtAndSettings(time: time ?? self.time, ensembleMember: ensembleMember ?? self.ensembleMember, ensemble: ensemble, previousDay: previousDay)
     }
 
     func with(dtSeconds: Int) -> TimerangeDtAndSettings {
-        return TimerangeDtAndSettings(time: time.with(dtSeconds: dtSeconds), ensembleMember: ensembleMember, ensembleMemberLevel: ensembleMemberLevel, previousDay: previousDay)
+        return TimerangeDtAndSettings(time: time.with(dtSeconds: dtSeconds), ensembleMember: ensembleMember, ensemble: ensemble, previousDay: previousDay)
     }
 }
 
 extension TimerangeDt {
-    func toSettings(ensembleMember: Int? = nil, previousDay: Int? = nil, ensembleMemberLevel: Int? = nil) -> TimerangeDtAndSettings {
-        return TimerangeDtAndSettings(time: self, ensembleMember: ensembleMember ?? 0, ensembleMemberLevel: ensembleMemberLevel ?? 0, previousDay: previousDay ?? 0)
+    func toSettings(ensembleMember: Int? = nil, previousDay: Int? = nil, ensemble: EnsembleSelection = .none) -> TimerangeDtAndSettings {
+        return TimerangeDtAndSettings(time: self, ensembleMember: ensembleMember ?? 0, ensemble: ensemble, previousDay: previousDay ?? 0)
     }
 }
 
@@ -119,6 +140,10 @@ enum ReaderStaticVariable {
  Corrects elevation
  */
 struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericReaderProtocol {
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        visit(omFileSplitter, position)
+    }
+
     /// Reference to the domain object
     let domain: Domain
 
@@ -150,7 +175,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     /// Initialise reader to read a single grid-point
     // TODO: Use decoded cached elevations for icon native domains in both initializers 
     // and getStatic(.elevation) to avoid redundant filesystem-cache access and OM reads.
-    public init(domain: Domain, position: Int, modelCoordinates: (latitude: Float, longitude: Float)? = nil, elevation: Float = .nan, options: GenericReaderOptions) async throws {
+    public init(domain: Domain, position: Int, modelCoordinates: (latitude: Float, longitude: Float)? = nil, elevation: Float = .nan, options: GenericReaderOptions, fileSystem: OmFileSystemManager? = nil) async throws {
         try await options.validateRun(domain: domain)
         self.domain = domain
         self.position = position
@@ -164,7 +189,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         let coords = modelCoordinates ?? domain.grid.getCoordinates(gridpoint: position)
         self.modelLat = coords.latitude
         self.modelLon = coords.longitude
-        self.omFileSplitter = OmFileSplitter(domain)
+        self.omFileSplitter = OmFileSplitter(domain, fileSystem: fileSystem)
         self.run = options.run
     }
 
@@ -187,27 +212,76 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         (modelLat, modelLon) = domain.grid.getCoordinates(gridpoint: gridpoint.gridpoint)
     }
 
-    /// Prefetch data asynchronously. At the time `read` is called, it might already by in the kernel page cache.
-    func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {
-        guard variable.supportsTimeRange(time.time) else { return }
-        if time.dtSeconds == domain.dtSeconds {
-            try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
-            return
+    private func sourceTime(variable: Variable, time: TimerangeDtAndSettings) -> TimerangeDtAndSettings {
+        guard time.dtSeconds != domain.dtSeconds else { return time }
+        let range = time.dtSeconds > domain.dtSeconds ?
+            time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: variable.interpolation) :
+            time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: variable.interpolation)
+        return time.with(time: range)
+    }
+
+    func getPrepared(variable: Variable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+        getPrepared(variable: variable, time: time) { source in
+            register(variable: variable, time: source, in: context)
         }
-
-        let interpolationType = variable.interpolation
-        let timeRead = time.dtSeconds > domain.dtSeconds ?
-            time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: interpolationType) :
-            time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
-
-        try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time.with(time: timeRead), run: run)
     }
 
-    /// Read
-    private func readRaw(variable: Variable, time: TimerangeDtAndSettings) async throws -> [Float] {
-        return try await omFileSplitter.read(variable: variable, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
+    func register(variable: Variable, time: TimerangeDtAndSettings, in context: ReadBatch) -> NativeRead {
+        let registry = domain.domainRegistry
+        let input = context.register(time: time.time, members: time.ensemble.count) { [omFileSplitter, position, run] range, members in
+            let plan = try await omFileSplitter.prepare(variable: variable.omFileName.file, position: position, members: members, time: time.with(time: range), run: run)
+            return { try await plan.read(domain: registry, position: position, interpolation: variable.interpolation) }
+        }
+        context.native.spatial?.add(input, position: position, splitter: omFileSplitter, variable: variable.omFileName.file, time: time, run: run)
+        return input
     }
-    
+
+    private enum PreparedReadInput {
+        case series(NativeRead)
+        case files([NativeRead])
+
+        func get(time: TimerangeDt, member: Int) async throws -> [Float] {
+            switch self {
+            case .series(let input):
+                return try await input.get(time: time, member: member)
+            case .files(let inputs):
+                guard inputs.indices.contains(member) else {
+                    throw ForecastApiError.generic(message: "Invalid prepared ensemble member")
+                }
+                return try await inputs[member].get(time: time)
+            }
+        }
+    }
+
+    /// Merge native inputs before any consumer-specific interpolation, aggregation or scaling.
+    func getPrepared(variable: Variable, time: TimerangeDtAndSettings, sourceRead: (TimerangeDtAndSettings) -> NativeRead) -> PreparedRead {
+        guard time.ensemble.count > 0 else {
+            return PreparedRead(time: time.time) { throw ForecastApiError.generic(message: "Invalid ensemble size") }
+        }
+        guard variable.supportsTimeRange(time.time) else {
+            return PreparedRead(time: time.time, members: time.ensemble.count) { _ in DataAndUnit(Array(repeating: .nan, count: time.time.count), variable.unit) }
+        }
+        let source = sourceTime(variable: variable, time: time)
+        let input: PreparedReadInput
+        if case .separateFiles(let count) = source.ensemble {
+            // GloFAS has one OM file per member. Only the native leaves fan out.
+            input = .files((0..<count).map { member in
+                sourceRead(source.time.toSettings(ensembleMember: member, previousDay: source.previousDay))
+            })
+        } else {
+            input = .series(sourceRead(source))
+        }
+        return PreparedRead.source(time: time.time, members: time.ensemble.count) { member in
+            var data = try await input.get(time: source.time, member: member)
+            if time.dtSeconds > domain.dtSeconds {
+                data = data.aggregate(type: variable.interpolation, timeOld: source.time, timeNew: time.time)
+            } else if time.dtSeconds < domain.dtSeconds {
+                data = data.interpolate(type: variable.interpolation, timeOld: source.time, timeNew: time.time, latitude: modelLat, longitude: modelLon, scalefactor: variable.scalefactor)
+            }
+            return scale(data: data, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
+        }
+    }
+
     /// Scale and apply elevation correction. Must be done after temporal interpolation to preserve scaling
     private func scale(data: consuming [Float], isElevationCorrectable: Bool, unit: SiUnit) -> DataAndUnit {
         if unit == .pascal {
@@ -221,36 +295,6 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
             }
         }
         return DataAndUnit(data, unit)
-    }
-
-    /// Read data and interpolate if required
-    func readAndInterpolate(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        guard variable.supportsTimeRange(time.time) else {
-            return DataAndUnit(Array(repeating: .nan, count: time.time.count), variable.unit)
-        }
-        if time.dtSeconds == domain.dtSeconds {
-            let data = try await readRaw(variable: variable, time: time)
-            return scale(data: data, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
-        }
-        let interpolationType = variable.interpolation
-
-        if time.dtSeconds > domain.dtSeconds {
-            // Aggregate data
-            let timeRead = time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
-            let data = try await readRaw(variable: variable, time: time.with(time: timeRead))
-            let aggregated = data.aggregate(type: interpolationType, timeOld: timeRead, timeNew: time.time)
-            return scale(data: aggregated, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
-        }
-
-        // Interpolate data
-        let timeLow = time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
-        let data = try await readRaw(variable: variable, time: time.with(time: timeLow))
-        let interpolated = data.interpolate(type: interpolationType, timeOld: timeLow, timeNew: time.time, latitude: modelLat, longitude: modelLon, scalefactor: variable.scalefactor)
-        return scale(data: interpolated, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
-    }
-
-    func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        return try await readAndInterpolate(variable: variable, time: time)
     }
 
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {

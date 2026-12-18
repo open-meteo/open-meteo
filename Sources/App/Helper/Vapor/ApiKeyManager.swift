@@ -33,12 +33,13 @@ public final actor ApiKeyManager {
             }
         }
 
-        func checkQuota(quotaMultiplier: Double?) throws {
+        func checkQuota(quotaMultiplier: Double?, cost: Float = 0) throws {
             guard let multiplier = quotaMultiplier, multiplier.isFinite, multiplier > 0,
                   limit > 0, usageCurrentQuotaPeriod.isFinite, usageCurrentQuotaPeriod >= 0 else {
                 return
             }
-            if usageCurrentQuotaPeriod >= Double(limit) * multiplier {
+            let remaining = Double(limit) * multiplier - usageCurrentQuotaPeriod
+            if remaining <= 0 || Double(cost) > remaining {
                 throw ApiKeyManagerError.apiKeyOverQuota
             }
         }
@@ -176,6 +177,29 @@ extension Request {
     struct ApiRequestInfo {
         let host: String?
         let numberOfLocationsMaximum: Int?
+        let budget: Budget
+
+        enum Budget {
+            case unlimited
+            case free(RateLimiter, Int?)
+            case customer(ApiKeyManager.KeyAndLimit)
+        }
+
+        /// Admission is a read-only check. The existing response path meters the actual cost once.
+        func checkCost(_ cost: Float) async throws {
+            guard cost.isFinite, cost >= 0 else { throw ForecastApiError.generic(message: "Invalid request cost") }
+            switch budget {
+            case .unlimited:
+                return
+            case .free(let limiter, let client):
+                guard limiter.limits.hour <= 0 || cost <= limiter.limits.hour else {
+                    throw ForecastApiError.generic(message: "Your API call requests too much data. Please reduce the number of variables, locations and/or weather models.")
+                }
+                try await limiter.check(client, cost: cost)
+            case .customer(let key):
+                try key.checkQuota(quotaMultiplier: ApiKeyManager.quotaMultiplier, cost: cost)
+            }
+        }
     }
     
     func parseApiParams() throws -> ApiQueryParameter {
@@ -190,6 +214,10 @@ extension Request {
     /// Only respond to a query if the rate limits are not exceeded
     /// Limit is IP based, except for CF Workers, where limits are applied per user
     func withFreeApiRateLimiter(limiter: RateLimiter = .instance, fn: (_ slot: Int) async throws -> (Float, Response)) async throws -> Response {
+        try await withFreeApiClient(limiter: limiter) { slot, _ in try await fn(slot) }
+    }
+
+    private func withFreeApiClient(limiter: RateLimiter, fn: (Int, Int?) async throws -> (Float, Response)) async throws -> Response {
         guard let address = peerAddress ?? remoteAddress else {
             throw ForecastApiError.generic(message: "Could not get remote address")
         }
@@ -212,7 +240,7 @@ extension Request {
         try await limiter.check(clientKey)
         try await ConcurrencyGroupLimiter.instance.wait(slot: slot, maxConcurrent: RateLimiter.concurrencyLimit, maxConcurrentHard: RateLimiter.concurrencyLimitHard)
         do {
-            let (weight, response) = try await fn(slot)
+            let (weight, response) = try await fn(slot, clientKey)
             response.headers.replaceOrAdd(name: "X-RateLimit-Cost", value: String(weight))
             await limiter.increment(weight, for: clientKey)?.applyHeaders(to: &response.headers)
             await ConcurrencyGroupLimiter.instance.release(slot: slot)
@@ -236,7 +264,7 @@ extension Request {
         guard let host = headers[.host].first(where: { $0.contains("open-meteo.com") }) else {
             // localhost or not an openmeteo host
             let params = try parseApiParams()
-            let responder = try await fn(ApiRequestInfo(host: nil, numberOfLocationsMaximum: nil), params)
+            let responder = try await fn(ApiRequestInfo(host: nil, numberOfLocationsMaximum: nil, budget: .unlimited), params)
             let weight = responder.calculateQueryWeight()
             let response = try await responder.response(format: params.formatWithOptions, concurrencySlot: nil, prefetchLookAhead: OpenMeteo.prefetchLookAhead, logger: logger)
             response.headers.replaceOrAdd(name: "X-RateLimit-Cost", value: String(weight))
@@ -251,7 +279,7 @@ extension Request {
         }
 
         if isFreeApi {
-            return try await withFreeApiRateLimiter() { (slot) in
+            return try await withFreeApiClient(limiter: .instance) { slot, client in
                 let params = try parseApiParams()
                 guard params.apikey == nil && headers.contains(name: "X-Api-Key") == false else {
                     guard self.method != .POST else {
@@ -263,7 +291,7 @@ extension Request {
                     }
                     return (0, self.redirect(to: url))
                 }
-                let responder = try await fn(ApiRequestInfo(host: host, numberOfLocationsMaximum: OpenMeteo.numberOfLocationsMaximum), params)
+                let responder = try await fn(ApiRequestInfo(host: host, numberOfLocationsMaximum: OpenMeteo.numberOfLocationsMaximum, budget: .free(.instance, client)), params)
                 let weight = responder.calculateQueryWeight()
                 guard weight <= RateLimiter.defaultHourlyLimit else {
                     throw ForecastApiError.generic(message: "Your API call requests too much data. Please reduce the number of variables, locations and/or weather models.")
@@ -297,7 +325,7 @@ extension Request {
             try await ConcurrencyGroupLimiter.instance.wait(slot: slot, maxConcurrent: maxConcurrent, maxConcurrentHard: resNode ? 1024 : 256)
             let response: Response
             do {
-                let responder = try await fn(ApiRequestInfo(host: host, numberOfLocationsMaximum: numberOfLocationsMaximum), params)
+                let responder = try await fn(ApiRequestInfo(host: host, numberOfLocationsMaximum: numberOfLocationsMaximum, budget: .customer(key)), params)
                 let weight = responder.calculateQueryWeight()
                 response = try await responder.response(format: params.formatWithOptions, concurrencySlot: slot, prefetchLookAhead: OpenMeteo.prefetchLookAhead, logger: logger)
                 response.headers.replaceOrAdd(name: "X-RateLimit-Cost", value: String(weight))

@@ -111,7 +111,7 @@ enum Cmip6Domain: String, StringEnumHashable, RawRepresentableString, CaseIterab
             guard let reader = try await GenericReader<Cmip6Domain, Cmip6Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
                 throw ForecastApiError.noDataAvailableForThisLocation
             }
-            let reader2 = Cmip6ReaderPreBiasCorrection(reader: reader, domain: self)
+            let reader2 = Cmip6ReaderPreBiasCorrection(reader: GenericReaderCached(reader: reader), domain: self)
             return Cmip6ReaderPostBiasCorrected(reader: reader2, domain: self)
         }
     }
