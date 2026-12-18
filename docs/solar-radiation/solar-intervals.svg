@@ -1,0 +1,284 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="482" viewBox="0 0 900 482" role="img" aria-labelledby="title desc">
+<title id="title">GHI · Backwards averages and instantaneous values</title>
+<desc id="desc">Hourly shortwave radiation on 26 June 2026 in CEST (UTC+2). Each bar shows the preceding hour’s average. A dot on its right edge shows the estimated sunlight at the end of that hour. The Hour row identifies the end of each interval in CEST.</desc>
+<rect width="900" height="482" rx="12" fill="#f4f8fb"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#132f47">
+<text x="24" y="37" font-size="25" font-weight="700" text-anchor="start" fill="#132f47">GHI · Backwards averages and instantaneous values</text>
+<text x="24" y="64" font-size="17" font-weight="400" text-anchor="start" fill="#415c70">Berlin  ·  26 June 2026  ·  CEST (UTC+2)  ·  Global horizontal irradiance (W/m²)</text>
+<rect x="26" y="82" width="28" height="17" rx="0" fill="#bcd7fc"/>
+<path d="M26 82h28" fill="none" stroke="#2056bd" stroke-width="3" stroke-linejoin="round" />
+<text x="67" y="98" font-size="17" font-weight="700" text-anchor="start" fill="#2056bd">Backwards average over the preceding hour</text>
+<circle cx="488" cy="93" r="6" fill="#bd411d" stroke="white" stroke-width="2"/>
+<text x="514" y="98" font-size="16" font-weight="700" text-anchor="start" fill="#bd411d">Instantaneous value at the reported hour</text>
+<rect x="14" y="118" width="872" height="332" rx="9" fill="white"/>
+<rect x="344" y="124" width="32" height="320" rx="3" fill="#fff2cc"/>
+<rect x="664" y="124" width="32" height="320" rx="3" fill="#fff2cc"/>
+<path d="M88 333.0h768" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="74" y="338.0" font-size="15" font-weight="400" text-anchor="end" fill="#415c70">0</text>
+<path d="M88 267.0h768" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="74" y="272.0" font-size="15" font-weight="400" text-anchor="end" fill="#415c70">300</text>
+<path d="M88 201.0h768" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="74" y="206.0" font-size="15" font-weight="400" text-anchor="end" fill="#415c70">600</text>
+<path d="M88 135.0h768" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="74" y="140.0" font-size="15" font-weight="400" text-anchor="end" fill="#415c70">900</text>
+<path d="M88 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="88" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">00:00</text>
+<path d="M88 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M120 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M120 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M152 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="152" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">02:00</text>
+<path d="M152 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M184 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M184 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M216 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="216" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">04:00</text>
+<path d="M216 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M248 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M248 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M280 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="280" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">06:00</text>
+<path d="M280 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M312 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M312 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M344 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="344" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">08:00</text>
+<path d="M344 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M376 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M376 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M408 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="408" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">10:00</text>
+<path d="M408 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M440 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M440 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M472 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="472" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">12:00</text>
+<path d="M472 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M504 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M504 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M536 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="536" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">14:00</text>
+<path d="M536 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M568 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M568 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M600 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="600" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">16:00</text>
+<path d="M600 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M632 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M632 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M664 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="664" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">18:00</text>
+<path d="M664 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M696 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M696 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M728 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="728" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">20:00</text>
+<path d="M728 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M760 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M760 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M792 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="792" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">22:00</text>
+<path d="M792 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M824 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M824 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<path d="M856 135V338" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="856" y="357" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">24:00</text>
+<path d="M856 367v73" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="74" y="385" font-size="15" font-weight="700" text-anchor="end" fill="#132f47">Hour</text>
+<text x="74" y="410" font-size="15" font-weight="700" text-anchor="end" fill="#2056bd">Avg.</text>
+<text x="74" y="435" font-size="15" font-weight="700" text-anchor="end" fill="#bd411d">Inst.</text>
+<g><title>00:00–01:00 backwards average 0 W/m², instantaneous value at 01:00 0.0 W/m²</title>
+<rect x="89" y="333.0" width="30" height="0.0" rx="0" fill="#bcd7fc"/>
+<path d="M89 333.0h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="104" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">01</text>
+<text x="104" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">0</text>
+<text x="104" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">0</text>
+</g>
+<g><title>01:00–02:00 backwards average 0 W/m², instantaneous value at 02:00 0.0 W/m²</title>
+<rect x="121" y="333.0" width="30" height="0.0" rx="0" fill="#bcd7fc"/>
+<path d="M121 333.0h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="136" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">02</text>
+<text x="136" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">0</text>
+<text x="136" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">0</text>
+</g>
+<g><title>02:00–03:00 backwards average 0 W/m², instantaneous value at 03:00 0.0 W/m²</title>
+<rect x="153" y="333.0" width="30" height="0.0" rx="0" fill="#bcd7fc"/>
+<path d="M153 333.0h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="168" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">03</text>
+<text x="168" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">0</text>
+<text x="168" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">0</text>
+</g>
+<g><title>03:00–04:00 backwards average 0 W/m², instantaneous value at 04:00 0.0 W/m²</title>
+<rect x="185" y="333.0" width="30" height="0.0" rx="0" fill="#bcd7fc"/>
+<path d="M185 333.0h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="200" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">04</text>
+<text x="200" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">0</text>
+<text x="200" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">0</text>
+</g>
+<g><title>04:00–05:00 backwards average 0 W/m², instantaneous value at 05:00 0.0 W/m²</title>
+<rect x="217" y="333.0" width="30" height="0.0" rx="0" fill="#bcd7fc"/>
+<path d="M217 333.0h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="232" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">05</text>
+<text x="232" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">0</text>
+<text x="232" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">0</text>
+</g>
+<g><title>05:00–06:00 backwards average 38 W/m², instantaneous value at 06:00 88.9 W/m²</title>
+<rect x="249" y="324.64" width="30" height="8.36" rx="0" fill="#bcd7fc"/>
+<path d="M249 324.64h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="264" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">06</text>
+<text x="264" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">38</text>
+<text x="264" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">89</text>
+</g>
+<g><title>06:00–07:00 backwards average 139 W/m², instantaneous value at 07:00 205.0 W/m²</title>
+<rect x="281" y="302.42" width="30" height="30.58" rx="0" fill="#bcd7fc"/>
+<path d="M281 302.42h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="296" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">07</text>
+<text x="296" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">139</text>
+<text x="296" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">205</text>
+</g>
+<g><title>07:00–08:00 backwards average 277 W/m², instantaneous value at 08:00 352.1 W/m²</title>
+<rect x="313" y="272.06" width="30" height="60.94" rx="0" fill="#bcd7fc"/>
+<path d="M313 272.06h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="328" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">08</text>
+<text x="328" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">277</text>
+<text x="328" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">352</text>
+</g>
+<g><title>08:00–09:00 backwards average 429 W/m², instantaneous value at 09:00 503.5 W/m²</title>
+<rect x="345" y="238.62" width="30" height="94.38" rx="0" fill="#bcd7fc"/>
+<path d="M345 238.62h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="360" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">09</text>
+<text x="360" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">429</text>
+<text x="360" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">503</text>
+</g>
+<g><title>09:00–10:00 backwards average 575 W/m², instantaneous value at 10:00 640.6 W/m²</title>
+<rect x="377" y="206.5" width="30" height="126.5" rx="0" fill="#bcd7fc"/>
+<path d="M377 206.5h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="392" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">10</text>
+<text x="392" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">575</text>
+<text x="392" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">641</text>
+</g>
+<g><title>10:00–11:00 backwards average 699 W/m², instantaneous value at 11:00 751.6 W/m²</title>
+<rect x="409" y="179.22" width="30" height="153.78" rx="0" fill="#bcd7fc"/>
+<path d="M409 179.22h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="424" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">11</text>
+<text x="424" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">699</text>
+<text x="424" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">752</text>
+</g>
+<g><title>11:00–12:00 backwards average 794 W/m², instantaneous value at 12:00 826.2 W/m²</title>
+<rect x="441" y="158.32" width="30" height="174.68" rx="0" fill="#bcd7fc"/>
+<path d="M441 158.32h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="456" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">12</text>
+<text x="456" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">794</text>
+<text x="456" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">826</text>
+</g>
+<g><title>12:00–13:00 backwards average 846 W/m², instantaneous value at 13:00 856.1 W/m²</title>
+<rect x="473" y="146.88" width="30" height="186.12" rx="0" fill="#bcd7fc"/>
+<path d="M473 146.88h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="488" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">13</text>
+<text x="488" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">846</text>
+<text x="488" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">856</text>
+</g>
+<g><title>13:00–14:00 backwards average 853 W/m², instantaneous value at 14:00 840.9 W/m²</title>
+<rect x="505" y="145.34" width="30" height="187.66" rx="0" fill="#bcd7fc"/>
+<path d="M505 145.34h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="520" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">14</text>
+<text x="520" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">853</text>
+<text x="520" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">841</text>
+</g>
+<g><title>14:00–15:00 backwards average 816 W/m², instantaneous value at 15:00 781.6 W/m²</title>
+<rect x="537" y="153.48" width="30" height="179.52" rx="0" fill="#bcd7fc"/>
+<path d="M537 153.48h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="552" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">15</text>
+<text x="552" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">816</text>
+<text x="552" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">782</text>
+</g>
+<g><title>15:00–16:00 backwards average 736 W/m², instantaneous value at 16:00 684.3 W/m²</title>
+<rect x="569" y="171.08" width="30" height="161.92" rx="0" fill="#bcd7fc"/>
+<path d="M569 171.08h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="584" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">16</text>
+<text x="584" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">736</text>
+<text x="584" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">684</text>
+</g>
+<g><title>16:00–17:00 backwards average 624 W/m², instantaneous value at 17:00 559.2 W/m²</title>
+<rect x="601" y="195.72" width="30" height="137.28" rx="0" fill="#bcd7fc"/>
+<path d="M601 195.72h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="616" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">17</text>
+<text x="616" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">624</text>
+<text x="616" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">559</text>
+</g>
+<g><title>17:00–18:00 backwards average 489 W/m², instantaneous value at 18:00 414.4 W/m²</title>
+<rect x="633" y="225.42" width="30" height="107.58" rx="0" fill="#bcd7fc"/>
+<path d="M633 225.42h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="648" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">18</text>
+<text x="648" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">489</text>
+<text x="648" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">414</text>
+</g>
+<g><title>18:00–19:00 backwards average 339 W/m², instantaneous value at 19:00 262.3 W/m²</title>
+<rect x="665" y="258.42" width="30" height="74.58" rx="0" fill="#bcd7fc"/>
+<path d="M665 258.42h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="680" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">19</text>
+<text x="680" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">339</text>
+<text x="680" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">262</text>
+</g>
+<g><title>19:00–20:00 backwards average 190 W/m², instantaneous value at 20:00 125.9 W/m²</title>
+<rect x="697" y="291.2" width="30" height="41.8" rx="0" fill="#bcd7fc"/>
+<path d="M697 291.2h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="712" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">20</text>
+<text x="712" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">190</text>
+<text x="712" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">126</text>
+</g>
+<g><title>20:00–21:00 backwards average 68 W/m², instantaneous value at 21:00 17.0 W/m²</title>
+<rect x="729" y="318.04" width="30" height="14.96" rx="0" fill="#bcd7fc"/>
+<path d="M729 318.04h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="744" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">21</text>
+<text x="744" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">68</text>
+<text x="744" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">17</text>
+</g>
+<g><title>21:00–22:00 backwards average 5 W/m², instantaneous value at 22:00 0.0 W/m²</title>
+<rect x="761" y="331.9" width="30" height="1.1" rx="0" fill="#bcd7fc"/>
+<path d="M761 331.9h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="776" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">22</text>
+<text x="776" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">5</text>
+<text x="776" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">0</text>
+</g>
+<g><title>22:00–23:00 backwards average 0 W/m², instantaneous value at 23:00 0.0 W/m²</title>
+<rect x="793" y="333.0" width="30" height="0.0" rx="0" fill="#bcd7fc"/>
+<path d="M793 333.0h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="808" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">23</text>
+<text x="808" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">0</text>
+<text x="808" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">0</text>
+</g>
+<g><title>23:00–24:00 backwards average 0 W/m², instantaneous value at 24:00 0.0 W/m²</title>
+<rect x="825" y="333.0" width="30" height="0.0" rx="0" fill="#bcd7fc"/>
+<path d="M825 333.0h30" fill="none" stroke="#2056bd" stroke-width="2.5" stroke-linejoin="round" />
+<text x="840" y="385" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">24</text>
+<text x="840" y="410" font-size="14" font-weight="700" text-anchor="middle" fill="#2056bd">0</text>
+<text x="840" y="435" font-size="14" font-weight="700" text-anchor="middle" fill="#bd411d">0</text>
+</g>
+<circle cx="120" cy="333.0" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="152" cy="333.0" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="184" cy="333.0" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="216" cy="333.0" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="248" cy="333.0" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="280" cy="313.45" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="312" cy="287.9" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="344" cy="255.55" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="376" cy="222.24" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="408" cy="192.07" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="440" cy="167.65" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="472" cy="151.23" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="504" cy="144.65" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="536" cy="147.99" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="568" cy="161.05" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="600" cy="182.45" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="632" cy="209.98" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="664" cy="241.83" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="696" cy="275.28" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="728" cy="305.3" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="760" cy="329.26" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="792" cy="333.0" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="824" cy="333.0" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<circle cx="856" cy="333.0" r="5.5" fill="#bd411d" stroke="white" stroke-width="2"/>
+<text x="450" y="472" font-size="15" font-weight="400" text-anchor="middle" fill="#415c70">Highlighted hours end at 09:00 and 19:00. Values are rounded to whole W/m².</text>
+</g>
+</svg>

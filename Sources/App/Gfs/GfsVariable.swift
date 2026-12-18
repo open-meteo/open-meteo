@@ -1,6 +1,6 @@
 import Foundation
 
-enum GfsUvIndexVariable: String, CaseIterable, GfsSurfaceVariableMetadataBacked, GenericVariableMixable {
+enum GfsUvIndexVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableMetadataBacked, GenericVariableMixable {
     /// only GFS013
     case uv_index
     case uv_index_clear_sky
@@ -53,7 +53,7 @@ extension GfsSurfaceVariableMetadataBacked {
 
 /// Semantic identity shared by domain-specific GFS-family variables.
 /// This type does not parse API or downloader variables and therefore does not define availability.
-enum GfsSurfaceField: String, Sendable, Hashable {
+enum GfsSurfaceField: String, StringEnumHashable, Sendable {
     case temperature_2m
     case temperature_80m
     case temperature_100m
@@ -195,7 +195,7 @@ enum GfsSurfaceField: String, Sendable, Hashable {
 /**
  Types of pressure level variables
  */
-enum GfsPressureVariableType: String, CaseIterable, RawRepresentableString {
+enum GfsPressureVariableType: String, StringEnumHashable, CaseIterable, RawRepresentableString {
     case temperature
     case wind_u_component
     case wind_v_component
@@ -350,7 +350,7 @@ typealias HrrrPressureVariable = GfsPressureVariable<HrrrPressureVariableSchema>
 typealias Gefs05PressureVariable = GfsPressureVariable<Gefs05PressureVariableSchema>
 
 /// Product-specific enums explicitly define availability while sharing GFS metadata.
-enum Gfs013SurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBacked {
+enum Gfs013SurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableMetadataBacked {
     case temperature_2m
     case cloud_cover
     case cloud_cover_low
@@ -383,7 +383,7 @@ enum Gfs013SurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBack
 
 }
 
-enum Gfs025SurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBacked {
+enum Gfs025SurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableMetadataBacked {
     case temperature_80m
     case temperature_100m
     case pressure_msl

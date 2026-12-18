@@ -13,7 +13,7 @@ protocol GemVariableDownloadable: GenericVariable, Hashable {
 /**
  List of available GEM variables to download
  */
-enum GemSurfaceVariable: String, CaseIterable, GemVariableDownloadable, GenericVariableMixable {
+enum GemSurfaceVariable: String, StringEnumHashable, CaseIterable, GemVariableDownloadable, GenericVariableMixable {
     case temperature_2m
     case temperature_40m
     case temperature_80m
@@ -524,7 +524,7 @@ enum GemSurfaceVariable: String, CaseIterable, GemVariableDownloadable, GenericV
 /**
  Types of pressure level variables
  */
-enum GemPressureVariableType: String, CaseIterable {
+enum GemPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_speed
     case wind_direction

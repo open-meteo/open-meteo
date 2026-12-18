@@ -1,6 +1,6 @@
 import Logging
 
-enum IconNativeDomains: String, CaseIterable {
+enum IconNativeDomains: String, StringEnumHashable, CaseIterable {
     case aiconNative = "aicon"
 
     case iconNative = "icon-native"

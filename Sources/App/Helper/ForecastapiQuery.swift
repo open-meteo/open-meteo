@@ -19,7 +19,7 @@ extension ClosedRange where Element == Timestamp {
 }
 
 /// Option to overwrite the temporal output resolution instead of always getting 1-hourly data.
-enum ApiTemporalResolution: String, Codable {
+enum ApiTemporalResolution: String, StringEnumHashable, Codable {
     case native
     case minutely_15
     case minutely_30
@@ -46,7 +46,7 @@ enum ApiTemporalResolution: String, Codable {
     }
 }
 
-enum OutputLocationInformation: String, Codable {
+enum OutputLocationInformation: String, StringEnumHashable, Codable {
     case section
     case omit
     // case for_each_data_row
@@ -649,7 +649,7 @@ struct CoordinatesAndTimeZonesAndDates {
     let startEndDate: ApiQueryStartEndRanges?
 }
 
-enum Timeformat: String, Codable {
+enum Timeformat: String, StringEnumHashable, Codable {
     case iso8601
     case unixtime
 
@@ -677,13 +677,11 @@ enum TimeZoneOrAuto: Codable, Equatable {
         guard let commaSeparated = commaSeparatedOptional else {
             return nil
         }
-        return try commaSeparated.flatMap { s in
-            try s.split(separator: ",").map { timezone in
-                if timezone == "auto" {
-                    return .auto
-                }
-                return .timezone(try TimeZone.initWithFallback(String(timezone)))
+        return try commaSeparated.mapCommaSeparated { timezone in
+            if timezone == "auto" {
+                return .auto
             }
+            return .timezone(try TimeZone.initWithFallback(String(timezone)))
         }
     }
 

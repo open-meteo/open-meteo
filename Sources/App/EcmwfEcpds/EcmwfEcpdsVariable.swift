@@ -1,6 +1,6 @@
 
 
-enum EcmwfEcdpsIfsVariable: String, CaseIterable, GenericVariable {
+enum EcmwfEcdpsIfsVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case wind_u_component_10m
     case wind_v_component_10m
     case wind_u_component_100m
@@ -159,7 +159,7 @@ enum EcmwfEcdpsIfsVariable: String, CaseIterable, GenericVariable {
         case .precipitation, .runoff, .showers:
             return .backwards_sum
         case .direct_radiation:
-            return .solar_backwards_averaged
+            return .solar_direct_backwards_averaged
         case .boundary_layer_height:
             return .hermite(bounds: 0...10e9)
         case .total_column_integrated_water_vapour:
@@ -466,7 +466,7 @@ enum EcmwfEcdpsIfsVariable: String, CaseIterable, GenericVariable {
 
 
 
-enum EcmwfEcdpsIfsEuropeEnsembleVariable: String, CaseIterable, GenericVariable {
+enum EcmwfEcdpsIfsEuropeEnsembleVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case wind_u_component_10m
     case wind_v_component_10m
     case wind_u_component_100m
@@ -527,7 +527,7 @@ enum EcmwfEcdpsIfsEuropeEnsembleVariable: String, CaseIterable, GenericVariable 
         case .precipitation:
             return .backwards_sum
         case .direct_radiation:
-            return .solar_backwards_averaged
+            return .solar_direct_backwards_averaged
         case .snow_depth_water_equivalent:
             return .hermite(bounds: 0...10e9)
 
@@ -558,7 +558,7 @@ enum EcmwfEcdpsIfsEuropeEnsembleVariable: String, CaseIterable, GenericVariable 
     }
 }
 
-enum EcmwfEcdpsAifsEuropeEnsembleVariable: String, CaseIterable, GenericVariable {
+enum EcmwfEcdpsAifsEuropeEnsembleVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case wind_u_component_10m
     case wind_v_component_10m
     case wind_u_component_100m

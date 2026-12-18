@@ -1,6 +1,6 @@
 import Foundation
 
-enum Era5Variable: String, CaseIterable, GenericVariable, GribMessageAssociated {
+enum Era5Variable: String, StringEnumHashable, CaseIterable, GenericVariable, GribMessageAssociated {
     case temperature_2m
     case wind_u_component_100m
     case wind_v_component_100m
@@ -227,8 +227,10 @@ enum Era5Variable: String, CaseIterable, GenericVariable, GribMessageAssociated 
             return .solar_backwards_averaged
         case .precipitation, .precipitation_spread:
             return .backwards_sum
-        case .direct_radiation, .direct_radiation_spread:
+        case .direct_radiation_spread:
             return .solar_backwards_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_averaged
         case .wave_height:
             return .hermite(bounds: nil)
         case .wave_direction:

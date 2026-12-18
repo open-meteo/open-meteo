@@ -2,7 +2,7 @@ import Foundation
 
 /// GOES-East ABI fixed grid. Coordinates are retained at the native 2 km sampling,
 /// with rows flipped to south-to-north to match the other Open-Meteo grids.
-enum GoesDomain: String, CaseIterable, GenericDomain {
+enum GoesDomain: String, SingleCaseStringEnumHashable, CaseIterable, GenericDomain {
     case goes19
     var domainRegistry: DomainRegistry { .noaa_goes19 }
     var domainRegistryStatic: DomainRegistry? { domainRegistry }
@@ -22,7 +22,7 @@ enum GoesDomain: String, CaseIterable, GenericDomain {
         projection: GoesProjection())
 }
 
-enum GoesVariable: String, GenericVariable {
+enum GoesVariable: String, SingleCaseStringEnumHashable, GenericVariable {
     case shortwave_radiation
     var omFileName: (file: String, level: Int) { (rawValue, 0) }
     var scalefactor: Float { 1 }

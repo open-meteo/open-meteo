@@ -5,7 +5,7 @@ protocol GfsGraphCastVariableDownloadable: GenericVariable {
     var multiplyAdd: (multiply: Float, add: Float)? { get }
 }
 
-enum GfsGraphCastSurfaceVariable: String, CaseIterable, GenericVariableMixable, GfsGraphCastVariableDownloadable {
+enum GfsGraphCastSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariableMixable, GfsGraphCastVariableDownloadable {
     case temperature_2m
     case cloud_cover
     case cloud_cover_low
@@ -126,7 +126,7 @@ extension VariableOrSpread: GfsGraphCastVariableDownloadable where Variable: Gfs
 /**
  Types of pressure level variables
  */
-enum GfsGraphCastPressureVariableType: String, CaseIterable {
+enum GfsGraphCastPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component

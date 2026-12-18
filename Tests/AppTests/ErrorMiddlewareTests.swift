@@ -17,7 +17,7 @@ import Vapor
         #expect(payloadAbort.reason == "Payload hash mismatch")
     }
 
-    private enum Model: String, Decodable {
+    private enum Model: String, SingleCaseStringEnumHashable, Decodable {
         case bestMatch = "best_match"
     }
 

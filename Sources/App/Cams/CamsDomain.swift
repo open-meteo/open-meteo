@@ -2,7 +2,7 @@ import Foundation
 import OmFileFormat
 
 /// CAMS Air quality domain definitions for Europe and global domains
-enum CamsDomain: String, GenericDomain, CaseIterable {
+enum CamsDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
     case cams_global
     case cams_global_greenhouse_gases
     case cams_europe
@@ -120,7 +120,7 @@ enum CamsDomain: String, GenericDomain, CaseIterable {
 }
 
 /// Variables for CAMS. Some variables are not available in
-enum CamsVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum CamsVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case pm10
     case pm2_5
     case dust
@@ -499,7 +499,7 @@ enum CamsVariable: String, CaseIterable, GenericVariable, GenericVariableMixable
     }
 }
 
-enum CamsApiDomain: String, Codable, Sendable, RawRepresentableString {
+enum CamsApiDomain: String, StringEnumHashable, Codable, Sendable, RawRepresentableString {
     case auto
     case cams_global
     case cams_europe

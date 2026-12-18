@@ -84,7 +84,7 @@ final class OmFileSystemManager: Sendable {
         }) {
             return result
         }
-        guard !OpenMeteo.remotePressureLevelsOnly || path.contains("hPa"), let remoteFileSystem else {
+        guard !OpenMeteo.remotePressureLevelsOnly || path.rangeFast(of: "hPa") != nil, let remoteFileSystem else {
             return nil
         }
         /// Check for remote file
@@ -204,7 +204,7 @@ extension OmFileSystemManager {
         let name = Self.seriesDirectoryName(variable: variable, ensembleMember: ensembleMember, previousDay: previousDay)
         let local = await getLocalSeries(domain: domain, name: name)
         var remoteDirectory: OmFileSystemS3.DirectoryWithContext?
-        if !OpenMeteo.remotePressureLevelsOnly || variable.contains("hPa"), let remoteFileSystem {
+        if !OpenMeteo.remotePressureLevelsOnly || variable.rangeFast(of: "hPa") != nil, let remoteFileSystem {
             remoteDirectory = try await remoteFileSystem.getRoot()
                 .getDirectory(name: "data")?
                 .getDirectory(name: domain.rawValue)?

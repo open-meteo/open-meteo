@@ -549,7 +549,7 @@ extension SurfaceAndPressureVariable: NcepRrfsVariableDownloadable where Surface
 
 /// Download-only dependency for converting deterministic diffuse radiation using native totals.
 /// The API's instantaneous shortwave remains derived from the stored hourly mean.
-enum NcepRrfsAuxiliaryVariable: String, NcepRrfsVariableDownloadable {
+enum NcepRrfsAuxiliaryVariable: String, SingleCaseStringEnumHashable, NcepRrfsVariableDownloadable {
     case shortwave_radiation_instant
 
     var omFileName: (file: String, level: Int) { (rawValue, 0) }

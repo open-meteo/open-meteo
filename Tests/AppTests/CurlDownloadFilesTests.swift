@@ -18,7 +18,8 @@ struct CurlDownloadFilesTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let payloads = [Data((0..<2_100_000).map { UInt8($0 % 251) }), Data(repeating: 42, count: 1_100_000), Data(), Data([7])]
-        let observed = Mutex((active: 0, maximum: 0, firstFinished: false, overlapped: false))
+        let observed = Mutex((active: 0, maximum: 0, overlapped: false))
+        let secondFileYielded = DownloadTestSignal()
         try await withApp { app in
             app.lifecycle.use(ShutdownServer())
             app.on(.HEAD, ":file") { request -> Response in
@@ -34,16 +35,15 @@ struct CurlDownloadFilesTests {
                 observed.withLock {
                     $0.active += 1
                     $0.maximum = max($0.maximum, $0.active)
-                    if index == 1 && !$0.firstFinished { $0.overlapped = true }
                 }
                 defer { observed.withLock { $0.active -= 1 } }
                 if index == 0 && range.lowerBound == 0 {
-                    try await Task.sleep(for: .milliseconds(300))
+                    if concurrent > 1 {
+                        let overlapped = await secondFileYielded.wait()
+                        observed.withLock { $0.overlapped = overlapped }
+                    }
                     // A partial file must not be published, even if later chunks finish.
                     #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("0").path))
-                    observed.withLock { $0.firstFinished = true }
-                } else {
-                    try await Task.sleep(for: .milliseconds(20))
                 }
                 return Response(status: .partialContent, headers: [
                     "Content-Range": "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(payloads[index].count)"
@@ -57,20 +57,16 @@ struct CurlDownloadFilesTests {
             try payloads[3].write(to: URL(fileURLWithPath: files[3].path))
             files[3].url = "not a URL"
             var yieldedURLs = [String]()
-            var yieldedBeforeFirstFinished = false
             for try await file in curl.downloadChunked(files: files, nConcurrent: concurrent) {
                 let index = try #require(files.firstIndex(where: { $0.url == file.url }))
                 #expect(try file.handle.offset() == 0)
                 #expect(try (file.handle.readToEnd() ?? Data()) == payloads[index])
                 try file.handle.close()
-                if index == 1 && !observed.withLock({ $0.firstFinished }) {
-                    yieldedBeforeFirstFinished = true
-                }
+                if index == 1 { secondFileYielded.signal() }
                 yieldedURLs.append(file.url)
             }
             #expect(yieldedURLs.count == files.count)
             #expect(Set(yieldedURLs) == Set(files.map(\.url)))
-            if concurrent > 1 { #expect(yieldedBeforeFirstFinished) }
             let result = observed.withLock { $0 }
             #expect(result.maximum <= concurrent)
             if concurrent > 1 { #expect(result.overlapped) }
@@ -114,4 +110,23 @@ struct CurlDownloadFilesTests {
         }
     }
 
+}
+
+/// Hold the first range until the second file makes progress, even on a busy CI runner.
+struct DownloadTestSignal: Sendable {
+    private let channel = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+    func signal() {
+        channel.continuation.yield(())
+    }
+
+    func wait() async -> Bool {
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(15))
+            channel.continuation.finish()
+        }
+        defer { timeout.cancel() }
+        for await _ in channel.stream { return true }
+        return false
+    }
 }

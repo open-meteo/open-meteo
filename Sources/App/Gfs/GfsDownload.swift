@@ -173,7 +173,7 @@ struct GfsDownload: AsyncCommand {
 
         logger.info("Downloading height and elevation data")
 
-        enum ElevationVariable: String, CurlIndexedVariable, CaseIterable {
+        enum ElevationVariable: String, StringEnumHashable, CurlIndexedVariable, CaseIterable {
             case height
             case landmask
 

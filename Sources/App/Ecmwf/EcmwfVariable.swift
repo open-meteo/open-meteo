@@ -3,7 +3,7 @@ import Foundation
 protocol EcmwfVariableDownloadable: GenericVariable {
 }
 
-enum EcmwfWaveVariable: String, CaseIterable, EcmwfVariableDownloadable, GenericVariableMixable {
+enum EcmwfWaveVariable: String, StringEnumHashable, CaseIterable, EcmwfVariableDownloadable, GenericVariableMixable {
     case wave_direction
     case wave_height
     case wave_height_10_to_12s
@@ -113,7 +113,7 @@ enum EcmwfWaveVariable: String, CaseIterable, EcmwfVariableDownloadable, Generic
 
 /// Download union, including ingestion-only inputs and fields from legacy products.
 /// Use the product-specific reader schemas for modern IFS and AIFS API readers.
-enum EcmwfVariable: String, CaseIterable, Hashable, EcmwfVariableDownloadable, GenericVariableMixable {
+enum EcmwfVariable: String, StringEnumHashable, CaseIterable, EcmwfVariableDownloadable, GenericVariableMixable {
     case precipitation
     /**
      0 = No precipitation
