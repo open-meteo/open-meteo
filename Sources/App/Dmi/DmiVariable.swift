@@ -3,7 +3,7 @@ import Foundation
 /**
  List of all surface Dmi variables
  */
-enum DmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum DmiSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case temperature_2m
     case cloud_cover
     case cloud_cover_low
@@ -135,8 +135,10 @@ enum DmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableM
             return .backwards_sum
         case .wind_gusts_10m:
             return .hermite(bounds: 0...10e9)
-        case .shortwave_radiation, .direct_radiation:
+        case .shortwave_radiation:
             return .solar_backwards_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_averaged
         case .temperature_50m, .temperature_100m, .temperature_150m, .temperature_250m:
             return .hermite(bounds: nil)
         case .convective_inhibition:
@@ -210,7 +212,7 @@ enum DmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableM
 /**
  Types of pressure level variables
  */
-enum DmiPressureVariableType: String, CaseIterable {
+enum DmiPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component

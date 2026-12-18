@@ -3,7 +3,7 @@ import Foundation
 /**
  List of all surface NBM variables to download
  */
-enum NbmSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum NbmSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case temperature_2m
     case cloud_cover
     case relative_humidity_2m
@@ -136,7 +136,7 @@ enum NbmSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableM
 /**
  Types of pressure level variables
  */
-enum NbmPressureVariableType: String, CaseIterable, RawRepresentableString {
+enum NbmPressureVariableType: String, StringEnumHashable, CaseIterable, RawRepresentableString {
     case temperature
     case wind_u_component
     case wind_v_component

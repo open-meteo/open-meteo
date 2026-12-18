@@ -23,7 +23,7 @@ Docs https://mf-models-on-aws.org/en/doc
  - SP3, dist, brightness temperature
  
  */
-enum MeteoFranceDomain: String, GenericDomain, CaseIterable {
+enum MeteoFranceDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
     case arpege_europe
     case arpege_world
     case arome_france
@@ -228,7 +228,7 @@ enum MeteoFranceDomain: String, GenericDomain, CaseIterable {
         }
     }
 
-    enum Family: String {
+    enum Family: String, StringEnumHashable {
         case arpege
         case arome
         case aromepi
@@ -353,7 +353,7 @@ enum MeteoFranceDomain: String, GenericDomain, CaseIterable {
 /**
  List of all surface MeteoFrance variables
  */
-enum MeteoFranceSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum MeteoFranceSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     /// Compensates for the historically incorrect archive conversion factor.
     /// Archives use `3600 / 10_000_000`, while converting J/m² to W/m²
     /// requires `1 / 3600`.
@@ -555,7 +555,7 @@ enum MeteoFranceSurfaceVariable: String, CaseIterable, GenericVariable, GenericV
 /**
  Types of pressure level variables
  */
-enum MeteoFrancePressureVariableType: String, CaseIterable {
+enum MeteoFrancePressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component

@@ -185,7 +185,8 @@ struct DwdSisDownloader: AsyncCommand {
             locationRange: 0..<domain.grid.count,
             timerange: timerange,
             sunDeclinationCutOffDegrees: 1,
-            scanTimeDifferenceHours: timeDifference
+            scanTimeDifferenceHours: timeDifference,
+            direct: true
         )
         logger.info("instantaneousSolarRadiationToBackwardsAverages took \(start.timeElapsedPretty())")
         
@@ -215,7 +216,7 @@ struct DwdSisDownloader: AsyncCommand {
     }
 }
 
-enum DwdSisDomain: String, CaseIterable, GenericDomain {
+enum DwdSisDomain: String, SingleCaseStringEnumHashable, CaseIterable, GenericDomain {
     case europe_africa_v4
     
     var grid: any Gridable {
@@ -260,7 +261,7 @@ enum DwdSisDomain: String, CaseIterable, GenericDomain {
 }
 
 
-enum DwdSisVariable: String, GenericVariable {
+enum DwdSisVariable: String, StringEnumHashable, GenericVariable {
     case shortwave_radiation
     case direct_radiation
     case shortwave_radiation_clear_sky
@@ -278,8 +279,10 @@ enum DwdSisVariable: String, GenericVariable {
     
     var interpolation: ReaderInterpolation {
         switch self {
-        case .shortwave_radiation, .direct_radiation, .shortwave_radiation_clear_sky:
+        case .shortwave_radiation, .shortwave_radiation_clear_sky:
             return .solar_backwards_missing_not_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_missing_not_averaged
         }
     }
     

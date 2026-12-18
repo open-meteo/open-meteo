@@ -2,7 +2,7 @@
 
 import Foundation
 
-enum NcepRrfsSurfaceVariable: String, CaseIterable, GenericVariable {
+enum NcepRrfsSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     /// Fine dry organic aerosol mass concentration at 8 m above ground, in µg/m³.
     case pm2_5_total_organic_matter
     /// Last-hour mean total aerosol concentration at 8 m above ground, in µg/m³.
@@ -274,7 +274,7 @@ enum NcepRrfsSurfaceVariable: String, CaseIterable, GenericVariable {
 
 }
 
-enum NcepRrfs15MinVariable: String, CaseIterable, GenericVariable {
+enum NcepRrfs15MinVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     /// Lowest detected cloud base, in metres above ground; may include scattered clouds.
     case cloud_base
     /// Ceiling diagnostic: lowest broken/overcast cloud base, in metres above ground.
@@ -402,7 +402,7 @@ enum NcepRrfs15MinVariable: String, CaseIterable, GenericVariable {
 
 }
 
-enum NcepRrfsEnsembleSurfaceVariable: String, CaseIterable, GenericVariable {
+enum NcepRrfsEnsembleSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     /// Instantaneous column-integrated aerosol optical depth, dimensionless.
     case aerosol_optical_depth
     case temperature_2m
@@ -560,7 +560,7 @@ enum NcepRrfsEnsembleSurfaceVariable: String, CaseIterable, GenericVariable {
 
 }
 
-enum NcepRrfsPressureVariableType: String, CaseIterable, RawRepresentableString {
+enum NcepRrfsPressureVariableType: String, StringEnumHashable, CaseIterable, RawRepresentableString {
     case temperature, relative_humidity, geopotential_height, wind_speed, wind_direction, vertical_velocity
 }
 

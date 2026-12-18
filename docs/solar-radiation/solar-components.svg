@@ -1,0 +1,289 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="565" viewBox="0 0 900 565" role="img" aria-labelledby="title desc">
+<title id="title">Horizontal and direct normal irradiance</title>
+<desc id="desc">Hourly Berlin forecast on 26 June 2026. At 09:00 the horizontal total of 429 W/m² includes 318 direct and 111 diffuse. The direct beam facing the sun yields 627 W/m².</desc>
+<rect width="900" height="565" rx="12" fill="#f4f8fb"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#132f47">
+<text x="26" y="37" font-size="26" font-weight="700" text-anchor="start" fill="#132f47">Horizontal and direct normal irradiance</text>
+<text x="26" y="65" font-size="17" font-weight="400" text-anchor="start" fill="#415c70">Berlin  ·  26 June 2026  ·  CEST (UTC+2)  ·  Hourly averages in W/m²</text>
+<rect x="17" y="145" width="866" height="315" rx="10" fill="white"/>
+<rect x="358" y="155" width="24" height="266" rx="5" fill="#fff1c0"/>
+<path d="M73 414.0H865" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="61" y="419.0" font-size="14" font-weight="400" text-anchor="end" fill="#415c70">0</text>
+<path d="M73 372.0H865" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="61" y="377.0" font-size="14" font-weight="400" text-anchor="end" fill="#415c70">150</text>
+<path d="M73 330.0H865" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="61" y="335.0" font-size="14" font-weight="400" text-anchor="end" fill="#415c70">300</text>
+<path d="M73 288.0H865" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="61" y="293.0" font-size="14" font-weight="400" text-anchor="end" fill="#415c70">450</text>
+<path d="M73 246.0H865" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="61" y="251.0" font-size="14" font-weight="400" text-anchor="end" fill="#415c70">600</text>
+<path d="M73 204.0H865" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="61" y="209.0" font-size="14" font-weight="400" text-anchor="end" fill="#415c70">750</text>
+<path d="M73 162.0H865" fill="none" stroke="#cedce6" stroke-width="1" stroke-linejoin="round" />
+<text x="61" y="167.0" font-size="14" font-weight="400" text-anchor="end" fill="#415c70">900</text>
+<text x="73" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">00:00</text>
+<text x="139" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">02:00</text>
+<text x="205" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">04:00</text>
+<text x="271" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">06:00</text>
+<text x="337" y="441" font-size="14" font-weight="700" text-anchor="middle" fill="#132f47">08:00</text>
+<text x="403" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">10:00</text>
+<text x="469" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">12:00</text>
+<text x="535" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">14:00</text>
+<text x="601" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">16:00</text>
+<text x="667" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">18:00</text>
+<text x="733" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">20:00</text>
+<text x="799" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">22:00</text>
+<text x="865" y="441" font-size="14" font-weight="400" text-anchor="middle" fill="#132f47">24:00</text>
+<text x="43" y="100" font-size="16" font-weight="700" text-anchor="start" fill="#132f47">GHI · Total horizontal</text>
+<text x="27" y="123" font-size="15" font-weight="400" text-anchor="start" fill="#415c70">shortwave_radiation</text>
+<path d="M106 414.0 L139 414.0 L172 414.0 L205 414.0 L238 414.0 L271 403.4 L304 375.1 L337 336.4 L370 293.9 L403 253.0 L436 218.3 L469 191.7 L502 177.1 L535 175.2 L568 185.5 L601 207.9 L634 239.3 L667 277.1 L700 319.1 L733 360.8 L766 395.0 L799 412.6 L832 414.0 L865 414.0" fill="none" stroke="#132f47" stroke-width="3" stroke-linejoin="round" />
+<g><title>shortwave_radiation · 01:00 · 0 W/m²</title>
+<circle cx="106" cy="414.0" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 02:00 · 0 W/m²</title>
+<circle cx="139" cy="414.0" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 03:00 · 0 W/m²</title>
+<circle cx="172" cy="414.0" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 04:00 · 0 W/m²</title>
+<circle cx="205" cy="414.0" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 05:00 · 0 W/m²</title>
+<circle cx="238" cy="414.0" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 06:00 · 38 W/m²</title>
+<circle cx="271" cy="403.4" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 07:00 · 139 W/m²</title>
+<circle cx="304" cy="375.1" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 08:00 · 277 W/m²</title>
+<circle cx="337" cy="336.4" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 09:00 · 429 W/m²</title>
+<circle cx="370" cy="293.9" r="7" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 10:00 · 575 W/m²</title>
+<circle cx="403" cy="253.0" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 11:00 · 699 W/m²</title>
+<circle cx="436" cy="218.3" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 12:00 · 794 W/m²</title>
+<circle cx="469" cy="191.7" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 13:00 · 846 W/m²</title>
+<circle cx="502" cy="177.1" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 14:00 · 853 W/m²</title>
+<circle cx="535" cy="175.2" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 15:00 · 816 W/m²</title>
+<circle cx="568" cy="185.5" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 16:00 · 736 W/m²</title>
+<circle cx="601" cy="207.9" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 17:00 · 624 W/m²</title>
+<circle cx="634" cy="239.3" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 18:00 · 489 W/m²</title>
+<circle cx="667" cy="277.1" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 19:00 · 339 W/m²</title>
+<circle cx="700" cy="319.1" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 20:00 · 190 W/m²</title>
+<circle cx="733" cy="360.8" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 21:00 · 68 W/m²</title>
+<circle cx="766" cy="395.0" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 22:00 · 5 W/m²</title>
+<circle cx="799" cy="412.6" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 23:00 · 0 W/m²</title>
+<circle cx="832" cy="414.0" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<g><title>shortwave_radiation · 24:00 · 0 W/m²</title>
+<circle cx="865" cy="414.0" r="4.5" fill="#132f47" stroke="white" stroke-width="2"/>
+</g>
+<circle cx="31" cy="94" r="6" fill="#132f47" stroke="white" stroke-width="2"/>
+<text x="259" y="100" font-size="16" font-weight="700" text-anchor="start" fill="#bd411d">BHI · Direct horizontal</text>
+<text x="243" y="123" font-size="15" font-weight="400" text-anchor="start" fill="#415c70">direct_radiation</text>
+<path d="M106 414.0 L139 414.0 L172 414.0 L205 414.0 L238 414.0 L271 411.2 L304 393.6 L337 362.5 L370 325.0 L403 287.2 L436 254.4 L469 228.6 L502 213.8 L535 210.7 L568 220.0 L601 240.4 L634 269.2 L667 303.7 L700 342.0 L733 378.7 L766 405.3 L799 413.7 L832 414.0 L865 414.0" fill="none" stroke="#bd411d" stroke-width="3" stroke-linejoin="round" />
+<g><title>direct_radiation · 06:00 · 10 W/m²</title>
+<rect x="267.5" y="407.7" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 07:00 · 73 W/m²</title>
+<rect x="300.5" y="390.1" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 08:00 · 184 W/m²</title>
+<rect x="333.5" y="359.0" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 09:00 · 318 W/m²</title>
+<rect x="364" y="319.0" width="12" height="12" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 10:00 · 453 W/m²</title>
+<rect x="399.5" y="283.7" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 11:00 · 570 W/m²</title>
+<rect x="432.5" y="250.9" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 12:00 · 662 W/m²</title>
+<rect x="465.5" y="225.1" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 13:00 · 715 W/m²</title>
+<rect x="498.5" y="210.3" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 14:00 · 726 W/m²</title>
+<rect x="531.5" y="207.2" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 15:00 · 693 W/m²</title>
+<rect x="564.5" y="216.5" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 16:00 · 620 W/m²</title>
+<rect x="597.5" y="236.9" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 17:00 · 517 W/m²</title>
+<rect x="630.5" y="265.7" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 18:00 · 394 W/m²</title>
+<rect x="663.5" y="300.2" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 19:00 · 257 W/m²</title>
+<rect x="696.5" y="338.5" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 20:00 · 126 W/m²</title>
+<rect x="729.5" y="375.2" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 21:00 · 31 W/m²</title>
+<rect x="762.5" y="401.8" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<g><title>direct_radiation · 22:00 · 1 W/m²</title>
+<rect x="795.5" y="410.2" width="7.0" height="7.0" rx="0" fill="#bd411d"/>
+</g>
+<rect x="242" y="89" width="10" height="10" rx="0" fill="#bd411d"/>
+<text x="475" y="100" font-size="16" font-weight="700" text-anchor="start" fill="#2056bd">DHI · Diffuse horizontal</text>
+<text x="459" y="123" font-size="15" font-weight="400" text-anchor="start" fill="#415c70">diffuse_radiation</text>
+<path d="M106 414.0 L139 414.0 L172 414.0 L205 414.0 L238 414.0 L271 406.2 L304 395.5 L337 388.0 L370 382.9 L403 379.8 L436 377.9 L469 377.0 L502 377.3 L535 378.4 L568 379.6 L601 381.5 L634 384.0 L667 387.4 L700 391.0 L733 396.1 L766 403.6 L799 412.9 L832 414.0 L865 414.0" fill="none" stroke="#2056bd" stroke-width="3" stroke-linejoin="round" stroke-dasharray="4 4"/>
+<g><title>diffuse_radiation · 06:00 · 28 W/m²</title>
+<path fill="#2056bd" d="M271 401.7l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 07:00 · 66 W/m²</title>
+<path fill="#2056bd" d="M304 391.0l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 08:00 · 93 W/m²</title>
+<path fill="#2056bd" d="M337 383.5l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 09:00 · 111 W/m²</title>
+<path fill="#2056bd" d="M370 375.9l7 7l-7 7l-7 -7Z"/>
+</g>
+<g><title>diffuse_radiation · 10:00 · 122 W/m²</title>
+<path fill="#2056bd" d="M403 375.3l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 11:00 · 129 W/m²</title>
+<path fill="#2056bd" d="M436 373.4l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 12:00 · 132 W/m²</title>
+<path fill="#2056bd" d="M469 372.5l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 13:00 · 131 W/m²</title>
+<path fill="#2056bd" d="M502 372.8l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 14:00 · 127 W/m²</title>
+<path fill="#2056bd" d="M535 373.9l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 15:00 · 123 W/m²</title>
+<path fill="#2056bd" d="M568 375.1l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 16:00 · 116 W/m²</title>
+<path fill="#2056bd" d="M601 377.0l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 17:00 · 107 W/m²</title>
+<path fill="#2056bd" d="M634 379.5l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 18:00 · 95 W/m²</title>
+<path fill="#2056bd" d="M667 382.9l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 19:00 · 82 W/m²</title>
+<path fill="#2056bd" d="M700 386.5l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 20:00 · 64 W/m²</title>
+<path fill="#2056bd" d="M733 391.6l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 21:00 · 37 W/m²</title>
+<path fill="#2056bd" d="M766 399.1l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<g><title>diffuse_radiation · 22:00 · 4 W/m²</title>
+<path fill="#2056bd" d="M799 408.4l4.5 4.5l-4.5 4.5l-4.5 -4.5Z"/>
+</g>
+<path fill="#2056bd" d="M463 88l6 6l-6 6l-6 -6Z"/>
+<text x="691" y="100" font-size="16" font-weight="700" text-anchor="start" fill="#8043ac">DNI · Direct normal</text>
+<text x="675" y="123" font-size="15" font-weight="400" text-anchor="start" fill="#415c70">direct_normal_irradiance</text>
+<path d="M106 414.0 L139 414.0 L172 414.0 L205 414.0 L238 414.0 L271 385.7 L304 321.0 L337 272.9 L370 238.3 L403 214.4 L436 199.0 L469 188.0 L502 182.1 L535 180.1 L568 182.2 L601 188.4 L634 198.3 L667 212.7 L700 238.2 L733 280.4 L766 349.0 L799 409.9 L832 414.0 L865 414.0" fill="none" stroke="#8043ac" stroke-width="3" stroke-linejoin="round" stroke-dasharray="10 5"/>
+<g><title>direct_normal_irradiance · 06:00 · 101 W/m²</title>
+<path fill="#8043ac" d="M271 381.2l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 07:00 · 332 W/m²</title>
+<path fill="#8043ac" d="M304 316.5l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 08:00 · 504 W/m²</title>
+<path fill="#8043ac" d="M337 268.4l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 09:00 · 627 W/m²</title>
+<path fill="#8043ac" d="M370 231.3l7 13h-14Z"/>
+</g>
+<g><title>direct_normal_irradiance · 10:00 · 713 W/m²</title>
+<path fill="#8043ac" d="M403 209.9l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 11:00 · 768 W/m²</title>
+<path fill="#8043ac" d="M436 194.5l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 12:00 · 807 W/m²</title>
+<path fill="#8043ac" d="M469 183.5l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 13:00 · 828 W/m²</title>
+<path fill="#8043ac" d="M502 177.6l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 14:00 · 835 W/m²</title>
+<path fill="#8043ac" d="M535 175.6l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 15:00 · 828 W/m²</title>
+<path fill="#8043ac" d="M568 177.7l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 16:00 · 806 W/m²</title>
+<path fill="#8043ac" d="M601 183.9l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 17:00 · 770 W/m²</title>
+<path fill="#8043ac" d="M634 193.8l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 18:00 · 719 W/m²</title>
+<path fill="#8043ac" d="M667 208.2l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 19:00 · 628 W/m²</title>
+<path fill="#8043ac" d="M700 233.7l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 20:00 · 477 W/m²</title>
+<path fill="#8043ac" d="M733 275.9l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 21:00 · 232 W/m²</title>
+<path fill="#8043ac" d="M766 344.5l4.5 8.0h-9.0Z"/>
+</g>
+<g><title>direct_normal_irradiance · 22:00 · 15 W/m²</title>
+<path fill="#8043ac" d="M799 405.4l4.5 8.0h-9.0Z"/>
+</g>
+<path fill="#8043ac" d="M679 88l6 11h-12Z"/>
+<text x="450" y="482" font-size="15" font-weight="400" text-anchor="middle" fill="#415c70">Time at the end of each hour</text>
+<rect x="18" y="495" width="864" height="53" rx="8" fill="#ffefbf"/>
+<text x="33" y="528" font-size="17" font-weight="700" text-anchor="start" fill="#132f47">08:00–09:00</text>
+<text x="175" y="528" font-size="19" font-weight="700" text-anchor="start" fill="#132f47">429 GHI</text>
+<text x="264" y="528" font-size="20" font-weight="400" text-anchor="start" fill="#132f47">=</text>
+<text x="295" y="528" font-size="19" font-weight="700" text-anchor="start" fill="#bd411d">318 direct</text>
+<text x="398" y="528" font-size="20" font-weight="400" text-anchor="start" fill="#132f47">+</text>
+<text x="426" y="528" font-size="19" font-weight="700" text-anchor="start" fill="#2056bd">111 diffuse</text>
+<path d="M569 505v33" fill="none" stroke="#ccb876" stroke-width="1" stroke-linejoin="round" />
+<text x="642" y="528" font-size="19" font-weight="700" text-anchor="start" fill="#8043ac">DNI = 627 W/m²</text>
+</g>
+</svg>

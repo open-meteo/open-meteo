@@ -10,7 +10,7 @@ import Dispatch
  - Add z0
  */
 struct DownloadIconCommand: AsyncCommand {
-    enum VariableGroup: String, RawRepresentable, CaseIterable {
+    enum VariableGroup: String, StringEnumHashable, RawRepresentable, CaseIterable {
         case all
         case surface
         case surfaceAndPressure

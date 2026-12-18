@@ -48,7 +48,7 @@ struct KnmiDownload: AsyncCommand {
     }
 
     /// Temporarily keep those varibles to derive others
-    enum KnmiVariableTemporary: String {
+    enum KnmiVariableTemporary: String, StringEnumHashable {
         case landmask
         case elevation
 

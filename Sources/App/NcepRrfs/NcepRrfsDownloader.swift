@@ -220,7 +220,7 @@ struct NcepRrfsDownloader: AsyncCommand {
     }
 }
 
-private enum NcepRrfsStaticVariable: String, CaseIterable, CurlIndexedVariable {
+private enum NcepRrfsStaticVariable: String, StringEnumHashable, CaseIterable, CurlIndexedVariable {
     case elevation, landmask
     var gribIndexName: String? { self == .elevation ? ":HGT:surface:" : ":LAND:surface:" }
     var exactMatch: Bool { false }

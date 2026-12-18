@@ -13,7 +13,7 @@ public enum S3List {
         public let apikey: String?
         public let continuation_token: String?
 
-        enum CodingKeys: String, CodingKey {
+        enum CodingKeys: String, StringEnumHashable, CodingKey {
             case list_type = "list-type"
             case delimiter
             case prefix

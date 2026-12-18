@@ -236,7 +236,7 @@ struct GloFasDownloader: AsyncCommand {
     }
 }
 
-enum GloFasDomain: String, GenericDomain, CaseIterable {
+enum GloFasDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
     case forecast
     case consolidated
     case seasonal
@@ -373,7 +373,7 @@ enum GloFasDomain: String, GenericDomain, CaseIterable {
     }
 }
 
-enum GloFasVariable: String, GenericVariable {
+enum GloFasVariable: String, SingleCaseStringEnumHashable, GenericVariable {
     case river_discharge
 
     var storePreviousForecast: Bool {

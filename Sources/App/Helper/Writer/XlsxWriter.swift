@@ -6,6 +6,8 @@ extension ForecastapiResult {
     func toXlsxResponse(timestamp: Timestamp, withLocationHeader: Bool = true, prefetchLookAhead: Int = OpenMeteo.prefetchLookAhead) async throws -> Response {
         var prefetchDone = prefetchLookAhead <= 0
         let multiLocation = results.count > 1
+        /// Readers cache data across sections. Free a location only once its last section is written
+        var remainingSections = variables.sectionCount
 
         let sheet = try XlsxWriter()
         if withLocationHeader {
@@ -40,56 +42,80 @@ extension ForecastapiResult {
         }
 
         if variables.currentVariables != nil {
+            remainingSections -= 1
             for (i, location) in results.enumerated() {
                 if !prefetchDone, prefetchLookAhead < results.count - i {
                     try await prefetchLocation(at: i + prefetchLookAhead)
                 }
                 try await location.current(variables: variables.currentVariables)?.writeXlsx(into: sheet, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                if remainingSections == 0 {
+                    location.releaseCache()
+                }
             }
             prefetchDone = true
         }
         if variables.minutely15Variables != nil {
+            remainingSections -= 1
             for (i, location) in results.enumerated() {
                 if !prefetchDone, prefetchLookAhead < results.count - i {
                     try await prefetchLocation(at: i + prefetchLookAhead)
                 }
                 try await location.minutely15(variables: variables.minutely15Variables)?.writeXlsx(into: sheet, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                if remainingSections == 0 {
+                    location.releaseCache()
+                }
             }
             prefetchDone = true
         }
         if variables.hourlyVariables != nil {
+            remainingSections -= 1
             for (i, location) in results.enumerated() {
                 if !prefetchDone, prefetchLookAhead < results.count - i {
                     try await prefetchLocation(at: i + prefetchLookAhead)
                 }
                 try await location.hourly(variables: variables.hourlyVariables)?.writeXlsx(into: sheet, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                if remainingSections == 0 {
+                    location.releaseCache()
+                }
             }
             prefetchDone = true
         }
         if variables.dailyVariables != nil {
+            remainingSections -= 1
             for (i, location) in results.enumerated() {
                 if !prefetchDone, prefetchLookAhead < results.count - i {
                     try await prefetchLocation(at: i + prefetchLookAhead)
                 }
                 try await location.daily(variables: variables.dailyVariables)?.writeXlsx(into: sheet, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                if remainingSections == 0 {
+                    location.releaseCache()
+                }
             }
             prefetchDone = true
         }
         if variables.weeklyVariables != nil {
+            remainingSections -= 1
             for (i, location) in results.enumerated() {
                 if !prefetchDone, prefetchLookAhead < results.count - i {
                     try await prefetchLocation(at: i + prefetchLookAhead)
                 }
                 try await location.weekly(variables: variables.weeklyVariables)?.writeXlsx(into: sheet, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                if remainingSections == 0 {
+                    location.releaseCache()
+                }
             }
             prefetchDone = true
         }
         if variables.monthlyVariables != nil {
+            remainingSections -= 1
             for (i, location) in results.enumerated() {
                 if !prefetchDone, prefetchLookAhead < results.count - i {
                     try await prefetchLocation(at: i + prefetchLookAhead)
                 }
                 try await location.monthly(variables: variables.monthlyVariables)?.writeXlsx(into: sheet, utc_offset_seconds: location.utc_offset_seconds, location_id: multiLocation ? location.locationId : nil)
+                if remainingSections == 0 {
+                    location.releaseCache()
+                }
             }
             prefetchDone = true
         }

@@ -23,6 +23,9 @@ protocol GenericReaderProtocol: GenericReaderBaseProtocol {
 
     func get(variable: MixingVar, time: TimerangeDtAndSettings) async throws -> DataAndUnit
     func prefetchData(variable: MixingVar, time: TimerangeDtAndSettings) async throws
+
+    /// Free data cached by this reader. Later reads load it again
+    func releaseCache()
 }
 
 protocol GenericReaderOptionalProtocol<VariableOpt>: GenericReaderBaseProtocol {
@@ -30,9 +33,18 @@ protocol GenericReaderOptionalProtocol<VariableOpt>: GenericReaderBaseProtocol {
 
     func get(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> DataAndUnit?
     func prefetchData(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> Bool
+
+    /// Free data cached by this reader. Later reads load it again
+    func releaseCache()
+}
+
+extension GenericReaderOptionalProtocol {
+    func releaseCache() {}
 }
 
 extension GenericReaderProtocol {
+    func releaseCache() {}
+
     /// Try to initialise a given variable from a string
     static func variableFromString(_ string: String) -> MixingVar? {
         guard let variable = MixingVar(rawValue: string) else {
@@ -53,6 +65,22 @@ struct TimerangeDtAndSettings: Hashable  {
     let ensembleMemberLevel: Int
 
     let previousDay: Int
+
+    /// Combine the cached read settings once. Equality still compares every field.
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(hashInput)
+    }
+
+    var hashInput: Int {
+        let start = time.range.lowerBound.timeIntervalSince1970
+        let end = time.range.upperBound.timeIntervalSince1970
+        let members = ensembleMember &+ (ensembleMemberLevel &<< 16) &+ (previousDay &<< 32)
+        // A large odd multiplier separates nearby ranges whose bounds move in whole time steps.
+        return start
+            &+ (end &* 0x1e37_79b9_7f4a_7c15)
+            &+ (time.dtSeconds &* 131)
+            &+ (members &<< 20)
+    }
 
     var dtSeconds: Int {
         time.dtSeconds
@@ -239,7 +267,8 @@ extension TimerangeDt {
         switch interpolation {
         case .linear, .linearDegrees, .hermite:
             return self.with(dtSeconds: modelDt)
-        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged, .backwards_sum, .backwards_max, .backwards:
+        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged,
+             .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged, .backwards_sum, .backwards_max, .backwards:
             // Need to read previous timesteps to sum/average the correct value
             let steps = dtSeconds / modelDt
             let backSeconds = -1 * modelDt * (steps - 1)
@@ -249,8 +278,17 @@ extension TimerangeDt {
 
     /// Adjust time for interpolation. E.g. Reads a bit more data for hermite interpolation
     func forInterpolationTo(modelDt: Int, interpolation: ReaderInterpolation) -> TimerangeDt {
-        let start = range.lowerBound.floor(toNearest: modelDt).add(-1 * modelDt * (interpolation.padding - 1))
-        let end = range.upperBound.ceil(toNearest: modelDt).add(modelDt * (interpolation.padding))
+        // Solar Hermite interpolation aligns the centres of the source and target intervals.
+        let shift: Int
+        switch interpolation {
+        case .solar_backwards_averaged, .solar_backwards_missing_not_averaged,
+             .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged:
+            shift = modelDt / 2 - dtSeconds / 2
+        default:
+            shift = 0
+        }
+        let start = range.lowerBound.add(shift).floor(toNearest: modelDt).add(-modelDt * (interpolation.padding - 1))
+        let end = range.upperBound.add(shift).ceil(toNearest: modelDt).add(modelDt * interpolation.padding)
         return TimerangeDt(start: start, to: end, dtSeconds: modelDt)
     }
 }

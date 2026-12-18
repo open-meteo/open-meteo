@@ -11,7 +11,9 @@ extension Array where Element == Float {
         case .hermite(let bounds):
             return interpolateHermite(timeOld: timeOld, timeNew: timeNew, scalefactor: scalefactor, bounds: bounds)
         case .solar_backwards_averaged, .solar_backwards_missing_not_averaged:
-            return interpolateSolarBackwards(timeOld: timeOld, timeNew: timeNew, latitude: latitude, longitude: longitude, scalefactor: scalefactor)
+            return interpolateSolarBackwards(timeOld: timeOld, timeNew: timeNew, latitude: latitude, longitude: longitude, scalefactor: scalefactor, direct: false)
+        case .solar_direct_backwards_averaged, .solar_direct_backwards_missing_not_averaged:
+            return interpolateSolarBackwards(timeOld: timeOld, timeNew: timeNew, latitude: latitude, longitude: longitude, scalefactor: scalefactor, direct: true)
         case .backwards_sum:
             return backwardsSum(timeOld: timeOld, timeNew: timeNew)
         case .backwards, .backwards_max:
@@ -19,56 +21,75 @@ extension Array where Element == Float {
         }
     }
 
-    func interpolateSolarBackwards(timeOld timeLow: TimerangeDt, timeNew time: TimerangeDt, latitude: Float, longitude: Float, scalefactor: Float) -> [Float] {
-        /// Like regular hermite, but interpolated via clearsky index kt derived with solar factor
-        let position = RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: longitude, dx: 1, dy: 1)
-        let solarLow = Zensun.calculateRadiationBackwardsAveraged(grid: position, locationRange: 0..<1, timerange: timeLow).data
-        let solar = Zensun.calculateRadiationBackwardsAveraged(grid: position, locationRange: 0..<1, timerange: time).data
-
+    func interpolateSolarBackwards(timeOld timeLow: TimerangeDt, timeNew time: TimerangeDt, latitude: Float, longitude: Float, scalefactor: Float, direct: Bool) -> [Float] {
+        // Interpolate the clearness index at the midpoints of the averaging intervals.
+        let location = Zensun.SolarIntegral.Location(latitude: latitude, longitude: longitude)
         let dt = time.dtSeconds
         let dtOld = timeLow.dtSeconds
         let tStart = timeLow.range.lowerBound.timeIntervalSince1970
-        
-        /// Make sure solar radiation does not exceed 95% extraterrestrial radiation.
-        let radLimit = Zensun.solarConstant * 0.95
 
-        /// At low solar inclination angles (less than 5 watts), reuse clearness factors from other timesteps
-        let radMinium = 5 / Zensun.solarConstant
+        let sourceCount = Swift.min(count, timeLow.count)
+        let lastOffset = (sourceCount - 1) * dtOld
+        let midpointShift = dtOld / 2 - dt / 2
+        var nextSource = 0
+        var cachedA = Float.nan, cachedB = Float.nan, cachedC = Float.nan, cachedD = Float.nan
+        return time.map { t in
+            // The first source interval starts one full step before its timestamp.
+            // Inside the outer half-intervals, hold the nearest clearness index
+            // constant while the target solar factor continues to change.
+            let offset = t.timeIntervalSince1970 - tStart
+            guard offset >= dt - dtOld, offset <= lastOffset else { return .nan }
+            let midpoint = Swift.min(Swift.max(offset + midpointShift, 0), lastOffset)
+            let (indexB, fraction) = midpoint.moduloFraction(dtOld)
+            let indexC = Swift.min(indexB + 1, sourceCount - 1)
 
-        return time.enumerated().map { i, t in
-            // time need to be shifted by dtOld/2 because those are averages over time
-            let (index, fraction) = (t.timeIntervalSince1970 - tStart + dtOld - dt - dtOld / 2 + dt / 2).moduloFraction(dtOld)
-            if index < 0 {
+            // A missing neighbour only invalidates output intervals that overlap it.
+            let boundary = indexB * dtOld
+            if (self[indexB].isNaN && offset - dt < boundary)
+                || (self[indexC].isNaN && offset > boundary) {
                 return .nan
             }
+            let target = Zensun.SolarIntegral.ClearSkyStep(t, dtSeconds: dt)
+            let geometry = Zensun.SolarIntegral(location: location, step: target.step)
+            let solar = geometry.clearSkyIntegral(direct: direct) / target.denominator
+            guard solar > 0 else { return 0 }
 
-            let indexB = Swift.max(index, 0)
-            let indexA = Swift.max(index - 1, 0)
-            let indexC = Swift.min(index + 1, self.count - 1)
-            let indexD = Swift.min(index + 2, self.count - 1)
-
-            if self[indexB].isNaN {
-                return .nan
+            // Roll the four Hermite samples forward, skipping unused intervals after night.
+            // Keep D at the last source value when the window extends past the series.
+            nextSource = Swift.max(nextSource, indexB - 1)
+            while nextSource <= indexB + 2 {
+                cachedA = cachedB
+                cachedB = cachedC
+                cachedC = cachedD
+                if nextSource < sourceCount {
+                    let timestamp = timeLow.range.lowerBound.add(nextSource * dtOld)
+                    let factor = Zensun.SolarIntegral.ClearSkyStep(timestamp, dtSeconds: dtOld).factor(at: location, direct: direct)
+                    cachedD = Zensun.SolarIntegral.clearnessIndex(self[nextSource], factor: factor)
+                }
+                nextSource += 1
             }
-            if solar[i] == 0 {
-                return 0 // Night
+
+            // Fill missing neighbours only in the current window.
+            var ktA = indexB == 0 ? cachedB : cachedA
+            var ktB = cachedB
+            var ktC = cachedC
+            var ktD = cachedD
+            // In deep winter even noon can be too dim to normalize any of the four
+            // samples. Keep the overlapping source means without dividing by a tiny profile.
+            if ktA.isNaN, ktB.isNaN, ktC.isNaN, ktD.isNaN {
+                let mean: Float
+                if offset <= boundary {
+                    mean = self[indexB]
+                } else if offset - dt >= boundary {
+                    mean = self[indexC]
+                } else {
+                    let fraction = Float(offset - boundary) / Float(dt)
+                    mean = self[indexB] * (1 - fraction) + self[indexC] * fraction
+                }
+                guard mean > 0 else { return 0 }
+                let limit = geometry.horizontalLimit(denominator: target.denominator)
+                return roundf(Swift.min(mean, limit) * scalefactor) / scalefactor
             }
-
-            let A = self[indexA]
-            let B = self[indexB]
-            let C = self[indexC]
-            let D = self[indexD]
-
-            let solA = solarLow[indexA]
-            let solB = solarLow[indexB]
-            let solC = solarLow[indexC]
-            let solD = solarLow[indexD]
-
-            var ktA = solA <= radMinium ? .nan : Swift.min(A / solA, radLimit)
-            var ktB = solB <= radMinium ? .nan : Swift.min(B / solB, radLimit)
-            var ktC = solC <= radMinium ? .nan : Swift.min(C / solC, radLimit)
-            var ktD = solD <= radMinium ? .nan : Swift.min(D / solD, radLimit)
-
             if ktA.isNaN {
                 ktA = !ktB.isNaN ? ktB : !ktC.isNaN ? ktC : ktD
             }
@@ -82,24 +103,16 @@ extension Array where Element == Float {
                 ktD = !ktC.isNaN ? ktC : !ktB.isNaN ? ktB : ktA
             }
 
-            // no interpolation
-            // return (fraction < 0.5 ? ktB : ktC) * solar[i]
-
-            // linear interpolation
-            // return (ktB * (1-fraction) + ktC * fraction) * solar[i]
-
-            let a = -ktA / 2.0 + (3.0 * ktB) / 2.0 - (3.0 * ktC) / 2.0 + ktD / 2.0
-            let b = ktA - (5.0 * ktB) / 2.0 + 2.0 * ktC - ktD / 2.0
-            let c = -ktA / 2.0 + ktC / 2.0
-            let d = ktB
-            let h = (a * fraction * fraction * fraction + b * fraction * fraction + c * fraction + d) * solar[i]
-            if h < 0 && B >= 0 && C >= 0 {
-                /// Derivatives may trigger negative radiation, if values drop to fast. Fallback to linear interpolation
-                let linear = (ktB * (1 - fraction) + ktC * fraction) * solar[i]
-                return roundf(linear * scalefactor) / scalefactor
+            // A sharp cloud transition outside this interval can pull the cubic
+            // beyond either endpoint. Bound clearness before applying solar geometry.
+            let cubic = Interpolations.hermite(A: ktA, B: ktB, C: ktC, D: ktD, fraction: fraction)
+            let kt = Swift.min(Swift.max(cubic, Swift.min(ktB, ktC)), Swift.max(ktB, ktC))
+            var radiation = kt * solar
+            // Both clear-sky profiles are bounded by the geometric projection.
+            if kt > Zensun.solarConstant {
+                radiation = Swift.min(radiation, geometry.horizontalLimit(denominator: target.denominator))
             }
-            /// adjust it to scalefactor, otherwise interpolated values show more level of detail
-            return roundf(h * scalefactor) / scalefactor
+            return roundf(radiation * scalefactor) / scalefactor
         }
     }
 
@@ -130,7 +143,7 @@ extension Array where Element == Float {
             let index = t.timeIntervalSince1970 / timeLow.dtSeconds - timeLow.range.lowerBound.timeIntervalSince1970 / timeLow.dtSeconds
             let fraction = Float(t.timeIntervalSince1970 % timeLow.dtSeconds) / Float(timeLow.dtSeconds)
             let A = self[index]
-            let B = index + 1 >= self.count ? A : self[index + 1]
+            let B = fraction == 0 || index + 1 >= self.count ? A : self[index + 1]
             let A2 = (abs(B - A) > 180 && A < B) ? A + 360 : A
             let B2 = (abs(B - A) > 180 && A > B) ? B + 360 : B
             let h = A2 * (1 - fraction) + B2 * fraction
@@ -145,7 +158,7 @@ extension Array where Element == Float {
             let index = t.timeIntervalSince1970 / timeLow.dtSeconds - timeLow.range.lowerBound.timeIntervalSince1970 / timeLow.dtSeconds
             let fraction = Float(t.timeIntervalSince1970 % timeLow.dtSeconds) / Float(timeLow.dtSeconds)
             let A = self[index]
-            let B = index + 1 >= self.count ? A : self[index + 1]
+            let B = fraction == 0 || index + 1 >= self.count ? A : self[index + 1]
             let h = A * (1 - fraction) + B * fraction
             /// adjust it to scalefactor, otherwise interpolated values show more level of detail
             return roundf(h * scalefactor) / scalefactor
@@ -158,14 +171,12 @@ extension Array where Element == Float {
             let fraction = Float(t.timeIntervalSince1970 % timeLow.dtSeconds) / Float(timeLow.dtSeconds)
 
             let B = self[index]
+            // Only the outer slope samples may be missing between two source times.
+            let C = index + 1 < count ? self[index + 1] : .nan
+            if fraction != 0 && C.isNaN { return .nan }
             let A = index - 1 < 0 ? B : self[index - 1].isNaN ? B : self[index - 1]
-            let C = index + 1 >= self.count ? B : self[index + 1].isNaN ? B : self[index + 1]
             let D = index + 2 >= self.count ? C : self[index + 2].isNaN ? B : self[index + 2]
-            let a = -A / 2.0 + (3.0 * B) / 2.0 - (3.0 * C) / 2.0 + D / 2.0
-            let b = A - (5.0 * B) / 2.0 + 2.0 * C - D / 2.0
-            let c = -A / 2.0 + C / 2.0
-            let d = B
-            let h = a * fraction * fraction * fraction + b * fraction * fraction + c * fraction + d
+            let h = Interpolations.hermite(A: A, B: B, C: C, D: D, fraction: fraction)
             /// adjust it to scalefactor, otherwise interpolated values show more level of detail
             let hScaled = roundf(h * scalefactor) / scalefactor
             if let bounds = bounds {

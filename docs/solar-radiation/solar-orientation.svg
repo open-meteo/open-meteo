@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="430" viewBox="0 0 900 430" role="img" aria-labelledby="title desc">
+  <title id="title">Solar panel tilt and azimuth</title>
+  <desc id="desc">Side and overhead views of a fixed panel tilted 35 degrees above horizontal and facing south. Open-Meteo measures azimuth from south at zero degrees. East is minus 90, west plus 90 and north plus or minus 180 degrees.</desc>
+  <rect width="900" height="430" rx="12" fill="#f4f8fb"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#132f47">
+    <text x="25" y="38" font-size="26" font-weight="700">Solar panel tilt and azimuth</text>
+    <rect x="18" y="57" width="424" height="292" rx="10" fill="white"/>
+    <rect x="458" y="57" width="424" height="292" rx="10" fill="white"/>
+    <g font-size="19" font-weight="700">
+      <text x="38" y="87">Tilt · Side view</text>
+      <text x="478" y="87">Azimuth · Top view</text>
+    </g>
+
+    <!-- The lower edge is the origin of the tilt angle. -->
+    <g transform="translate(355 290)">
+      <path d="M-280 0V-163" stroke="#93aabb" stroke-width="2" stroke-dasharray="5 5"/>
+      <path d="M-310 0H48" stroke="#415c70" stroke-width="2"/>
+      <path d="M0 0H-91A91 91 0 0 1 -74.54 -52.20Z" fill="#ffefbf"/>
+      <path d="M-91 0A91 91 0 0 1 -74.54 -52.20" stroke="#b65b00" stroke-width="3" fill="none"/>
+      <text x="-65" y="-11" font-size="18" font-weight="700" fill="#954600">35°</text>
+      <path d="M-176 -123V0M-206 0H-146" stroke="#7590a3" stroke-width="7" fill="none"/>
+      <g transform="rotate(35)">
+        <rect x="-280" y="-13" width="280" height="13" rx="2" fill="#2056bd" stroke="#132f47" stroke-width="2"/>
+        <path d="M-245 -12V-1M-210 -12V-1M-175 -12V-1M-140 -12V-1M-105 -12V-1M-70 -12V-1M-35 -12V-1" stroke="#bcd7fc" stroke-width="2"/>
+        <path d="M-140 -18V-79" stroke="#007767" stroke-width="4"/>
+        <path d="M-140 -90L-148 -74H-132Z" fill="#007767"/>
+      </g>
+    </g>
+    <g font-size="16" fill="#415c70">
+      <text x="48" y="117">90° vertical</text>
+      <text x="48" y="321">0° horizontal</text>
+      <text x="310" y="146" fill="#007767" font-weight="700">Front</text>
+      <text x="306" y="321" fill="#007767" font-weight="700">South →</text>
+    </g>
+
+    <!-- The arrow shows the horizontal direction of the panel normal. -->
+    <g transform="translate(670 218)">
+      <circle r="87" fill="#f4f8fb" stroke="#b7cbd9" stroke-width="2"/>
+      <path d="M-96 0H96M0 -96V96" stroke="#93aabb" stroke-width="2" stroke-dasharray="5 4"/>
+      <path d="M-61.5 -61.5l9 9M61.5 -61.5l-9 9M-61.5 61.5l9 -9M61.5 61.5l-9 -9" stroke="#93aabb" stroke-width="2"/>
+      <rect x="-53" y="-32" width="106" height="55" rx="3" fill="#2056bd" stroke="#132f47" stroke-width="3"/>
+      <path d="M-35 -31V22M-17.5 -31V22M0 -31V22M17.5 -31V22M35 -31V22M-52 -14H52M-52 4H52" stroke="#bcd7fc" stroke-width="1.5"/>
+      <path d="M0 29V82" stroke="#007767" stroke-width="5"/>
+      <path d="M0 94L-10 75H10Z" fill="#007767"/>
+      <g text-anchor="middle" font-size="16" font-weight="700">
+        <text y="-102">North ±180°</text>
+        <text x="-145" y="5">West +90°</text>
+        <text x="145" y="5">East −90°</text>
+        <text y="116" fill="#007767" font-size="18">South 0°</text>
+      </g>
+    </g>
+
+    <rect x="18" y="363" width="864" height="50" rx="8" fill="#ffefbf"/>
+    <text x="38" y="395" font-size="18" font-weight="700">Fixed panel facing south</text>
+    <text x="855" y="395" text-anchor="end" font-family="Menlo, Consolas, monospace" font-size="17">tilt=35&amp;azimuth=0</text>
+  </g>
+</svg>
