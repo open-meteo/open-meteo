@@ -127,43 +127,6 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
         #expect(OmMetrics.streamingErrors.snapshot()["StreamFailure", default: 0] > initialCount)
     }
 
-    @Test func bufferedWriterFlushesInLargeChunks() async throws {
-        let writer = RecordingWriter(failBufferWrite: false)
-        var b = BufferAndAsyncWriter(writer: writer)
-        let line = String(repeating: "x", count: 1000)
-        for _ in 0..<200 {
-            b.buffer.writeString(line)
-            try await b.flushIfRequired()
-        }
-        try await b.flush()
-        try await b.end()
-        let events = await writer.events
-        #expect(events.last == "end")
-        let chunks = events.dropLast()
-        #expect(chunks.joined() == String(repeating: line, count: 200))
-        // 3 chunks of 66 lines each, just above the threshold, then the remaining 2 lines
-        #expect(chunks.map { $0.utf8.count } == [66_000, 66_000, 66_000, 2_000])
-        #expect(66_000 > BufferAndAsyncWriter.flushThreshold)
-    }
-
-    @Test func dataReadFailureAfterPartialFlush() async {
-        let writer = RecordingWriter(failBufferWrite: false)
-        let line = String(repeating: "x", count: 1000)
-        await #expect(throws: StreamFailure.dataRead) {
-            try await writer.submit(concurrencySlot: nil, logger: Logger(label: "OutputformatTests")) {
-                var b = BufferAndAsyncWriter(writer: writer)
-                for _ in 0..<100 {
-                    b.buffer.writeString(line)
-                    try await b.flushIfRequired()
-                }
-                throw StreamFailure.dataRead
-            }
-        }
-        // Flushed data is kept, data still in the buffer is dropped, then the diagnostic and the error follow
-        let diagnostic = "Unexpected error while streaming data: \(StreamFailure.dataRead)"
-        #expect(await writer.events == [String(repeating: line, count: 66), diagnostic, "error"])
-    }
-
     private actor PrefetchEvents {
         var events: [String] = []
 

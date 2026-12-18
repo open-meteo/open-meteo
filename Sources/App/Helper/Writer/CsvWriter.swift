@@ -3,7 +3,7 @@ import Vapor
 
 
 extension ForecastapiResult {
-    /// Streaming CSV format. Once 64 KB of text is accumulated, flush to next handler -> response compressor
+    /// Streaming CSV format. Once 16 KB of text is accumulated, flush to next handler -> response compressor
     func toCsvResponse(concurrencySlot: Int?, withLocationHeader: Bool = true, prefetchLookAhead: Int = OpenMeteo.prefetchLookAhead, logger: Logger) throws -> Response {
         let response = Response(body: .init(asyncStream: { writer in
             try await writer.submit(concurrencySlot: concurrencySlot, logger: logger) {

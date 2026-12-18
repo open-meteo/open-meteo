@@ -27,7 +27,7 @@ extension AsyncBodyStreamWriter {
 extension ForecastapiResult {
     /**
      Stream a potentially very large resultset to the client. The JSON file could easily be 20 MB.
-     Instead of generating a massive string in memory, the response is flushed every time the buffer exceeds 64 KB.
+     Instead of generating a massive string in memory, the response is flushed every time the buffer exceeds 16 KB.
      Memory footprint is therefore much smaller and fits better into L2/L3 caches.
      Additionally code is fully async, to not block the a thread for almost a second to generate a JSON response...
      */
