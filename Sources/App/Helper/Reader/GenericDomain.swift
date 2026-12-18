@@ -73,16 +73,7 @@ extension GenericDomain {
         guard let domainRegistryStatic else {
             return nil
         }
-        switch type {
-        case .soilType:
-            return try? await OmFileSystemManager.instance.get(
-                file: OmFileType.staticFile(domain: domainRegistryStatic, variable: "soil_type", chunk: nil)
-            )?.reader
-        case .elevation:
-            return try? await OmFileSystemManager.instance.get(
-                file: OmFileType.staticFile(domain: domainRegistryStatic, variable: "HSURF", chunk: nil)
-            )?.reader
-        }
+        return await OmFileSystemManager.instance.getStaticFile(domain: domainRegistryStatic, type: type)
     }
 
     /// Meta JSON for time-series data
