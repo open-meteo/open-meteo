@@ -1,6 +1,7 @@
 import Vapor
 import SwiftNetCDF
 import AsyncHTTPClient
+import OmFileIO
 
 /**
  Satellite solar radiation from DWD open-data server
@@ -83,13 +84,12 @@ struct DwdSisDownloader: AsyncCommand {
 
     /// Extract compressed EA v4 products from the Apache directory listing. A set is
     /// used because every filename occurs both in the link target and as link text.
-    static func availableRuns(in html: String, filePrefix: String) -> Set<Timestamp> {
-        let marker = "\(filePrefix)"
+    static func availableRuns(in html: String, filePrefix: StaticString) -> Set<Timestamp> {
         let suffix = "EAv4.nc.bz2"
         var runs = Set<Timestamp>()
         var searchStart = html.startIndex
 
-        while let markerRange = html.range(of: marker, range: searchStart..<html.endIndex) {
+        while let markerRange = html.rangeFast(of: filePrefix, from: searchStart) {
             let timestampStart = markerRange.upperBound
             guard let timestampEnd = html.index(timestampStart, offsetBy: 12, limitedBy: html.endIndex) else {
                 break

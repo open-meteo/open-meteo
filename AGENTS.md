@@ -4,6 +4,7 @@
 - Prefer `~Copyable` for uniquely owned resources. Use `borrowing` for reads, `consuming` for ownership transfers, and `inout` for in-place updates.
 - Prefer `Span`, `RawSpan`, or slices for temporary views. Reuse uniquely owned buffers to avoid copy-on-write allocations.
 - Prefer concrete types and generics over `any` existentials in hot paths.
+- Avoid strings and interpolation where feasible. Prefer `rangeFast(of:)` over `range(of:)` for exact UTF-8 matches.
 - Use `StringEnumHashable` for String-backed enums with 1–2 byte tags and `SingleCaseStringEnumHashable` for single-case enums. Otherwise, implement `hash(into:)` if the default hashes a string `rawValue`.
 - Use `@inline(__always)` sparingly. Benchmark performance changes in release builds.
 

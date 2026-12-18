@@ -80,7 +80,7 @@ public enum S3List {
             allDirectories.append(contentsOf: directories)
 
             // Check if more files are available
-            if body.contains("<IsTruncated>true</IsTruncated>"),
+            if body.rangeFast(of: "<IsTruncated>true</IsTruncated>") != nil,
                 let token = body.xmlFirst("NextContinuationToken") {
                 continuation = String(token)
             } else {

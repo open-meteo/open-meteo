@@ -327,7 +327,7 @@ public struct AWSSigner {
         private static let rootPath: Substring = "/"[...]
 
         init?(url: String) {
-            guard let schemeSeparator = url.range(of: "://") else {
+            guard let schemeSeparator = url.rangeFast(of: "://") else {
                 return nil
             }
 

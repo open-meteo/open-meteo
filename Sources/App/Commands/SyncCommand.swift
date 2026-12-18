@@ -403,9 +403,9 @@ struct SyncCommand: AsyncCommand {
                 fatalError("could not get variable from string")
             }
             let variable = remoteDirectory[remoteDirectory.index(after: variablePos)..<remoteDirectory.index(before: remoteDirectory.endIndex)]
-            let isPreviousDay = variable.contains("_previous_day")
-            let isPressureLevel = variable.contains("hPa")
-            let isSurface = !isPressureLevel && !variable.contains("_previous_day")
+            let isPreviousDay = remoteDirectory.rangeFast(of: "_previous_day", from: variable.startIndex) != nil
+            let isPressureLevel = remoteDirectory.rangeFast(of: "hPa", from: variable.startIndex) != nil
+            let isSurface = !isPressureLevel && !isPreviousDay
             let wholeDirectory = downloadAllVariables ||
                     (downloadAllButPressureOncePerDay && (!isPressureLevel || downloadPressureNow)) ||
                     (downloadAllPressureLevel && isPressureLevel) ||

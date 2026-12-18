@@ -122,6 +122,22 @@ import Testing
         #expect(count > 50)
     }
 
+    @Test func previousDaySuffix() {
+        #expect(VariableAndPreviousDay(rawValue: "wind_speed_10m_previous_day+12") == VariableAndPreviousDay(.wind_speed_10m, 12))
+        #expect(VariableAndPreviousDay(rawValue: "temperature_2m_previous_day-1")?.previousDay == -1)
+        #expect(VariableAndPreviousDay(rawValue: "temperature_2m_previous_day") == nil)
+        #expect(VariableAndPreviousDay(rawValue: "temperature_2m_previous_day1x") == nil)
+        #expect(VariableAndPreviousDay(rawValue: "unknown_previous_day1") == nil)
+    }
+
+    @Test func fullRunVariableSelection() {
+        #expect(FullRunsVariables.includes("temperature_850hPa"))
+        #expect(!FullRunsVariables.includes("temperature_800hPa"))
+        #expect(FullRunsVariables.includes("wind_speed_200m"))
+        #expect(!FullRunsVariables.includes("wind_speed_201m"))
+        #expect(FullRunsVariables.includes("pressure_msl"))
+    }
+
     @Test func forecastVariableParsing() {
         guard case .surface(let surface) = ForecastVariable(rawValue: "temperature_2m") else {
             Issue.record("temperature_2m is not a surface variable")
