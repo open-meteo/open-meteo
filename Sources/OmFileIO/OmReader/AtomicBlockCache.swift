@@ -244,6 +244,64 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
         }
     }
 
+    /// A prefetch skips page advice for cached blocks that were accessed within this many seconds: their pages were advised or read recently.
+    static var prefetchAdviceIntervalSeconds: UInt { 60 }
+
+    /// Look up blocks for a prefetch. Returns nil unless all keys are available sequentially, and whether every block was accessed within
+    /// `prefetchAdviceIntervalSeconds`. Recently accessed blocks are returned without updating the LUT, so repeated prefetches neither
+    /// write the LUT nor count as accesses, and they are advised again one interval after the last real access. Stale blocks are refreshed
+    /// like a read. A partial hit does not refresh the blocks it found.
+    func getForPrefetch(key: UInt64, count: UInt64) -> (buffer: UnsafeRawBufferPointer, recentlyAccessed: Bool)? {
+        let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
+        let recentSince = (time &- Self.prefetchAdviceIntervalSeconds * 1_000_000_000) & Self.timestampMask
+        let blockCount = blockCount
+        return data.withMutableUnsafeBytes { bytes -> (buffer: UnsafeRawBufferPointer, recentlyAccessed: Bool)? in
+            let entries = bytes.assumingMemoryBound(to: Atomic<WordPair>.self)
+            // Same probing as `get`, but read-only until all blocks are found
+            outer: for lookAhead: UInt64 in 0..<1024 {
+                let slot = Int((key &+ lookAhead) % UInt64(blockCount))
+                if slot + Int(count) > blockCount {
+                    continue
+                }
+                var isRecent = true
+                for i in 0..<Int(count) {
+                    let entry = entries[slot + i].load(ordering: .acquiring)
+                    guard entry.first == UInt(key &+ UInt64(i)) && entry.second & 0x1 == 1 else {
+                        continue outer
+                    }
+                    isRecent = isRecent && (entry.second & Self.timestampMask) >= recentSince
+                }
+                let dest = bytes.baseAddress?.advanced(by: blockCount * MemoryLayout<WordPair>.size + blockSize * slot)
+                let buffer = UnsafeRawBufferPointer(start: dest, count: blockSize * Int(count))
+                guard !isRecent else {
+                    return (buffer, true)
+                }
+                // Refresh like a read. Of concurrent callers, only those that move a block from stale to fresh advise it.
+                var refreshedStale = false
+                for i in 0..<Int(count) {
+                    while true {
+                        let entry = entries[slot + i].load(ordering: .acquiring)
+                        guard entry.first == UInt(key &+ UInt64(i)) && entry.second & 0x1 == 1 else {
+                            return nil // Replaced meanwhile
+                        }
+                        guard (entry.second & Self.timestampMask) < recentSince else {
+                            break // Already fresh, possibly refreshed by a concurrent caller
+                        }
+                        let counter = min((entry.second & Self.accessCountMask) + 2, Self.accessCountMask)
+                        let refreshed = WordPair(first: entry.first, second: (time & Self.timestampMask) | counter | 1)
+                        guard entries[slot + i].compareExchange(expected: entry, desired: refreshed, ordering: .acquiring).exchanged else {
+                            continue
+                        }
+                        refreshedStale = true
+                        break
+                    }
+                }
+                return (buffer, !refreshedStale)
+            }
+            return nil
+        }
+    }
+
     /// Return if all keys are available sequentially in the cache
     func get(key: UInt64, count: UInt64) -> UnsafeRawBufferPointer? {
         let time = UInt(Date().timeIntervalSince1970 * 1_000_000_000)
