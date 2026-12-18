@@ -26,7 +26,7 @@ workflows:
         - 'docker/metadata-action@v6.2.0'
         - 'docker/setup-buildx-action@v4.4.1'
     '.github/workflows/release-please.yml':
-        - 'googleapis/release-please-action@v5.0.1'
+        - 'googleapis/release-please-action@v5.0.3'
     '.github/workflows/semantic-pr-check.yml':
         - 'amannn/action-semantic-pull-request@v6.1.4'
     '.github/workflows/test.yml':
@@ -88,8 +88,8 @@ dependencies:
         commit: 'sha1-f87e5991a6d7451dcb8d9637bfbc97413f497069'
         owner_id: 5429470
         repo_id: 288485773
-    'googleapis/release-please-action@v5.0.1':
-        ref: 'v5.0.1'
-        commit: 'sha1-21a2b05a5faf3c5fea4996318c611f7d506ce848'
+    'googleapis/release-please-action@v5.0.3':
+        ref: 'v5.0.3'
+        commit: 'sha1-551209b7dd10cb61b2fbcdce28aa097d1e689759'
         owner_id: 16785467
         repo_id: 262236530
