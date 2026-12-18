@@ -17,13 +17,36 @@ enum OpenMeteo {
         return value
     }()
 
-    /// Number of locations to prefetch ahead while writing API responses. Zero disables prefetching.
-    static let prefetchLookAhead: Int = {
-        guard let value = Int(Environment.get("PREFETCH_LOOK_AHEAD") ?? "3"), value >= 0 else {
+    /// Explicit override for `PREFETCH_LOOK_AHEAD`, or `nil` when unset.
+    static let prefetchLookAheadOverride: Int? = {
+        guard let raw = Environment.get("PREFETCH_LOOK_AHEAD") else {
+            return nil
+        }
+        guard let value = Int(raw), value >= 0 else {
             fatalError("PREFETCH_LOOK_AHEAD must be a non-negative integer")
         }
         return value
     }()
+
+    /// Number of locations to prefetch ahead while writing API responses. Zero disables prefetching.
+    static let prefetchLookAhead: Int = prefetchLookAheadOverride ?? 3
+
+    /// Resolve location look-ahead for a request weight.
+    /// Explicit `PREFETCH_LOOK_AHEAD` always applies; remote backends default to 3;
+    /// local-only servers default to prefetching low-weight queries (`weight < 10`).
+    static func prefetchLookAhead(
+        forWeight weight: Float,
+        hasRemoteData: Bool = remoteDataDirectory != nil,
+        override: Int? = prefetchLookAheadOverride
+    ) -> Int {
+        if let override {
+            return override
+        }
+        if hasRemoteData {
+            return 3
+        }
+        return weight < 10 ? 3 : 0
+    }
 
     /// Only preload blocks accessed within this many seconds. Zero disables preloading.
     static let remoteDataPreloadMaxAgeSeconds: UInt = {
