@@ -24,18 +24,18 @@ extension AsyncBodyStreamWriter {
     }
 }
 
-extension ForecastapiResult {
+extension ForecastStream {
     /**
      Stream a potentially very large resultset to the client. The JSON file could easily be 20 MB.
      Instead of generating a massive string in memory, the response is flushed every time the buffer exceeds 16 KB.
      Memory footprint is therefore much smaller and fits better into L2/L3 caches.
      Additionally code is fully async, to not block the a thread for almost a second to generate a JSON response...
      */
-    func toJsonResponse(fixedGenerationTime: Double?, concurrencySlot: Int?, prefetchLookAhead: Int = OpenMeteo.prefetchLookAhead, logger: Logger) throws -> Response {
+    func toJsonResponse(fixedGenerationTime: Double?, concurrencySlot: Int?, logger: Logger) throws -> Response {
         // First excution outside stream, to capture potential errors better
         // var first = try self.first?()
-        let response = Response(body: .init(asyncStream: { writer in
-            try await writer.submit(concurrencySlot: concurrencySlot, logger: logger) {
+        let response = Response(body: .init(asyncStream: { [self] writer in
+            try await writer.submit(concurrencySlot: concurrencySlot, logger: logger) { [self] in
                 var b = BufferAndAsyncWriter(writer: writer)
                 /// For multiple locations, create an array of results
                 let isMultiPoint = results.count > 1
@@ -46,15 +46,13 @@ extension ForecastapiResult {
                     try await first.streamJsonResponse(to: &b)
                 }
                 first = nil*/
-                for (i, location) in results.enumerated() {
-                    if prefetchLookAhead > 0, prefetchLookAhead < results.count - i {
-                        try await prefetchLocation(at: i + prefetchLookAhead)
-                    }
+                for i in results.indices {
+                    let location = try await self.location(at: i)
                     if i != 0 {
                         b.buffer.writeString(",")
                     }
                     try await location.streamJsonResponse(to: &b, timeformat: timeformat, variables: variables, fixedGenerationTime: fixedGenerationTime)
-                    location.releaseCache()
+                    release(i)
                 }
                 if isMultiPoint {
                     b.buffer.writeString("]")
@@ -68,14 +66,14 @@ extension ForecastapiResult {
     }
 }
 
-extension ForecastapiResult.PerLocation {
+extension ForecastapiResult.PreparedLocation {
     fileprivate func streamJsonResponse(to b: inout BufferAndAsyncWriter, timeformat: Timeformat, variables: ForecastapiResult<Model>.RequestVariables, fixedGenerationTime: Double?) async throws {
         let generationTimeStart = Date()
         guard let first = results.first else {
             throw ForecastApiError.noDataAvailableForThisLocation
         }
         let sections = try await runAllSections(variables: variables)
-        let current = try await first.current(variables: variables.currentVariables)
+        let current = try await first.current()
         
         let generationTimeMs = fixedGenerationTime ?? (Date().timeIntervalSince(generationTimeStart) * 1000)
 

@@ -1,4 +1,6 @@
 import Foundation
+import OmFileFormat
+import OmFileIO
 import Testing
 import Vapor
 @testable import App
@@ -24,6 +26,158 @@ import Vapor
             guard case ForecastApiError.modelRunUnavailable(let model, let timestamp) = error else { return false }
             return model == domain.domainRegistry && timestamp == run.toTimestamp()
         }
+    }
+
+    @Test(arguments: [2, 3, 4])
+    func preparedWindOwnsItsFilesIndependentlyOfReader(rank: Int) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let level = rank == 3 ? 0 : 1
+        let (hourly, local) = try await windReader(root: root, rank: rank, chunks: 1...2)
+        let variable = try #require(ForecastVariable(rawValue: "wind_speed_10m"))
+        let time = TimerangeDt(start: Timestamp(6 * 3600), nTime: 7, dtSeconds: 3600).toSettings(ensemble: rank == 3 ? .none : .all(2))
+        let plan = try #require(await hourly.getPrepared(variable: variable, time: time))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("data"))
+        await local.updateRecursivelyIfRequired(now: Timestamp.now().add(hours: 1))
+
+        let result = try await plan.get().series(location: 0, member: level)
+        #expect(result.dropLast() == [5, 5, 10, 10, 10, 10])
+        #expect(result.last?.isNaN == true)
+        #expect(try await hourly.getPrepared(variable: variable, time: time)?.get().data.onlyNaN() == true)
+    }
+
+    @Test(arguments: [2, 3, 4])
+    func memberBatchPreservesPartialChunksAndMissingLevels(rank: Int) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (hourly, _) = try await windReader(root: root, rank: rank, chunks: 1...2)
+        let variable = try #require(ForecastVariable(rawValue: "wind_speed_10m"))
+        let time = TimerangeDt(start: Timestamp(6 * 3600), nTime: 7, dtSeconds: 3600)
+        let batch = ReadBatch()
+        let plan = try #require(hourly.getPrepared(variable: variable, time: time.toSettings(ensemble: .all(3)), in: batch))
+        try await batch.prepare()
+        let expected: [Float] = [5, 5, 10, 10, 10, 10]
+        let result = try await plan.get()
+        try #require(result.nMembers == 3)
+        for i in 0..<result.nMembers {
+            let values = try result.series(location: 0, member: i)
+            if rank == 3 || i == 1 {
+                #expect(values.dropLast() == expected[...])
+            } else if i == 0 {
+                #expect(values.dropLast().allSatisfy { $0 == 0 })
+            } else {
+                #expect(values.allSatisfy { $0.isNaN })
+            }
+            #expect(values.last?.isNaN == true)
+        }
+    }
+
+    @Test(arguments: [2, 3, 4], [true, false])
+    func spatialChunksPreserveLocationMemberAndTimeOrder(rank: Int, changeLayout: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("data/ncep_gfs013/wind_u_component_10m")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let dimensions: [UInt64] = rank == 2 ? [16, 4] : rank == 3 ? [2, 4, 4] : [2, 4, 2, 4]
+        for file in 0...1 {
+            let chunks: [UInt64]
+            switch rank {
+            case 2: chunks = file == 0 || !changeLayout ? [4, 4] : [8, 4]
+            case 3: chunks = file == 0 || !changeLayout ? [2, 2, 4] : [1, 4, 4]
+            default: chunks = file == 0 || !changeLayout ? [2, 2, 1, 4] : [1, 4, 2, 4]
+            }
+            let path = directory.appendingPathComponent("chunk_\(file).om").path
+            let writer = OmFileWriter(fn: try FileHandle.createNewFile(file: path), initialCapacity: 1024)
+            var data = [Float]()
+            for position in 0..<8 {
+                for member in 0..<(rank == 3 ? 1 : 2) {
+                    for t in 0..<4 { data.append(Float(100 * position + 10 * member + file * 4 + t)) }
+                }
+            }
+            let array = try writer.writeArray(data: data, dimensions: dimensions, chunkDimensions: chunks, compression: .pfor_delta2d_int16, scale_factor: 1, add_offset: 0)
+            try writer.writeTrailer(rootVariable: try writer.write(array: array, name: "", children: []))
+        }
+        let local = try OmFileSystemLocal.Directory(path: root.path)
+        await local.updateIfRequired()
+        let storage = OmFileSystemManager(localFileSystem: local, remoteFileSystem: nil)
+        let grid = RegularGrid(nx: 4, ny: 2, latMin: 45, lonMin: -75, dx: 1, dy: 1)
+        let domain = RunFixtureDomain(domainRegistry: .ncep_gfs013, grid: grid)
+        let time = TimerangeDt(start: Timestamp(2 * 3600), nTime: 4, dtSeconds: 3600)
+        let batch = ReadBatch(multipleLocations: true)
+        let locations = PreparedLocations()
+        for position in [5, 2, 0, 5] {
+            let reader = try await GenericReader<RunFixtureDomain, Gfs013Variable>(domain: domain, position: position, options: options(), fileSystem: storage)
+            locations.append(reader.getPrepared(variable: .wind_u_component_10m, time: time.toSettings(ensemble: .all(2)), in: batch))
+        }
+        try await batch.prepare()
+        // The narrower flattened layout spans three tiles, the other layouts two.
+        let expectedBlocks = rank == 2 ? (changeLayout ? 5 : 6) : 4
+        #expect(batch.native.spatial?.blockCount == expectedBlocks)
+        let result = try await locations.get()
+        #expect(result.nLocations == 4)
+        #expect(result.nMembers == 2)
+        #expect(result.time == time)
+        #expect(result.data.count == 32)
+        #expect(try result.series(location: 0, member: 0) == [502, 503, 504, 505])
+        #expect(try result.series(location: 1, member: 1) == (rank == 3 ? [202, 203, 204, 205] : [212, 213, 214, 215]))
+        #expect(try result.series(location: 2, member: 0) == [2, 3, 4, 5])
+        #expect(try result.series(location: 3, member: 1) == (rank == 3 ? [502, 503, 504, 505] : [512, 513, 514, 515]))
+    }
+
+    @Test func preparedSectionsKeepTheirOwnTimeRanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (hourly, local) = try await windReader(root: root, rank: 3, chunks: 0...5)
+        let hours = TimerangeDt(start: Timestamp(6 * 3600), nTime: 4, dtSeconds: 3600)
+        let day = TimerangeDt(start: Timestamp(0), nTime: 1, dtSeconds: 86400)
+        let query = try JSONDecoder().decode(ApiQueryParameter.self, from: Data(#"{"wind_speed_unit":"ms"}"#.utf8))
+        let model = MultiDomainsReader(
+            domain: .gfs013, readers: (hourly, hourly.makeDailyAggregator(), nil, nil),
+            output: .init(query), has15minutely: true,
+            time: .init(dailyDisplay: day, dailyRead: day, hourlyDisplay: hours, hourlyRead: hours, minutely15: TimerangeDt(start: Timestamp(9 * 3600), nTime: 2, dtSeconds: 900)),
+            timezone: .init(utcOffsetSeconds: 0, identifier: "GMT", abbreviation: "GMT"),
+            currentTime: Timestamp(9 * 3600), temporalResolution: .hourly, gridPoint: nil
+        )
+        let speed = try #require(ForecastVariable(rawValue: "wind_speed_10m"))
+        let batch = ReadBatch()
+        let output = model.prepare(variables: .init(currentVariables: [speed], minutely15Variables: [speed], hourlyVariables: [speed],
+                                dailyVariables: [.wind_speed_10m_mean], weeklyVariables: nil, monthlyVariables: nil), in: batch)
+        try await batch.prepare()
+        try FileManager.default.removeItem(at: root.appendingPathComponent("data"))
+        await local.updateRecursivelyIfRequired(now: Timestamp.now().add(hours: 1))
+
+        #expect(try await output.current()?.columns.first?.value == 10)
+        guard case .float(let daily) = try await output.daily()?.columns.first?.variables.first,
+              case .float(let quarterHours) = try await output.minutely15()?.columns.first?.variables.first,
+              case .float(let values) = try await output.hourly()?.columns.first?.variables.first else {
+            Issue.record("Missing prepared wind output")
+            return
+        }
+        #expect(daily == [12.5])
+        #expect(quarterHours == [10, 10])
+        #expect(values == [5, 5, 10, 10])
+    }
+
+    private func windReader(root: URL, rank: Int, chunks: ClosedRange<Int>) async throws -> (VariableHourlyDeriver<GenericReaderCached<RunFixtureDomain, Gfs013Variable>>, OmFileSystemLocal.Directory) {
+        let domain = RunFixtureDomain(domainRegistry: .ncep_gfs013)
+        let dimensions: [UInt64] = rank == 2 ? [2, 4] : rank == 3 ? [1, 1, 4] : [1, 1, 2, 4]
+        let level = rank == 3 ? 0 : 1
+        for (name, component) in [("wind_u_component_10m", Float(3)), ("wind_v_component_10m", Float(4))] {
+            let directory = root.appendingPathComponent("data/ncep_gfs013/\(name)")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for chunk in chunks {
+                let path = directory.appendingPathComponent("chunk_\(chunk).om").path
+                let writer = OmFileWriter(fn: try FileHandle.createNewFile(file: path), initialCapacity: 1024)
+                let data = [Float](repeating: 0, count: level * 4) + [Float](repeating: component * Float(chunk), count: 4)
+                let array = try writer.writeArray(data: data, dimensions: dimensions, chunkDimensions: dimensions, compression: .pfor_delta2d_int16, scale_factor: 1, add_offset: 0)
+                try writer.writeTrailer(rootVariable: try writer.write(array: array, name: "", children: []))
+            }
+        }
+        let local = try OmFileSystemLocal.Directory(path: root.path)
+        await local.updateIfRequired()
+        let storage = OmFileSystemManager(localFileSystem: local, remoteFileSystem: nil)
+        let raw = try await GenericReader<RunFixtureDomain, Gfs013Variable>(domain: domain, position: 0, options: options(), fileSystem: storage)
+        return (VariableHourlyDeriver(reader: GenericReaderCached(reader: raw), options: try options(), domainRegistry: domain.domainRegistry), local)
     }
 
     @Test func ordinaryReaderDoesNotRequireRunMetadata() async throws {

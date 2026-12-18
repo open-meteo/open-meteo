@@ -8,7 +8,7 @@ import VaporTesting
 import OpenMeteoSdk
 
 
-struct DummyDataProvider: ModelFlatbufferSerialisable {
+struct DummyDataProvider: ForecastModel, ModelFlatbufferSerialisable {
     typealias HourlyVariable = ForecastVariable
 
     typealias DailyVariable = ForecastVariableDaily
@@ -28,22 +28,23 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
     var longitude: Float = 2
     var elevation: Float? = nil
 
-    func prefetch(currentVariables: [App.ForecastVariable]?, minutely15Variables: [App.ForecastVariable]?, hourlyVariables: [App.ForecastVariable]?, dailyVariables: [App.ForecastVariableDaily]?, weeklyVariables: [App.ForecastVariableDaily]?, monthlyVariables: [App.ForecastVariableDaily]?) async throws {
+    func prepare(variables: ForecastapiResult<Self>.RequestVariables, in batch: ReadBatch) async throws -> Self {
         await onPrefetch?()
+        return self
     }
 
     func releaseCache() {
         onRelease?()
     }
 
-    func current(variables: [App.ForecastVariable]?) async throws -> App.ApiSectionSingle<App.ForecastVariable>? {
+    func current() async throws -> App.ApiSectionSingle<App.ForecastVariable>? {
         ApiSectionSingle(name: "current_weather", time: Timestamp(2022, 7, 12, 1, 15), dtSeconds: 3600 / 4, columns: [
             ApiColumnSingle(variable: .surface(.init(.temperature_20m, 0)), unit: .celsius, value: 20),
             ApiColumnSingle(variable: .surface(.init(.windspeed_100m, 0)), unit: .kilometresPerHour, value: 10)
         ])
     }
 
-    func hourly(variables: [App.ForecastVariable]?) async throws -> App.ApiSection<App.ForecastVariable>? {
+    func hourly() async throws -> App.ApiSection<App.ForecastVariable>? {
         await onHourly?()
         return ApiSection(name: "hourly", time: TimerangeDt(start: Timestamp(2022, 7, 12, 0), nTime: 48, dtSeconds: 3600), columns: [
             ApiColumn(variable: .surface(.init(.temperature_2m, 0)), unit: .celsius, variables: [.float(.init(repeating: 20, count: 48))]),
@@ -51,11 +52,11 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
         ])
     }
 
-    func minutely15(variables: [App.ForecastVariable]?) async throws -> App.ApiSection<App.ForecastVariable>? {
+    func minutely15() async throws -> App.ApiSection<App.ForecastVariable>? {
         nil
     }
 
-    func daily(variables: [App.ForecastVariableDaily]?) async throws -> App.ApiSection<App.ForecastVariableDaily>? {
+    func daily() async throws -> App.ApiSection<App.ForecastVariableDaily>? {
         await onDaily?()
         return ApiSection<ForecastVariableDaily>(name: "daily", time: TimerangeDt(start: Timestamp(2022, 7, 12, 0), nTime: 2, dtSeconds: 86400), columns: [
             ApiColumn(variable: .temperature_2m_mean, unit: .celsius, variables: [.float(.init(repeating: 20, count: 2))]),
@@ -63,13 +64,13 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
         ])
     }
 
-    func monthly(variables: [MonthlyVariable]?) async throws -> ApiSection<MonthlyVariable>? {
+    func monthly() async throws -> ApiSection<MonthlyVariable>? {
         ApiSection<ForecastVariableDaily>(name: "monthly", time: TimerangeDt(start: Timestamp(2022, 7, 1, 0), nTime: 2, dtSeconds: .dtSecondsMonthly), columns: [
             ApiColumn(variable: .apparent_temperature_mean, unit: .celsius, variables: [.float(.init(repeating: 20, count: 2))]),
             ApiColumn(variable: .cloud_cover_mean, unit: .percentage, variables: [.float(.init(repeating: 10, count: 2))])
         ])
     }
-    func weekly(variables: [WeeklyVariable]?) async throws -> ApiSection<WeeklyVariable>? {
+    func weekly() async throws -> ApiSection<WeeklyVariable>? {
         return nil
     }
 
@@ -92,6 +93,47 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
 }
 
 @Suite struct OutputformatTests {
+    @Test func convertedSeriesUsesOnlySelectedSamples() throws {
+        let query = try JSONDecoder().decode(ApiQueryParameter.self, from: Data(#"{"length_unit":"imperial"}"#.utf8))
+        let time = TimerangeDt(start: Timestamp(0), nTime: 3, dtSeconds: 3600)
+        let data = try ProcessedData(data: [10, 20, 30, 25.4, .nan, 50.8], nLocations: 1, nMembers: 2, time: time, unit: .millimetre)
+        let conversion = ApiUnits(query).conversion(from: data.unit)
+        let samples = try conversion.series(data, location: 0, member: 1)
+        #expect(conversion.unit == .inch)
+        #expect(samples.count == 3)
+        #expect(samples.first == 1)
+        #expect(samples[1].isNaN)
+        #expect(samples.last == 2)
+    }
+
+    @Test func convertedColumnsKeepLocationsAndMembersSeparate() async throws {
+        let query = try JSONDecoder().decode(ApiQueryParameter.self, from: Data(#"{"temperature_unit":"fahrenheit","length_unit":"imperial","precipitation_unit":"mm","windspeed_unit":"kn","wind_speed_unit":"ms"}"#.utf8))
+        let units = ApiUnits(query)
+        let time = TimerangeDt(start: Timestamp(0), nTime: 1, dtSeconds: 3600)
+        let group = PreparedLocations()
+        group.append(.source(time: time, members: 2) { _ in DataAndUnit([.nan], .celsius) })
+        group.append(.source(time: time, members: 2) { member in DataAndUnit([member == 0 ? 0 : 100], .celsius) })
+        let temperature = try #require(ForecastVariable(rawValue: "temperature_2m"))
+        let section = PreparedSection<ForecastVariable>(name: "current", display: time, columns: [
+            .field(temperature, .group(group, 1)), .field(temperature, .group(group, 0))
+        ])
+        let current = try await section.current(units: units)
+        #expect(current.columns[0].unit == .fahrenheit)
+        #expect(current.columns[0].value == 32)
+        #expect(current.columns[1].value.isNaN)
+        let hourly = try await section.get(units: units)
+        guard case .float(let control) = hourly.columns[0].variables[0],
+              case .float(let ensemble) = hourly.columns[0].variables[1] else {
+            Issue.record("Expected temperature series")
+            return
+        }
+        #expect(control == [32])
+        #expect(ensemble == [212])
+        #expect(try await group.get().series(location: 1, member: 1) == [100])
+        #expect(units.conversion(from: .millimetre).unit == .millimetre)
+        #expect(units.conversion(from: .metrePerSecond).unit == .knots)
+    }
+
     private enum StreamFailure: Error {
         case dataRead
         case bufferWrite
@@ -144,7 +186,7 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
     }
 
     @Test(arguments: [0, 1, 3, 7], [0, 1, 3, 10])
-    func rollingPrefetch(locationCount: Int, prefetchLookAhead: Int) async throws {
+    func batchedPrefetch(locationCount: Int, prefetchLookAhead: Int) async throws {
         for format: ForecastResultFormatWithOptions in [.json(), .csv(), .xlsx(), .flatbuffers()] {
             let events = PrefetchEvents()
             let template = DummyDataProvider.makeData(timeformat: .iso8601, locationCount: 1).results[0]
@@ -157,8 +199,6 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
                     )]
                 )
             }
-            // No current section: CSV and XLSX must wait for hourly output
-            // before advancing the window, and must not repeat it for daily.
             let data = ForecastapiResult<DummyDataProvider>(
                 timeformat: .iso8601, results: locations,
                 currentVariables: nil, minutely15Variables: nil,
@@ -173,12 +213,19 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
                 #expect(initial == (prefetchLookAhead > 0 ? (0..<min(prefetchLookAhead, locationCount)).map { "prefetch \($0)" } : []))
             }
             _ = await drainData(response)
-            var expected = prefetchLookAhead > 0 ? (0..<min(prefetchLookAhead, locationCount)).map { "prefetch \($0)" } : []
-            for index in 0..<locationCount {
-                if prefetchLookAhead > 0 && index + prefetchLookAhead < locationCount {
-                    expected.append("prefetch \(index + prefetchLookAhead)")
+            let width = max(1, prefetchLookAhead)
+            var expected = [String]()
+            for first in stride(from: 0, to: locationCount, by: width) {
+                let indices = first..<min(first + width, locationCount)
+                for index in indices { expected.append("prefetch \(index)") }
+                for index in indices { expected.append("hourly \(index)") }
+            }
+            switch format {
+            case .csv, .xlsx:
+                if locationCount > width {
+                    expected += (0..<locationCount).map { "prefetch \($0)" }
                 }
-                expected.append("hourly \(index)")
+            default: break
             }
             let actual = await events.events
             #expect(actual == expected)
@@ -195,6 +242,42 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
         var events: [String] {
             state.withLock { $0 }
         }
+    }
+
+    @Test func boundedLocationWindow() async throws {
+        let events = SyncEvents()
+        let template = DummyDataProvider.makeData(timeformat: .iso8601, locationCount: 1).results[0]
+        let locations = (0..<1000).map { index in
+            ForecastapiResult<DummyDataProvider>.PerLocation(
+                timezone: template.timezone, time: template.time, locationId: index,
+                results: [DummyDataProvider(
+                    onPrefetch: { events.record("open") },
+                    onRelease: { events.record("release") }
+                )]
+            )
+        }
+        let data = ForecastapiResult<DummyDataProvider>(
+            timeformat: .iso8601, results: locations,
+            currentVariables: nil, minutely15Variables: nil,
+            hourlyVariables: [.surface(.init(.temperature_2m, 0))],
+            dailyVariables: [.temperature_2m_mean], weeklyVariables: nil, monthlyVariables: nil
+        )
+        let stream = try await ForecastStream(request: data, lookAhead: 3, sectionMajor: false)
+        #expect(events.events.count == 3)
+        for index in locations.indices {
+            let location = try await stream.location(at: index)
+            #expect(location.locationId == index)
+            stream.release(index)
+        }
+        var live = 0
+        var peak = 0
+        for event in events.events {
+            live += event == "open" ? 1 : -1
+            peak = max(peak, live)
+        }
+        #expect(peak == 3)
+        #expect(live == 0)
+        #expect(events.events.count == 2000)
     }
 
     @Test(arguments: [1, 3])
@@ -222,11 +305,10 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
             _ = await drainData(response)
             let expected: [String]
             switch format {
-            case .csv, .xlsx:
-                // Sections are written one after another for all locations. The daily section may still read cached hourly data
-                expected = (0..<locationCount).map { "hourly \($0)" }
+            case .csv where locationCount > 1, .xlsx where locationCount > 1:
+                expected = (0..<locationCount).flatMap { ["hourly \($0)", "release \($0)"] }
                     + (0..<locationCount).flatMap { ["daily \($0)", "release \($0)"] }
-            case .json, .flatbuffers:
+            default:
                 expected = (0..<locationCount).flatMap { ["hourly \($0)", "daily \($0)", "release \($0)"] }
             }
             #expect(events.events == expected)

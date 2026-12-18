@@ -4,7 +4,9 @@ protocol GenericVariableMixable: RawRepresentableString {
 }
 
 /// Mix differnet domains together, that offer the same or similar variable set
-protocol GenericReaderMixerRaw: GenericReaderProtocol {
+protocol WindowSensitiveReader {}
+
+protocol GenericReaderMixerRaw: GenericReaderProtocol, WindowSensitiveReader {
     associatedtype Reader: GenericReaderProtocol
 
     var reader: [Reader] { get }
@@ -18,7 +20,7 @@ struct GenericReaderMixerSameVariableType<Reader: GenericReaderProtocol>: Generi
 }
 
 /// Mixes raw readers with different explicit variable schemas by their common raw names.
-struct GenericReaderMixerByVariableName<Variable: GenericVariable>: GenericReaderProtocol {
+struct GenericReaderMixerByVariableName<Variable: GenericVariable>: GenericReaderProtocol, WindowSensitiveReader {
     typealias MixingVar = Variable
 
     /// Lowest to highest priority.
@@ -34,30 +36,11 @@ struct GenericReaderMixerByVariableName<Variable: GenericVariable>: GenericReade
         try await reader.last?.getStatic(type: type)
     }
 
-    func releaseCache() {
-        for reader in reader {
-            reader.releaseCache()
-        }
-    }
-
-    func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {
-        for reader in reader {
-            _ = try await reader.prefetchData(mixed: variable.rawValue, time: time)
-        }
-    }
-
-    func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        var result: DataAndUnit?
-        for reader in reader.reversed() {
-            guard let value = try await reader.get(mixed: variable.rawValue, time: time) else {
-                continue
-            }
-            result = result?.combined(withLowerPriority: value) ?? value
-            if result?.data.containsNaN() == false {
-                break
-            }
-        }
-        return result ?? DataAndUnit(Array(repeating: .nan, count: time.time.count), variable.unit)
+    func getPrepared(variable: Variable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+        let name = variable.rawValue
+        return PreparedRead.mix(reader, in: context, prefetchAll: true) {
+            $0.getPrepared(mixed: name, time: time, in: context)
+        } ?? PreparedRead(time: time.time, members: time.ensemble.count) { _ in DataAndUnit(Array(repeating: .nan, count: time.time.count), variable.unit) }
     }
 }
 
@@ -78,44 +61,14 @@ extension GenericReaderMixerRaw {
         reader.last?.modelDtSeconds ?? 3600
     }
 
-    func releaseCache() {
-        for reader in reader {
-            reader.releaseCache()
-        }
-    }
-
-    func prefetchData(variable: Reader.MixingVar, time: TimerangeDtAndSettings) async throws {
-        for reader in reader {
-            try await reader.prefetchData(variable: variable, time: time)
-        }
-    }
-
-    func prefetchData(variables: [Reader.MixingVar], time: TimerangeDtAndSettings) async throws {
-        for variable in variables {
-            try await prefetchData(variable: variable, time: time)
-        }
-    }
-
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {
         return try await reader.last?.getStatic(type: type)
     }
 
-    func get(variable: Reader.MixingVar, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        // Last reader return highest resolution data. therefore reverse iteration
-        // Integrate now lower resolution models
-        var result: DataAndUnit?
-        // default case, just place new data in 1:1
-        for r in reader.reversed() {
-            let d = try await r.get(variable: variable, time: time)
-            result = result?.combined(withLowerPriority: d) ?? d
-            if result?.data.containsNaN() == false {
-                break
-            }
-        }
-        guard let result else {
-            fatalError("Expected data in mixer for variable \(variable)")
-        }
-        return result
+    func getPrepared(variable: Reader.MixingVar, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+        PreparedRead.mix(reader, in: context, prefetchAll: true) {
+            $0.getPrepared(variable: variable, time: time, in: context)
+        } ?? PreparedRead(time: time.time) { throw ForecastApiError.generic(message: "Empty raw model mixer") }
     }
 }
 

@@ -58,6 +58,17 @@ import NIO
         }
     }
 
+    @Test func projectedCostDoesNotChargeQuota() async throws {
+        let limiter = RateLimiter(minute: 10, hour: 20, day: 100)
+        try await limiter.check(1, now: 60)
+        let quota = try #require(await limiter.increment(7.5, for: 1, now: 100))
+        try await limiter.check(1, cost: 2.5, now: 100)
+        await #expect(throws: RateLimitError.minutelyExceeded(quota: quota, retryAfter: 20)) {
+            try await limiter.check(1, cost: 3, now: 100)
+        }
+        #expect(await limiter.increment(0, for: 1, now: 100) == quota)
+    }
+
     @Test func weightedQuotaSelectionAndExhaustion() async throws {
         let limiter = RateLimiter(minute: 10, hour: 12, day: 30)
         let client = 1

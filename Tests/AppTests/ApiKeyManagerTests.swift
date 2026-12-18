@@ -6,6 +6,11 @@ import VaporTesting
 
 @Suite struct ApiKeyManagerTests {
     @Test func quotaThreshold() throws {
+        let almostFull = ApiKeyManager.KeyAndLimit(key: "key", limit: 100, id: nil, usageCurrentQuotaPeriod: 1497, quotaResetTimestamp: nil)
+        try almostFull.checkQuota(quotaMultiplier: 15, cost: 3)
+        #expect(throws: ApiKeyManagerError.apiKeyOverQuota) {
+            try almostFull.checkQuota(quotaMultiplier: 15, cost: 4)
+        }
         for usage in [1499.0, 1499.99] {
             let key = ApiKeyManager.KeyAndLimit(key: "key", limit: 100, id: nil, usageCurrentQuotaPeriod: usage, quotaResetTimestamp: nil)
             try key.checkQuota(quotaMultiplier: 15)

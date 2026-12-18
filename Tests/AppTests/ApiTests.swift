@@ -4,6 +4,34 @@ import Testing
 import VaporTesting
 
 @Suite struct ApiTests {
+    @Test func insufficientBudgetBeforeReaderSetup() async throws {
+        let query = try JSONDecoder().decode(ApiQueryParameter.self, from: Data(#"{"latitude":[45,46],"longitude":[7,8],"models":["icon_global"],"hourly":["temperature_2m"]}"#.utf8))
+        let plan = try ForecastRequestPlan(controller: WeatherApiController(defaultModel: .best_match), params: query, type: .forecast, currentTime: Timestamp(2026, 12, 18))
+        let limiter = RateLimiter(minute: 10, hour: 20, day: 100)
+        await limiter.increment(9, for: 1)
+        await #expect(throws: RateLimitError.self) {
+            _ = try await plan.makeResult(info: .init(host: nil, numberOfLocationsMaximum: nil, budget: .free(limiter, 1)))
+        }
+    }
+
+    @Test func forecastRequestPlanning() throws {
+        let controller = WeatherApiController(defaultModel: .best_match)
+        let query = try JSONDecoder().decode(ApiQueryParameter.self, from: Data(#"{"models":["icon_global"],"hourly":["wind_speed_10m,temperature_2m"],"current_weather":true}"#.utf8))
+        let now = Timestamp(2026, 12, 18)
+        let plan = try ForecastRequestPlan(controller: controller, params: query, type: .ensemble, currentTime: now)
+        #expect(plan.domains == [.icon_global_eps])
+        #expect(plan.variables.hourlyVariables?.map(\.rawValue) == ["wind_speed_10m", "temperature_2m"])
+        #expect(plan.variables.currentVariables?.count == 5)
+        #expect(plan.include15Min)
+        #expect(plan.allowedRange.upperBound == Timestamp(2027, 1, 23))
+        #expect(throws: ForecastApiError.self) {
+            try ForecastRequestPlan(controller: controller, params: query, type: .singleRunsApi, currentTime: now)
+        }
+        let seasonal = try ForecastRequestPlan(controller: controller, params: query, type: .seasonal, currentTime: now)
+        #expect(seasonal.temporalResolution.dtSeconds == 21600)
+        #expect(seasonal.forecastDayDefault == 183)
+    }
+
     @Test func commaSeparatedParameters() throws {
         #expect(["", ",,,", ","].commaSeparatedFieldCount == 0)
         #expect([",47.5,,", "", "-1.25,1e2,", "0", "1"].commaSeparatedFieldCount == 5)
