@@ -20,6 +20,10 @@ final class GenericReaderCached<Domain: GenericDomain, Variable: GenericVariable
         return reader.targetElevation
     }
 
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        reader.visitGridPoints(visit)
+    }
+
     /// Latitude of the grid point
     var modelLat: Float {
         return reader.modelLat

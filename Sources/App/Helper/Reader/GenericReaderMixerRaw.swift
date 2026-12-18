@@ -26,6 +26,10 @@ struct GenericReaderMixerByVariableName<Variable: GenericVariable>: GenericReade
     /// Lowest to highest priority.
     let reader: [any GenericReaderProtocol]
 
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        for source in reader { source.visitGridPoints(visit) }
+    }
+
     var modelLat: Float { reader.last?.modelLat ?? .nan }
     var modelLon: Float { reader.last?.modelLon ?? .nan }
     var modelElevation: ElevationOrSea { reader.last?.modelElevation ?? .noData }
@@ -45,6 +49,10 @@ struct GenericReaderMixerByVariableName<Variable: GenericVariable>: GenericReade
 }
 
 extension GenericReaderMixerRaw {
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        for source in reader { source.visitGridPoints(visit) }
+    }
+
     var modelLat: Float {
         reader.last?.modelLat ?? .nan
     }

@@ -5,6 +5,10 @@ struct GenericReaderMulti<Variable: GenericVariableMixable>: GenericReaderOption
     typealias VariableOpt = Variable
     let reader: [any GenericReaderProtocol]
 
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        for source in reader { source.visitGridPoints(visit) }
+    }
+
     var modelLat: Float {
         reader.last?.modelLat ?? .nan
     }
@@ -92,6 +96,10 @@ struct GenericReaderMultiSameType<Variable: GenericVariableMixable>: GenericRead
         self.reader = reader
         self.prefetchAllReaders = prefetchAllReaders
         self.smoothTransitions = smoothTransitions
+    }
+
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        for source in reader { source.visitGridPoints(visit) }
     }
 
     var modelLat: Float {

@@ -27,6 +27,13 @@ struct MultiDomainsReader: ForecastModel {
     let temporalResolution: ApiTemporalResolution
     let gridPoint: ProcessedData.GridPoint?
 
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        readers.hourly?.visitGridPoints(visit)
+        readers.daily?.visitGridPoints(visit)
+        readers.weekly?.visitGridPoints(visit)
+        readers.monthly?.visitGridPoints(visit)
+    }
+
     var latitude: Float { readers.hourly?.modelLat ?? readers.daily?.modelLat ?? .nan }
     var longitude: Float { readers.hourly?.modelLon ?? readers.daily?.modelLon ?? .nan }
     var elevation: Float? { readers.hourly?.targetElevation ?? readers.daily?.targetElevation }

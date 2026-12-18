@@ -12,7 +12,7 @@ protocol ForecastapiResponder {
     func response(format: ForecastResultFormatWithOptions?, concurrencySlot: Int?, prefetchLookAhead: Int, logger: Logger) async throws -> Response
 }
 
-protocol ForecastModel: SendableMetatype {
+protocol ForecastModel: SendableMetatype, SpatialPositionProvider {
     associatedtype Output: ModelFlatbufferSerialisable
 
     var latitude: Float { get }

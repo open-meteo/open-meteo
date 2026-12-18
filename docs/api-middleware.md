@@ -16,7 +16,13 @@ needs each output.
   limits live graphs to `PREFETCH_LOOK_AHEAD` locations. With the default of
   `3`, a 1,000-location request prepares locations `0..<3` before streaming,
   then `3..<6` after releasing the first window. Setting `0` prepares one
-  location on demand. Model setup still happens up front.
+  location on demand and disables cross-window reuse. Model setup still happens
+  up front.
+- **Schedule spatial reads before building graphs.** [SpatialSchedule](../Sources/App/Helper/Reader/SpatialSchedule.swift)
+  indexes selected grid cells across the request. It starts with each domain's
+  usual chunk dimensions and adjusts when an OM file uses another layout.
+  With look-ahead `3`, locations 1 and 100 in the same chunk can share a
+  rectangle read. Location 100's graph is still built in its own window.
 
 ## Preparing a window
 
@@ -41,7 +47,16 @@ Keep mutable planning state in the batch so two batches can use the same
 4. **Group points by file chunk.** `SpatialReadPlanner` prepares one bounding
    rectangle per occupied chunk. With `4 × 4` chunks, points `(1, 1)` and
    `(3, 2)` share a read while `(4, 2)` starts another. Recheck the layout
-   for each file and return points in request order.
+   for each file and return points in request order. Later windows reuse
+   decoded floats only for matching sources, runs, native time ranges, members
+   and file layouts. Release the rectangle at its last scheduled location.
+   The default budget is 8 MiB of floats and 4,096 rectangles per response.
+   When either limit is reached, read the current window's rectangle instead.
+
+   **TODO:** Extend `OmFileReader.readPrepared` to accept arbitrary points within
+   one spatial chunk. For example, decode the chunk once and return only
+   `(1, 1)` and `(3, 2)` in request order, skipping the other four cells in
+   their bounding rectangle.
 
 ## Execution and output
 

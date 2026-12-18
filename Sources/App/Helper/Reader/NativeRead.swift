@@ -8,9 +8,9 @@ final class NativePreparation {
     let spatial: SpatialReadPlanner?
     private var pending = [NativeRead]()
 
-    init(limiter: LimitedConcurrencyExecutor, multipleLocations: Bool) {
+    init(limiter: LimitedConcurrencyExecutor, spatial: SpatialReadPlanner?) {
         self.limiter = limiter
-        spatial = multipleLocations ? SpatialReadPlanner() : nil
+        self.spatial = spatial
     }
 
     func plan<D, V>(for reader: GenericReaderCached<D, V>) -> GenericReaderCached<D, V>.ReaderPreparation {

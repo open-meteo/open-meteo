@@ -2,7 +2,7 @@ import Foundation
 import OmFileFormat
 import Vapor
 
-protocol GenericReaderBaseProtocol {
+protocol GenericReaderBaseProtocol: SpatialPositionProvider {
     var modelLat: Float { get }
     var modelLon: Float { get }
     var modelElevation: ElevationOrSea { get }
@@ -140,6 +140,10 @@ enum ReaderStaticVariable {
  Corrects elevation
  */
 struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericReaderProtocol {
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        visit(omFileSplitter, position)
+    }
+
     /// Reference to the domain object
     let domain: Domain
 

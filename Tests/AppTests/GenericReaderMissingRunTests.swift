@@ -124,6 +124,72 @@ import Vapor
         #expect(try result.series(location: 3, member: 1) == (rank == 3 ? [502, 503, 504, 505] : [512, 513, 514, 515]))
     }
 
+    @Test(arguments: [true, false], [31, 64])
+    func spatialReadAcrossDistantWindows(sameTime: Bool, budget: Int) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // The first and last positions share a 2x2 tile. The other 98 occupy
+        // different tiles. The fixture domain's default layout is one row high.
+        for component in ["wind_u_component_10m", "wind_v_component_10m"] {
+            let directory = root.appendingPathComponent("data/ncep_gfs013/\(component)")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let path = directory.appendingPathComponent("chunk_0.om").path
+            let writer = OmFileWriter(fn: try FileHandle.createNewFile(file: path), initialCapacity: 1024)
+            let data = (0..<800).map { component == "wind_u_component_10m" ? Float($0) : Float(0) }
+            let array = try writer.writeArray(data: data, dimensions: [2, 100, 4], chunkDimensions: [2, 2, 4],
+                                              compression: .pfor_delta2d_int16, scale_factor: 1, add_offset: 0)
+            try writer.writeTrailer(rootVariable: try writer.write(array: array, name: "", children: []))
+        }
+        let local = try OmFileSystemLocal.Directory(path: root.path)
+        await local.updateIfRequired()
+        let storage = OmFileSystemManager(localFileSystem: local, remoteFileSystem: nil)
+        let domain = RunFixtureDomain(domainRegistry: .ncep_gfs013, grid: RegularGrid(nx: 100, ny: 2, latMin: 45, lonMin: -75, dx: 1, dy: 1))
+        let query = try JSONDecoder().decode(ApiQueryParameter.self, from: Data(#"{"wind_speed_unit":"ms"}"#.utf8))
+        let day = TimerangeDt(start: Timestamp(0), nTime: 1, dtSeconds: 86400)
+        let speed = try #require(ForecastVariable(rawValue: "wind_speed_10m"))
+        typealias Request = ForecastapiResult<MultiDomainsReader>
+        var locations = [Request.PerLocation]()
+        for index in 0..<100 {
+            let position = index == 0 ? 0 : index == 99 ? 101 : index + 1
+            let raw = try await GenericReader<RunFixtureDomain, Gfs013Variable>(domain: domain, position: position, options: options(), fileSystem: storage)
+            let derived = VariableHourlyDeriver(reader: GenericReaderCached(reader: raw), options: try options(), domainRegistry: domain.domainRegistry)
+            let hourly = GenericReaderMultiSameType<ForecastVariable>(reader: [derived])
+            let time = TimerangeDt(start: Timestamp(index == 99 && !sameTime ? 3600 : 0), nTime: 2, dtSeconds: 3600)
+            let model = MultiDomainsReader(
+                domain: .gfs013, readers: (hourly, hourly.makeDailyAggregator(), nil, nil),
+                output: .init(query), has15minutely: false,
+                time: .init(dailyDisplay: day, dailyRead: day, hourlyDisplay: time, hourlyRead: time, minutely15: time),
+                timezone: .gmt, currentTime: Timestamp(0), temporalResolution: .hourly, gridPoint: nil
+            )
+            locations.append(.init(timezone: .gmt, time: .init(range: day.range, utcOffsetSeconds: 0), locationId: index, results: [model]))
+        }
+        let request = Request(timeformat: .iso8601, results: locations, currentVariables: nil, minutely15Variables: nil,
+                              hourlyVariables: [speed], dailyVariables: nil, weeklyVariables: nil, monthlyVariables: nil)
+        let stream = try await ForecastStream(request: request, lookAhead: 3, sectionMajor: false, spatialCacheBytes: budget)
+        let schedule = try #require(stream.schedule)
+        // Each 2x2 rectangle with two timesteps needs 32 bytes per component.
+        #expect(schedule.remaining == (budget == 64 ? 0 : 31))
+        for index in locations.indices {
+            let hits = schedule.hits
+            let location = try await stream.location(at: index)
+            #expect(location.locationId == index)
+            guard case .float(let series) = try await location.results[0].hourly()?.columns[0].variables[0] else {
+                Issue.record("Missing wind speed")
+                return
+            }
+            if index == 99 {
+                // Both components must reuse the first window only for matching native ranges.
+                #expect(schedule.hits - hits == (sameTime && budget == 64 ? 2 : 0))
+                #expect(series == (sameTime ? [404, 405] : [405, 406]))
+            } else {
+                let start = index == 0 ? 0 : Float((index + 1) * 4)
+                #expect(series == [start, start + 1])
+            }
+            stream.release(index)
+        }
+        #expect(schedule.remaining == budget)
+    }
+
     @Test func preparedSectionsKeepTheirOwnTimeRanges() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

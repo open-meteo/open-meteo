@@ -208,6 +208,10 @@ protocol GenericDeriverProtocol: GenericReaderOptionalProtocol {
 }
 
 extension GenericDeriverProtocol {
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        reader.visitGridPoints(visit)
+    }
+
     var modelLat: Float {
         reader.modelLat
     }

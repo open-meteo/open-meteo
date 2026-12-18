@@ -8,9 +8,11 @@ final class ReadBatch {
     let native: NativePreparation
     private(set) var eager = true
 
-    init(limiter: LimitedConcurrencyExecutor = .init(maxConcurrency: 8), multipleLocations: Bool = false) {
+    init(limiter: LimitedConcurrencyExecutor = .init(maxConcurrency: 8), multipleLocations: Bool = false,
+         schedule: SpatialSchedule? = nil, windowEnd: Int = 0) {
         outputs = OutputPreparation(multipleLocations: multipleLocations)
-        native = NativePreparation(limiter: limiter, multipleLocations: multipleLocations)
+        let spatial = multipleLocations || schedule != nil ? SpatialReadPlanner(schedule: schedule, windowEnd: windowEnd) : nil
+        native = NativePreparation(limiter: limiter, spatial: spatial)
     }
 
     func fallback<T>(_ build: () -> T) -> T {

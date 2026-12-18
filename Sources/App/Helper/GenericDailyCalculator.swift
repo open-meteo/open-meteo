@@ -23,6 +23,10 @@ struct DailyReaderConverter<Reader: GenericReaderOptionalProtocol, DailyVariable
     typealias VariableOpt = DailyVariable
     let reader: Reader
     
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        reader.visitGridPoints(visit)
+    }
+
     var modelLat: Float {
         reader.modelLat
     }

@@ -9,7 +9,7 @@ final class SpatialReadPlanner {
         let offsets: OmFileSplitter.TimeOffsets
     }
 
-    private struct Key: Hashable {
+    struct Key: Hashable {
         let storage: ObjectIdentifier
         let domain: DomainRegistry
         let nx: Int
@@ -41,7 +41,15 @@ final class SpatialReadPlanner {
         let input: NativeRead
     }
 
+    private let schedule: SpatialSchedule?
+    private let windowEnd: Int
     private(set) var blockCount = 0
+
+    init(schedule: SpatialSchedule?, windowEnd: Int) {
+        self.schedule = schedule
+        self.windowEnd = windowEnd
+    }
+
     private var candidates: [(Source, Point)] = []
 
     func add(_ input: NativeRead, position: Int, splitter: OmFileSplitter, variable: String, time: TimerangeDtAndSettings, run: IsoDateTime?) {
@@ -65,7 +73,7 @@ final class SpatialReadPlanner {
             }
         }
         candidates.removeAll()
-        let jobs = groups.indices.filter { groups[$0].count > 1 }
+        let jobs = groups.indices.filter { groups[$0].count > 1 || schedule?.contains(sources[$0].splitter) == true }
         guard !jobs.isEmpty else { return }
         let requests = sources
         let files = try await jobs.mapConcurrent(nConcurrent: limiter.maxConcurrency) { index in
@@ -85,7 +93,8 @@ final class SpatialReadPlanner {
             var parts = [[Part]](repeating: [], count: points.count)
             var tiles = [Tile: TilePoints]()
             var chunkSize: (Int, Int) = (0, 0)
-            for file in files {
+            let key = source.key(time: source.time.time)
+            for (fileIndex, file) in files.enumerated() {
                 guard let layout = try Layout(file.reader, nx: nx, ny: ny, members: members) else { continue }
                 // Adjacent time files usually share a spatial layout. Reuse both
                 // the point groups and their bounding boxes until the layout changes.
@@ -97,13 +106,22 @@ final class SpatialReadPlanner {
                         tiles[tile, default: TilePoints()].append(i, point)
                     }
                 }
-                for tile in tiles.values {
-                    let rect = tile.rectangle
-                    let block = batch.register(time: source.time.time) { _, _ in
-                        try await layout.prepare(file: file, rect: rect, nx: nx)
+                for (id, tile) in tiles {
+                    let local = tile.rectangle
+                    let slot = schedule?.slot(source: key, splitter: source.splitter, fileIndex: fileIndex,
+                                              offsets: file.offsets, layout: layout, tile: id, local: local, windowEnd: windowEnd)
+                    let rect = slot?.rectangle ?? local
+                    let block: Block
+                    if let values = slot?.values {
+                        block = .cached(values)
+                    } else {
+                        let read = batch.register(time: source.time.time) { _, _ in
+                            try await layout.prepare(file: file, rect: rect, nx: nx)
+                        }
+                        blockCount += 1
+                        read.retainDecodedBlock()
+                        block = .read(read, slot)
                     }
-                    blockCount += 1
-                    block.retainDecodedBlock()
                     for i in tile.indices {
                         let pixel = (points[i].y - rect.y) * rect.width + points[i].x - rect.x
                         parts[i].append(Part(block: block, pixel: pixel, levels: layout.levels,
@@ -115,9 +133,24 @@ final class SpatialReadPlanner {
         }
     }
 
+    enum Block {
+        case read(NativeRead, SpatialSchedule.Slot?)
+        case cached([Float])
+
+        func decodedBlock() async throws -> [Float] {
+            switch self {
+            case .cached(let values): return values
+            case .read(let input, let slot):
+                let values = try await input.decodedBlock()
+                if let slot, slot.values == nil { slot.values = values }
+                return values
+            }
+        }
+    }
+
     /// A member's samples in a decoded [y, x, member, time] rectangle.
     struct Part {
-        let block: NativeRead
+        let block: Block
         let pixel: Int
         let levels: Int
         let replicate: Bool
@@ -137,7 +170,7 @@ final class SpatialReadPlanner {
         }
     }
 
-    private struct Tile: Hashable {
+    struct Tile: Hashable {
         let x: Int
         let y: Int
     }
@@ -159,14 +192,14 @@ final class SpatialReadPlanner {
         }
     }
 
-    private struct Rectangle: Sendable {
+    struct Rectangle: Sendable {
         let x: Int
         let y: Int
         let width: Int
         let height: Int
     }
 
-    private struct Layout: Sendable {
+    struct Layout: Sendable, Hashable {
         let rank: Int
         let chunkX: Int
         let chunkY: Int

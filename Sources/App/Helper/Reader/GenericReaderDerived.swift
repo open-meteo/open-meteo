@@ -49,6 +49,10 @@ struct GenericReaderOptions {
 }
 
 extension GenericReaderDerived {
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        reader.visitGridPoints(visit)
+    }
+
     var modelLat: Float {
         reader.modelLat
     }
