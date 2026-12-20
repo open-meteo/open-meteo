@@ -117,7 +117,7 @@ enum CdsApiError: Error {
     case invalidCombinationOfValues
 }
 
-enum CdsState: String, Decodable {
+enum CdsState: String, StringEnumHashable, Decodable {
     case accepted
     case failed
     case successful
@@ -156,7 +156,7 @@ fileprivate struct CdsApiResults: Decodable {
         let size: Int
         let local_path: String
 
-        enum CodingKeys: String, CodingKey {
+        enum CodingKeys: String, StringEnumHashable, CodingKey {
             case type
             case href
             case checksum = "file:checksum"

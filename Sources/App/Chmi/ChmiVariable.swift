@@ -3,7 +3,7 @@ import Foundation
 /// Surface variables provided by the ČHMÚ ALADIN models.
 /// ALADIN does not publish a usable WMO weather symbol, so weather_code is omitted
 /// and can be derived later via WeatherCode.calculate().
-enum ChmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum ChmiSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case temperature_2m
     case surface_temperature
     case dew_point_2m
@@ -94,8 +94,10 @@ enum ChmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariable
             return .backwards_sum
         case .snow_depth_water_equivalent:
             return .linear
-        case .shortwave_radiation, .direct_radiation:
+        case .shortwave_radiation:
             return .solar_backwards_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_averaged
         case .cape:
             return .hermite(bounds: 0...10e9)
         case .visibility:
@@ -143,7 +145,7 @@ enum ChmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariable
 
 /// Types of pressure level variables.
 /// Wind speed and direction are not stored: they are derived from U/V components by the API.
-enum ChmiPressureVariableType: String, CaseIterable {
+enum ChmiPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component

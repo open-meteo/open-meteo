@@ -3,6 +3,12 @@ import Foundation
 import Testing
 
 @Suite struct NumberExtensionsTests {
+    @Test func moduloFraction() {
+        #expect((-1350).moduloFraction(3600) == (-1, 0.625))
+        #expect((-3600).moduloFraction(3600) == (-1, 0))
+        #expect(4950.moduloFraction(3600) == (1, 0.375))
+    }
+
     @Test func fixedDecimals() {
         for (value, decimals, expected) in [
             (12.5, 0, "13"), (-12.5, 0, "-13"),

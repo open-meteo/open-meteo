@@ -2,7 +2,7 @@
 
 import Foundation
 
-enum NcepRrfsDomain: String, CaseIterable, GenericDomain {
+enum NcepRrfsDomain: String, StringEnumHashable, CaseIterable, GenericDomain {
     case ncep_rrfs_conus
     case ncep_rrfs_north_america
     case ncep_rrfs_conus_15min

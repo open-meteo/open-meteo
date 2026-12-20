@@ -707,7 +707,7 @@ struct DailyNormalsCalculator {
         return sum
     }
 
-    enum RainDayDistribution: String, CaseIterable {
+    enum RainDayDistribution: String, StringEnumHashable, CaseIterable {
         /// Place all rainy days at the beginning of each week
         case end
 
@@ -814,7 +814,7 @@ struct DailyNormalsCalculator {
     }
 }*/
 
-enum ExportFormat: String, RawRepresentableString, CaseIterable {
+enum ExportFormat: String, StringEnumHashable, RawRepresentableString, CaseIterable {
     case netcdf
     case parquet
 }

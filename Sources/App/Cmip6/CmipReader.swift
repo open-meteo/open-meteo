@@ -5,7 +5,7 @@ import OpenMeteoSdk
 
 
 /// Derived variables that do not need bias correction, but use bias corrected inputs
-enum Cmip6VariableDerivedPostBiasCorrection: String, GenericVariableMixable, CaseIterable {
+enum Cmip6VariableDerivedPostBiasCorrection: String, StringEnumHashable, GenericVariableMixable, CaseIterable {
     case snowfall_sum
     case rain_sum
     case dewpoint_2m_max
@@ -29,7 +29,7 @@ enum Cmip6VariableDerivedPostBiasCorrection: String, GenericVariableMixable, Cas
     case vapor_pressure_deficit_max
 }
 
-enum Cmip6VariableDerivedBiasCorrected: String, GenericVariableMixable, CaseIterable, GenericVariableBiasCorrectable {
+enum Cmip6VariableDerivedBiasCorrected: String, StringEnumHashable, GenericVariableMixable, CaseIterable, GenericVariableBiasCorrectable {
     case et0_fao_evapotranspiration_sum
     case leaf_wetness_probability_mean
     case soil_moisture_0_to_100cm_mean

@@ -1,5 +1,3 @@
-import Foundation
-
 public struct YearMonth: Strideable, Comparable {
     private let monthsSince0: Int
 
@@ -21,10 +19,8 @@ public struct YearMonth: Strideable, Comparable {
     }
 
     public init(timestamp: Timestamp) {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let components = calendar.dateComponents([.year, .month], from: Date(timeIntervalSince1970: TimeInterval(timestamp.timeIntervalSince1970)))
-        self.init(year: components.year!, month: components.month!)
+        let date = timestamp.utcDate
+        self.init(year: Int(date.year), month: Int(date.month))
     }
 
     public func distance(to other: YearMonth) -> Int {

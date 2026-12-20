@@ -1,7 +1,7 @@
 /// 6-hourly variables in O320 grid
 /// 10u/10v/100u/100v/2d/2t/msl/200u/200v/cp/sst/sf/stl1/stl2/stl3/stl4/fdir/ssrd/tcc/tp/10fg/sund/mx2t6/mn2t6/swvl1/swvl2/swvl3/swvl4
 /// 0/to/1104/by/6
-enum EcmwfEC46Variable6Hourly: String, EcmwfSeasVariable, CaseIterable {
+enum EcmwfEC46Variable6Hourly: String, StringEnumHashable, EcmwfSeasVariable, CaseIterable {
     case temperature_2m
     case dew_point_2m
     case pressure_msl
@@ -197,8 +197,10 @@ enum EcmwfEC46Variable6Hourly: String, EcmwfSeasVariable, CaseIterable {
             return .backwards_sum
         case .precipitation, .showers:
             return .backwards_sum
-        case .shortwave_radiation, .direct_radiation:
+        case .shortwave_radiation:
             return .solar_backwards_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_averaged
         case .soil_temperature_0_to_7cm:
             return .hermite(bounds: nil)
         case .soil_temperature_7_to_28cm:
@@ -390,7 +392,7 @@ enum EcmwfEC46Variable6Hourly: String, EcmwfSeasVariable, CaseIterable {
  type                = efi,
  param               = tpi/2ti
  */
-enum EcmwfEC46VariableWeekly: String, EcmwfSeasVariable, CaseIterable {
+enum EcmwfEC46VariableWeekly: String, StringEnumHashable, EcmwfSeasVariable, CaseIterable {
     case temperature_2m_anomaly_gt1
     case temperature_2m_anomaly_gt2
     case temperature_2m_anomaly_gt0

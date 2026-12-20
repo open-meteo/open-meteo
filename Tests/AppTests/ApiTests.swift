@@ -4,6 +4,17 @@ import Testing
 import VaporTesting
 
 @Suite struct ApiTests {
+    @Test func commaSeparatedParameters() throws {
+        #expect(["", ",,,", ","].commaSeparatedFieldCount == 0)
+        #expect([",47.5,,", "", "-1.25,1e2,", "0", "1"].commaSeparatedFieldCount == 5)
+        #expect(try Float.load(commaSeparated: [",47.5,,", "", "-1.25,1e2,"]) == [47.5, -1.25, 100])
+        #expect(try Int.load(commaSeparated: ["+3,-2", ",,0"]) == [3, -2, 0])
+        let variables = try ForecastVariable.load(commaSeparated: ["temperature_2m,", ",wind_speed_10m,temperature_850hPa"])
+        #expect(variables.map(\.rawValue) == ["temperature_2m", "wind_speed_10m", "temperature_850hPa"])
+        #expect(throws: DecodingError.self) { try Int.load(commaSeparated: ["1", "2,invalid,3"]) }
+        #expect(throws: DecodingError.self) { try ForecastVariable.load(commaSeparated: ["temperature_2m,unknown"]) }
+    }
+
     /*@Test func generateS3SyncCommands() throws {
         for domain in DomainRegistry.allCases {
             let d = domain.rawValue
@@ -17,6 +28,22 @@ import VaporTesting
         let t2m = FlatBufferVariable(rawValue: "temperature_2m_minimum_previous_day4")
         #expect(t2m == FlatBufferVariable(variable: .altitude(variable: .temperature, altitude: 2), previousDay: 4, aggregation: .minimum))
     }*/
+
+    @Test func timestampFormatting() {
+        let times = [Timestamp(-1801), .noData, Timestamp(-1800), Timestamp(0), Timestamp(-1801)]
+        let json = times.iterate(format: .iso8601, utc_offset_seconds: 1800, quotedString: true, onlyDate: false)
+        let expected = ["\"1969-12-31T23:59\"", "null", "\"1970-01-01T00:00\"", "\"1970-01-01T00:30\"", "\"1969-12-31T23:59\""]
+        #expect(Array(json) == expected)
+        #expect(Array(json) == expected)
+        let unix = times.iterate(format: .unixtime, utc_offset_seconds: 1800, quotedString: true, onlyDate: true)
+        #expect(Array(unix) == ["-1801", "null", "-1800", "0", "-1801"])
+
+        let range = TimerangeDt(start: Timestamp(2024, 3, 1), nTime: 3, dtSeconds: 900)
+        let csv = range.iterate(format: .iso8601, utc_offset_seconds: -900, quotedString: false, onlyDate: false)
+        #expect(Array(csv) == ["2024-02-29T23:45", "2024-03-01T00:00", "2024-03-01T00:15"])
+        let dates = range.iterate(format: .iso8601, utc_offset_seconds: -900, quotedString: true, onlyDate: true)
+        #expect(Array(dates) == ["\"2024-02-29\"", "\"2024-03-01\"", "\"2024-03-01\""])
+    }
 
     @Test func timeSelection() throws {
         let current = Timestamp(2024, 02, 03, 12, 24)

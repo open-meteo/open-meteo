@@ -1,5 +1,5 @@
 /// AICON surface and single-level output variables.
-enum AiconSurfaceVariable: String, CaseIterable, IconVariableDownloadable {
+enum AiconSurfaceVariable: String, StringEnumHashable, CaseIterable, IconVariableDownloadable {
     case temperature_2m
     case relative_humidity_2m
     case pressure_msl

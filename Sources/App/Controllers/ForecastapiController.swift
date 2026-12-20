@@ -518,6 +518,13 @@ struct MultiDomainsReader: ModelFlatbufferSerialisable {
         }
     }
 
+    func releaseCache() {
+        readerHourly?.releaseCache()
+        readerDaily?.releaseCache()
+        readerWeekly?.releaseCache()
+        readerMonthly?.releaseCache()
+    }
+
     func current(variables: [HourlyVariable]?) async throws -> ApiSectionSingle<HourlyVariable>? {
         guard let variables, let readerHourly else {
             return nil
@@ -743,7 +750,7 @@ struct MultiDomainsReader: ModelFlatbufferSerialisable {
  
  Note Nov 2022: Use the term `seamless` instead of `mix`
  */
-enum MultiDomains: String, RawRepresentableString, CaseIterable, Sendable {
+enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseIterable, Sendable {
     case best_match
 
     case gfs_seamless

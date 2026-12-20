@@ -139,7 +139,7 @@ struct MeteoFranceDownload: AsyncCommand {
     }
 
     /// Temporarily keep those varibles to derive others
-    enum MfVariablePrecipTemporary: String, GenericVariable {
+    enum MfVariablePrecipTemporary: String, StringEnumHashable, GenericVariable {
         case tgrp // graupel
         case tirf // rain
         case tsnowp // snow
