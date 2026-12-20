@@ -1,6 +1,6 @@
 import Foundation
 
-enum GfsWaveVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum GfsWaveVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case wave_height
     case wave_period
     case wave_direction

@@ -14,7 +14,7 @@ extension EcmwfReaderVariable {
 }
 
 /// Stored fields for IFS 0.25° deterministic, ensemble and mean/spread products.
-enum EcmwfIfsVariable: String, EcmwfReaderVariable {
+enum EcmwfIfsVariable: String, StringEnumHashable, EcmwfReaderVariable {
     case precipitation
     case precipitation_type
     case snowfall_water_equivalent
@@ -138,7 +138,7 @@ enum EcmwfIfsVariable: String, EcmwfReaderVariable {
 }
 
 /// Stored fields for operational AIFS Single, ENS and mean/spread products.
-enum EcmwfAifsVariable: String, EcmwfReaderVariable {
+enum EcmwfAifsVariable: String, StringEnumHashable, EcmwfReaderVariable {
     case precipitation
     case snowfall_water_equivalent
     case showers

@@ -1,4 +1,4 @@
-enum EumetsatSarahVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum EumetsatSarahVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case shortwave_radiation
     case direct_radiation
 
@@ -33,8 +33,10 @@ enum EumetsatSarahVariable: String, CaseIterable, GenericVariable, GenericVariab
 
     var interpolation: ReaderInterpolation {
         switch self {
-        case .shortwave_radiation, .direct_radiation:
+        case .shortwave_radiation:
             return .solar_backwards_missing_not_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_missing_not_averaged
         }
     }
 

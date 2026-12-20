@@ -1,5 +1,5 @@
 /// ECMWF weather models directly retrieved via ECPDS delivery
-enum EcmwfEcpdsDomain: String, GenericDomain {
+enum EcmwfEcpdsDomain: String, StringEnumHashable, GenericDomain {
     case ifs
     case wam
     

@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="565" viewBox="0 0 900 565" role="img" aria-labelledby="title desc">
+  <title id="title">SARAH-3 scan time and backwards average</title>
+  <desc id="desc">The scan starts at 16:00 UTC. In this example the satellite observes Windhoek at 16:05, when instantaneous GHI is 180 W/m². The sun moves lower toward the horizon during the scan. Open-Meteo reports 138.4 W/m² at 16:30 as the backwards average for the entire 30-minute interval.</desc>
+  <rect width="900" height="565" rx="12" fill="#f4f8fb"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#132f47">
+    <text x="25" y="38" font-size="26" font-weight="700">SARAH-3 scan time and backwards average</text>
+    <text x="25" y="65" font-size="17" fill="#415c70">Windhoek  ·  20 March 2024  ·  UTC  ·  Illustrative global horizontal irradiance (GHI)</text>
+    <rect x="18" y="82" width="864" height="465" rx="10" fill="white"/>
+
+    <defs>
+      <linearGradient id="sky" x2="0" y2="1">
+        <stop stop-color="#e6f4ff"/>
+        <stop offset=".65" stop-color="#fff6df"/>
+        <stop offset="1" stop-color="#ffdfb8"/>
+      </linearGradient>
+      <mask id="ray-clearance" fill="black" maskUnits="userSpaceOnUse" x="36" y="94" width="828" height="176">
+        <rect x="36" y="94" width="828" height="176" fill="white"/>
+        <circle cx="90" cy="119" r="25"/>
+        <circle cx="210" cy="122.4" r="25"/>
+        <circle cx="810" cy="196" r="25"/>
+      </mask>
+      <g id="sun" stroke="#d78300">
+        <path d="M0 -19v4M0 15v4M-19 0h4M15 0h4M-13.4 -13.4l3 3M10.4 10.4l3 3M-13.4 13.4l3 -3M10.4 -10.4l3 -3" stroke-width="2.6" stroke-linecap="round"/>
+        <circle r="11" fill="#ffc13d" stroke-width="2"/>
+      </g>
+    </defs>
+    <rect x="36" y="94" width="828" height="176" rx="8" fill="url(#sky)"/>
+    <path d="M36 118.71Q450 118.02 864 207.26" fill="none" stroke="#506d85" stroke-width="2" mask="url(#ray-clearance)"/>
+    <path d="M90 142V270M210 145.4V270M810 219V270" stroke="#8c7455" stroke-width="1.5" stroke-dasharray="3 5"/>
+    <use href="#sun" x="90" y="119"/>
+    <use href="#sun" x="210" y="122.4"/>
+    <use href="#sun" x="810" y="196"/>
+    <text x="836" y="128" text-anchor="end" font-size="17" font-weight="700">Solar elevation decreases during the scan</text>
+    <path d="M36 270H864" stroke="#75654e" stroke-width="2"/>
+    <text x="450" y="259" text-anchor="middle" fill="#665238" font-size="16">Horizon</text>
+
+    <g transform="translate(0 190)">
+      <!-- 24 pixels per minute, from 16:00 to 16:30 UTC. -->
+      <path d="M90 194H810" stroke="#93aabb" stroke-width="3"/>
+      <path d="M210 188v12M330 188v12M450 188v12M570 188v12M690 188v12" stroke="#93aabb" stroke-width="2"/>
+      <path d="M90 194H210" stroke="#bd411d" stroke-width="3"/>
+      <path d="M90 201V265M810 201V265" stroke="#93aabb" stroke-width="2" stroke-dasharray="4 4"/>
+      <circle cx="90" cy="194" r="6" fill="#132f47"/>
+      <circle cx="210" cy="194" r="9" fill="#bd411d" stroke="white" stroke-width="2"/>
+      <rect x="803" y="187" width="14" height="14" rx="2" fill="#2056bd"/>
+
+      <g text-anchor="middle">
+        <g font-size="17" font-weight="700">
+          <text x="90" y="141">Scan starts</text>
+          <text x="210" text-anchor="start" y="116" fill="#bd411d">Windhoek observation</text>
+          <text x="210" text-anchor="start" y="141" fill="#bd411d">180 W/m² instantaneous GHI</text>
+          <text x="810" y="141" fill="#2056bd">API timestamp</text>
+        </g>
+        <g font-size="22" font-weight="700">
+          <text x="90" y="174">16:00</text>
+          <text x="210" y="174" fill="#bd411d">16:05</text>
+          <text x="810" y="174" fill="#2056bd">16:30</text>
+        </g>
+        <path d="M99 218v8H201v-8" fill="none" stroke="#bd411d" stroke-width="1.5"/>
+        <text x="150" y="249" font-size="16" fill="#a03817">5-minute offset</text>
+        <rect x="90" y="265" width="720" height="46" rx="5" fill="#e2efff"/>
+        <path d="M90 265v46M810 265v46" stroke="#2056bd" stroke-width="3"/>
+        <text x="450" y="295" font-size="19" font-weight="700" fill="#154ba9">138.4 W/m² backwards average over 30 minutes</text>
+        <text x="450" y="339" font-size="16" fill="#415c70">The backwards average is 23.1% lower than the instantaneous GHI at 16:05.</text>
+      </g>
+    </g>
+  </g>
+</svg>

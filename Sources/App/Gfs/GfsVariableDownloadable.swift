@@ -42,7 +42,7 @@ extension GfsSurfaceVariableDownloadable {
     }
 }
 
-enum Gfs013DownloadSurfaceVariable: String, CaseIterable, GfsSurfaceVariableDownloadable {
+enum Gfs013DownloadSurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableDownloadable {
     case temperature_2m, surface_temperature
     case cloud_cover, cloud_cover_low, cloud_cover_mid, cloud_cover_high
     case relative_humidity_2m, pressure_msl, precipitation
@@ -134,7 +134,7 @@ extension Gfs025SurfaceVariable: GfsSurfaceVariableDownloadable {
     var skipHour0: Bool { self == .categorical_freezing_rain }
 }
 
-enum NamDownloadSurfaceVariable: String, CaseIterable, GfsSurfaceVariableDownloadable {
+enum NamDownloadSurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableDownloadable {
     case temperature_2m, surface_temperature
     case cloud_cover, cloud_cover_low, cloud_cover_mid, cloud_cover_high
     case relative_humidity_2m, pressure_msl, precipitation
@@ -211,7 +211,7 @@ enum NamDownloadSurfaceVariable: String, CaseIterable, GfsSurfaceVariableDownloa
     }
 }
 
-enum HrrrDownloadSurfaceVariable: String, CaseIterable, GfsSurfaceVariableDownloadable {
+enum HrrrDownloadSurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableDownloadable {
     case pressure_msl, lifted_index, temperature_2m
     case cloud_cover, cloud_cover_low, cloud_cover_mid, cloud_cover_high
     case relative_humidity_2m, precipitation
@@ -275,7 +275,7 @@ enum HrrrDownloadSurfaceVariable: String, CaseIterable, GfsSurfaceVariableDownlo
     }
 }
 
-enum Hrrr15MinDownloadSurfaceVariable: String, CaseIterable, GfsSurfaceVariableDownloadable {
+enum Hrrr15MinDownloadSurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableDownloadable {
     case temperature_2m, precipitation, frozen_precipitation_percent
     case categorical_freezing_rain, wind_gusts_10m
     case wind_v_component_10m, wind_u_component_10m
@@ -312,7 +312,7 @@ enum Hrrr15MinDownloadSurfaceVariable: String, CaseIterable, GfsSurfaceVariableD
     }
 }
 
-enum Gefs025DownloadSurfaceVariable: String, CaseIterable, GfsSurfaceVariableDownloadable {
+enum Gefs025DownloadSurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableDownloadable {
     case visibility, wind_gusts_10m, pressure_msl
     case soil_temperature_0_to_10cm, soil_moisture_0_to_10cm
     case snow_depth, temperature_2m, relative_humidity_2m
@@ -357,7 +357,7 @@ enum Gefs025DownloadSurfaceVariable: String, CaseIterable, GfsSurfaceVariableDow
     }
 }
 
-enum Gefs05DownloadSurfaceVariable: String, CaseIterable, GfsSurfaceVariableDownloadable {
+enum Gefs05DownloadSurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableDownloadable {
     case visibility, wind_gusts_10m, pressure_msl, snow_depth
     case temperature_2m, temperature_80m, temperature_100m
     case relative_humidity_2m

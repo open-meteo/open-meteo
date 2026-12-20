@@ -48,7 +48,7 @@ struct DmiDownload: AsyncCommand {
     }
 
     /// Temporarily keep those varibles to derive others
-    enum DmiVariableTemporary: String {
+    enum DmiVariableTemporary: String, StringEnumHashable {
         case landmask
         case elevation
 

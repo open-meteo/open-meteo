@@ -3,7 +3,7 @@ import Foundation
 /**
  List of all surface Knmi variables
  */
-enum KnmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum KnmiSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case temperature_2m
     case cloud_cover
     case cloud_cover_low
@@ -191,7 +191,7 @@ enum KnmiSurfaceVariable: String, CaseIterable, GenericVariable, GenericVariable
 /**
  Types of pressure level variables
  */
-enum KnmiPressureVariableType: String, CaseIterable {
+enum KnmiPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_speed
     case wind_direction

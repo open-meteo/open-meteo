@@ -137,7 +137,8 @@ struct EumetsatSarahDownload: AsyncCommand {
                     locationRange: 0..<domain.grid.count,
                     timerange: timerange,
                     sunDeclinationCutOffDegrees: 1,
-                    scanTimeDifferenceHours: meta.timeDifference
+                    scanTimeDifferenceHours: meta.timeDifference,
+                    direct: variable == .direct_radiation
                 )
                 logger.info("\(variable) conversion took \(start.timeElapsedPretty())")
             }
