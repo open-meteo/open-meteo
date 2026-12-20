@@ -4,7 +4,7 @@ import OmFileFormat
 /**
  Group all probabilities variables for all domains in one enum
  */
-enum ProbabilityVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum ProbabilityVariable: String, SingleCaseStringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case precipitation_probability
 
     var omFileName: (file: String, level: Int) {

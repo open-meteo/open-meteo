@@ -63,14 +63,11 @@ public extension IsoDateTime {
         return "\(year)-\(month.zeroPadded(len: 2))-\(day.zeroPadded(len: 2))T\(hour.zeroPadded(len: 2)):\(minute.zeroPadded(len: 2)):\(second.zeroPadded(len: 2))"
     }
 
-    /// Init form unxtimestamp
+    /// Convert Unix seconds to UTC.
     init(timeIntervalSince1970: Int) {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        // day of year = Int(t.tm_yday+1)
-        // day of week = Int(t.tm_wday)
-        self.init(year: Int(t.tm_year + 1900), month: Int(t.tm_mon + 1), day: Int(t.tm_mday), hour: Int(t.tm_hour), minute: Int(t.tm_min), second: Int(t.tm_sec))
+        let timestamp = Timestamp(timeIntervalSince1970)
+        let date = timestamp.utcDate
+        self.init(year: Int(date.year), month: Int(date.month), day: Int(date.day), hour: timestamp.hour, minute: timestamp.minute, second: timestamp.second)
     }
     
     /// With format `yyyy/MM/dd/hh:mmZ`
@@ -78,7 +75,8 @@ public extension IsoDateTime {
         return "\(year)/\(month.zeroPadded(len: 2))/\(day.zeroPadded(len: 2))/\(hour.zeroPadded(len: 2))\(minute.zeroPadded(len: 2))Z"
     }
 
-    /// Decode from `2022-12-23` or `2022-12-23T00:00` or `2022-12-23T00:00:00`
+    /// Parse `yyyy-MM-dd[THH[:mm[:ss]]]` without a time zone, e.g. `2022-12-23T14:30`.
+    /// Omitted time fields default to zero.
     init(fromIsoString str: String) throws {
         guard str.count >= 10, str.count <= 19, str[4..<5] == "-", str[7..<8] == "-" else {
             throw TimeError.InvalidDateFromat
@@ -88,7 +86,7 @@ public extension IsoDateTime {
         }
         guard year >= 1900, year <= 2050,
                 month >= 1, month <= 12,
-                day >= 1, day <= daysInMonth(year: year, month: month)
+                day >= 1, day <= Timestamp.daysInMonth(year: year, month: month)
         else {
             throw TimeError.InvalidDate
         }
@@ -148,6 +146,7 @@ extension IsoDateTime: Codable {
 }
 
 public extension IsoDateTime {
+    /// Parse repeated or comma-separated dates and times, e.g. `2022-12-23T14,2022-12-24T09:30`.
     static func load(commaSeparated: [String]) throws -> [IsoDateTime] {
         try commaSeparated.flatMap { s in
             try s.split(separator: ",").map { date in

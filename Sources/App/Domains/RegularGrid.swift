@@ -92,9 +92,9 @@ struct RegularGrid: Gridable {
             return nil
         }
 
-        let xFraction = (lon - lonMin).truncatingRemainder(dividingBy: dx)
-        let yFraction = (lat - latMin).truncatingRemainder(dividingBy: dy)
-        return GridPoint2DFraction(gridpoint: Int(y) * nx + Int(x), xFraction: xFraction, yFraction: yFraction)
+        let ix = Int(x)
+        let iy = Int(y)
+        return GridPoint2DFraction(gridpoint: iy * nx + ix, xFraction: x - Float(ix), yFraction: y - Float(iy))
     }
 
     func findBox(boundingBox bb: BoundingBoxWGS84) -> RegularGridSlice? {

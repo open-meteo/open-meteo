@@ -1,6 +1,6 @@
 import Foundation
 
-enum MfWaveVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum MfWaveVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case wave_height
     case wave_period
     case wave_direction
@@ -105,7 +105,7 @@ enum MfWaveVariable: String, CaseIterable, GenericVariable, GenericVariableMixab
     }
 }
 
-enum MfCurrentVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum MfCurrentVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case ocean_u_current
     case ocean_v_current
     case sea_level_height_msl
@@ -152,7 +152,7 @@ enum MfCurrentVariable: String, CaseIterable, GenericVariable, GenericVariableMi
     }
 }
 
-enum MfSSTVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum MfSSTVariable: String, SingleCaseStringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case sea_surface_temperature
 
     var storePreviousForecast: Bool {

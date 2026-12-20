@@ -1,6 +1,6 @@
 import Foundation
 
-enum WeatherNext3Domain: String, GenericDomain, CaseIterable {
+enum WeatherNext3Domain: String, StringEnumHashable, GenericDomain, CaseIterable {
     case surface, station
 
     var domainRegistry: DomainRegistry {
@@ -71,7 +71,7 @@ enum WeatherNext3Domain: String, GenericDomain, CaseIterable {
     }
 }
 
-enum WeatherNext3Statistic: String, CaseIterable {
+enum WeatherNext3Statistic: String, StringEnumHashable, CaseIterable {
     case mean, p10, p25, p50, p75, p90
 }
 
@@ -83,7 +83,7 @@ protocol WeatherNext3Field: RawRepresentable, CaseIterable, Hashable, Sendable w
     var statistics: [WeatherNext3Statistic] { get }
 }
 
-enum WeatherNext3StationField: String, WeatherNext3Field {
+enum WeatherNext3StationField: String, StringEnumHashable, WeatherNext3Field {
     case temperature_2m
     case dew_point_2m
 
@@ -100,7 +100,7 @@ enum WeatherNext3StationField: String, WeatherNext3Field {
     var statistics: [WeatherNext3Statistic] { WeatherNext3Statistic.allCases }
 }
 
-enum WeatherNext3SurfaceField: String, WeatherNext3Field {
+enum WeatherNext3SurfaceField: String, StringEnumHashable, WeatherNext3Field {
     case pressure_msl
     case sea_surface_temperature
     case precipitation
@@ -246,7 +246,7 @@ struct WeatherNext3Variable<Field: WeatherNext3Field>: GenericVariable {
         let nativeStep = WeatherNext3Domain.nativeStepSeconds
         guard time.range.lowerBound.timeIntervalSince1970.isMultiple(of: nativeStep) else { return false }
         switch interpolation {
-        case .backwards_sum, .solar_backwards_averaged:
+        case .backwards_sum, .solar_backwards_averaged, .solar_direct_backwards_averaged:
             // Interval percentiles require member-level data to calculate at a different resolution.
             return time.dtSeconds == nativeStep
         default:
@@ -257,6 +257,7 @@ struct WeatherNext3Variable<Field: WeatherNext3Field>: GenericVariable {
 
     var interpolation: ReaderInterpolation {
         if field.unit == .millimetre { return .backwards_sum }
+        if field.rawValue == "direct_radiation" { return .solar_direct_backwards_averaged }
         if field.unit == .wattPerSquareMetre { return .solar_backwards_averaged }
         return .linear
     }

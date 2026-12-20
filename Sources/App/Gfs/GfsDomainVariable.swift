@@ -1,5 +1,5 @@
 /// Stored surface fields for NAM CONUS.
-enum NamSurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBacked {
+enum NamSurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableMetadataBacked {
     case temperature_2m, surface_temperature
     case cloud_cover, cloud_cover_low, cloud_cover_mid, cloud_cover_high
     case relative_humidity_2m, pressure_msl, precipitation
@@ -18,7 +18,7 @@ enum NamSurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBacked 
 }
 
 /// Stored hourly HRRR fields. This is also the intentional union used to mix hourly and 15-minute HRRR data.
-enum HrrrSurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBacked {
+enum HrrrSurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableMetadataBacked {
     case pressure_msl, lifted_index, temperature_2m
     case cloud_cover, cloud_cover_low, cloud_cover_mid, cloud_cover_high
     case relative_humidity_2m, precipitation
@@ -35,7 +35,7 @@ enum HrrrSurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBacked
 }
 
 /// Stored HRRR 15-minute fields, excluding download-only snowfall inputs.
-enum Hrrr15MinSurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBacked {
+enum Hrrr15MinSurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableMetadataBacked {
     case temperature_2m, precipitation, categorical_freezing_rain
     case wind_gusts_10m
     case wind_v_component_10m, wind_u_component_10m
@@ -45,7 +45,7 @@ enum Hrrr15MinSurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataB
 
 }
 
-enum Gefs025SurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBacked {
+enum Gefs025SurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableMetadataBacked {
     case visibility, wind_gusts_10m, pressure_msl
     case soil_temperature_0_to_10cm, soil_moisture_0_to_10cm
     case snow_depth, temperature_2m, relative_humidity_2m
@@ -56,7 +56,7 @@ enum Gefs025SurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBac
 
 }
 
-enum Gefs05SurfaceVariable: String, CaseIterable, GfsSurfaceVariableMetadataBacked {
+enum Gefs05SurfaceVariable: String, StringEnumHashable, CaseIterable, GfsSurfaceVariableMetadataBacked {
     case visibility, wind_gusts_10m, pressure_msl, snow_depth
     case temperature_2m, temperature_80m, temperature_100m
     case relative_humidity_2m

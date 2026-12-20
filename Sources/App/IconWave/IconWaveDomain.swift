@@ -4,7 +4,7 @@ import OmFileFormat
 /**
  Domain definition for ICON wave models
  */
-enum IconWaveDomain: String, CaseIterable, GenericDomain {
+enum IconWaveDomain: String, StringEnumHashable, CaseIterable, GenericDomain {
     case gwam
     case ewam
 
@@ -73,7 +73,7 @@ enum IconWaveDomain: String, CaseIterable, GenericDomain {
     }
 }
 
-enum IconWaveVariable: String, CaseIterable, GenericVariable, GenericVariableMixable {
+enum IconWaveVariable: String, StringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     // case windspeed_10m // Disabled, because already available in better quality in regular domains
     // case winddirection_10m
     case wave_height

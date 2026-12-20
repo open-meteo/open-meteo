@@ -23,7 +23,7 @@ enum WeatherNextPressureLevel: Int, CaseIterable, Sendable {
 /**
  WeatherNext surface variables.
  */
-enum WeatherNextSurfaceVariable: String, CaseIterable, GenericVariableMixable, GenericVariable {
+enum WeatherNextSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariableMixable, GenericVariable {
     case wind_u_component_100m
     case wind_v_component_100m
     case wind_u_component_10m
@@ -128,7 +128,7 @@ enum WeatherNextSurfaceVariable: String, CaseIterable, GenericVariableMixable, G
     }
 }
 
-enum WeatherNextPressureVariableType: String, CaseIterable, Sendable {
+enum WeatherNextPressureVariableType: String, StringEnumHashable, CaseIterable, Sendable {
     case geopotential_height
     case relative_humidity
     case specific_humidity

@@ -1,6 +1,6 @@
 import Foundation
 
-enum IconPressureVariableType: String, CaseIterable {
+enum IconPressureVariableType: String, StringEnumHashable, CaseIterable {
     case temperature
     case wind_u_component
     case wind_v_component
@@ -83,7 +83,7 @@ typealias IconVariable = SurfaceAndPressureVariable<IconSurfaceVariable, IconPre
 /**
  Available variables to download from the DWD open data server
  */
-enum IconSurfaceVariable: String, CaseIterable, GenericVariableMixable, Sendable {
+enum IconSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariableMixable, Sendable {
     case temperature_2m
     case cloud_cover // cloudcover total
     case cloud_cover_low
@@ -436,7 +436,7 @@ enum IconSurfaceVariable: String, CaseIterable, GenericVariableMixable, Sendable
         case .diffuse_radiation:
             return .solar_backwards_averaged
         case .direct_radiation:
-            return .solar_backwards_averaged
+            return .solar_direct_backwards_averaged
         case .visibility:
             return .linear
         }
@@ -451,7 +451,7 @@ enum IconSurfaceVariable: String, CaseIterable, GenericVariableMixable, Sendable
 }
 
 
-enum DwdIconEpsGlobalVariable: String, Hashable, GenericVariable {
+enum DwdIconEpsGlobalVariable: String, StringEnumHashable, GenericVariable {
     case precipitation
     case shortwave_radiation
     // Historical total shortwave values used the `diffuse_radiation` filename.
@@ -537,13 +537,15 @@ enum DwdIconEpsGlobalVariable: String, Hashable, GenericVariable {
             return .hermite(bounds: nil)
         case .relative_humidity_2m:
             return .hermite(bounds: 0...100)
-        case .shortwave_radiation, .legacy_shortwave_radiation, .direct_radiation:
+        case .shortwave_radiation, .legacy_shortwave_radiation:
             return .solar_backwards_averaged
+        case .direct_radiation:
+            return .solar_direct_backwards_averaged
         }
     }
 }
 
-enum DwdIconEuEpsGlobalVariable: String, Hashable, GenericVariable {
+enum DwdIconEuEpsGlobalVariable: String, StringEnumHashable, GenericVariable {
     case precipitation
     case direct_radiation
     case diffuse_radiation
@@ -630,13 +632,14 @@ enum DwdIconEuEpsGlobalVariable: String, Hashable, GenericVariable {
         // GRIB stepType=max denotes preceding-interval maxima, so backwards_max preserves their meaning.
         case .wind_gusts_10m: return .backwards_max
         case .relative_humidity_2m: return .hermite(bounds: 0...100)
-        case .direct_radiation, .diffuse_radiation: return .solar_backwards_averaged
+        case .diffuse_radiation: return .solar_backwards_averaged
+        case .direct_radiation: return .solar_direct_backwards_averaged
         case .cape: return .hermite(bounds: 0...10e9)
         }
     }
 }
 
-enum DwdIconD2EpsGlobalVariable: String, Hashable, GenericVariable {
+enum DwdIconD2EpsGlobalVariable: String, StringEnumHashable, GenericVariable {
     case precipitation
     case rain
     case showers
@@ -776,7 +779,8 @@ enum DwdIconD2EpsGlobalVariable: String, Hashable, GenericVariable {
         // GRIB stepType=max denotes preceding-interval maxima, so backwards_max preserves their meaning.
         case .wind_gusts_10m: return .backwards_max
         case .relative_humidity_2m: return .hermite(bounds: 0...100)
-        case .direct_radiation, .diffuse_radiation: return .solar_backwards_averaged
+        case .diffuse_radiation: return .solar_backwards_averaged
+        case .direct_radiation: return .solar_direct_backwards_averaged
         case .cape: return .hermite(bounds: 0...10e9)
         case .convective_inhibition: return .hermite(bounds: 0...10e9)
         case .geopotential_height_850hPa: return .hermite(bounds: nil)

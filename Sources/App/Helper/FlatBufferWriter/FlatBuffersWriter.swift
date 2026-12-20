@@ -37,6 +37,7 @@ extension ForecastapiResult {
                         fbb.clear(keepingCapacity: true)
                         try await b.flushIfRequired()
                     }
+                    location.releaseCache()
                 }
                 try await b.flush()
                 try await b.end()
