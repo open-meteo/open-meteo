@@ -78,8 +78,9 @@ import Testing
                 resultsByVariable[name, default: []].append(result)
             }
         }
-        // Location-dependent variables must differ between locations, or the test does not test anything
-        for name in ["surface_pressure", "sunshine_duration", "et0_fao_evapotranspiration", "global_tilted_irradiance", "snowfall_water_equivalent"] {
+        // Location-dependent variables must differ between locations, or the test does not test anything.
+        // Note: with default tilt == 0, `global_tilted_irradiance` delegates to `shortwave_radiation` directly.
+        for name in ["surface_pressure", "sunshine_duration", "direct_normal_irradiance", "et0_fao_evapotranspiration", "shortwave_radiation_instant", "snowfall_water_equivalent"] {
             let results = try #require(resultsByVariable[name])
             #expect(!sameValues(results[0], results[2]), "\(name) for \(domain)")
         }
