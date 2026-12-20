@@ -301,6 +301,9 @@ struct DownloadIconCommand: AsyncCommand {
 
                 if let variable = variable as? IconSurfaceVariable {
                     variable.correctDownloadedValues(data: &array2d.data)
+                    if variable == .cloud_ceiling {
+                        variable.convertCloudHeightToAboveGround(data: &array2d.data, elevation: domainElevation)
+                    }
 
                     if [IconSurfaceVariable.precipitation, .temperature_2m, .snowfall_height, .rain, .snowfall_water_equivalent, .snowfall_convective_water_equivalent, .weather_code, .freezing_level_height, .pressure_msl, .relative_humidity_2m].contains(variable) {
                         await storage.set(variable: variable, timestamp: timestamp, member: member, data: array2d)
