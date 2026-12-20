@@ -38,8 +38,12 @@ enum Meteorology {
         return windirectionFast(u: u, v: v).map(oppositeDirection)
     }
     
-    /// Calculate evapotranspiration
+    /// Calculate evapotranspiration in mm per hour from latent heat flux in W/m². Missing latent heat flux stays NaN.
     @inlinable static func evapotranspiration(latentHeatFlux: Float) -> Float {
+        // `max(0, .nan)` is 0, which would turn missing data into zero evapotranspiration
+        if latentHeatFlux.isNaN {
+            return .nan
+        }
         return max(0, latentHeatFlux * -3600 / 2.5e6)
     }
     

@@ -107,6 +107,11 @@ import Testing
 
         et0day = Meteorology.et0EvapotranspirationDaily(temperature2mCelsiusDailyMax: 32, temperature2mCelsiusDailyMin: 18, temperature2mCelsiusDailyMean: 24, windspeed10mMeterPerSecondMean: 8, shortwaveRadiationMJSum: .nan, elevation: 100, extraTerrestrialRadiationMJSum: 28, relativeHumidity: .mean(mean: 66))
         #expect(et0day == 5.4438486)
+
+        // 100 W/m² upward latent heat flux for one hour: 100 * 3600 J / 2.5e6 J/kg = 0.144 mm
+        #expect(Meteorology.evapotranspiration(latentHeatFlux: -100) == 0.144)
+        #expect(Meteorology.evapotranspiration(latentHeatFlux: 50) == 0)
+        #expect(Meteorology.evapotranspiration(latentHeatFlux: .nan).isNaN)
     }
 
     @Test func vaporPressureDeficit() {
