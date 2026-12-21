@@ -68,6 +68,7 @@ Apps:
 - [Evaporative Cooler Forecaster](https://SwampCooler.app) Swamp cooler effectiveness forecast with cost & energy savings, Android/iOS app
 - [FlyDecision](https://flydecision.com/) Automated weather forecast analysis and flight condition scoring for paragliding pilots, with interactive takeoff mapping.
 - [Frontside](https://frontside.live) Ranks every surf break near you on one map from Open-Meteo marine and wind forecasts, scored per break, so you know which one is worth the drive today. Free web app, no login.
+- [GNOMY Weather](https://www.github.com/mountain-cairn/gnomy-weather) A gtk4 weather app with extended features such as comparing two places or inspect the weather on an itinary (OSMR).
 - [Going Blue](https://going.blue/) Expedition weather forecasts via satellite, with a custom codec that packs hundreds of forecast data points into each message.
 - [Heat Rules](https://heatrules.com/) A free browser-based calculator for occupational heat exposure limits. Inputs: location, work intensity, acclimatization status. Outputs: work/rest schedule, water intake, and the standard each number comes from.
 - [Heliora](https://heliora.app/) Free browser planner for the Sun, Moon and Milky Way against the real terrain horizon. Shows forecast cloud cover for the next 16 days and 20-year ERA5 clear-sky odds for any pin and date.
