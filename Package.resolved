@@ -69,7 +69,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/open-meteo/om-file-format.git",
       "state" : {
-        "revision" : "bedc3a318f9f371515d418c6d195edccf205b3e6"
+        "revision" : "328517abbddeaf79506abbfd7097894789c6426b"
       }
     },
     {
