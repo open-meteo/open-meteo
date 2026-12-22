@@ -69,7 +69,7 @@ jobs:
           # credential left behind in the checkout.
           persist-credentials: false
       - name: Scan and push the report
-        uses: getplumber/plumber@e18ebae58440cee6258b2d0b4cd079047d640c62 # v0.7.29
+        uses: getplumber/plumber@09facb2dc36d715eaa31dc0a4a97008cde99cf5e # v0.7.39
         with:
           score-push: true
           score-endpoint: https://app.getplumber.tech/ingest
