@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.1](https://github.com/open-meteo/open-meteo/compare/1.10.0...1.10.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* Noble build fails in release CI ([#2486](https://github.com/open-meteo/open-meteo/issues/2486)) ([0384161](https://github.com/open-meteo/open-meteo/commit/03841618b3d87285d6ce842dad0c0efd4ecca24c))
+
 ## [1.10.0](https://github.com/open-meteo/open-meteo/compare/1.9.0...1.10.0) (2026-12-22)
 
 
