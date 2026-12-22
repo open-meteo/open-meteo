@@ -2,7 +2,7 @@
 # Build image
 # ================================
 #FROM swift:5.7.0-jammy as build
-FROM ghcr.io/open-meteo/docker-container-build:0.0.10 AS build
+FROM ghcr.io/open-meteo/docker-container-build:0.0.13@sha256:84debebe72af4e0ff7595bc8565be5df538e66d0035d95c60b5b40e18d37667d AS build
 EXPOSE 8080
 USER root
 

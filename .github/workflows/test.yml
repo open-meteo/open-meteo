@@ -20,13 +20,9 @@ env:
   cache_version: 1
 
 jobs:
-  images:
-    uses: ./.github/workflows/build_images.yml
-
   linux:
-    needs: images
     runs-on: ubuntu-22.04
-    container: ${{ needs.images.outputs.build_jammy }}
+    container: ghcr.io/open-meteo/docker-container-build:0.0.13@sha256:84debebe72af4e0ff7595bc8565be5df538e66d0035d95c60b5b40e18d37667d
     name: Linux
     steps:
     - name: Get Swift Version

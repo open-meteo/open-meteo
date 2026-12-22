@@ -1,7 +1,7 @@
 # ================================
 # Build image contains swift compiler and libraries like netcdf or eccodes
 # ================================
-FROM ghcr.io/open-meteo/docker-container-build:0.0.10@sha256:7455e7fcf7013373bce410b3683112977cd1be5260c9927ef5278a5337c05598 AS build
+FROM ghcr.io/open-meteo/docker-container-build:0.0.13@sha256:84debebe72af4e0ff7595bc8565be5df538e66d0035d95c60b5b40e18d37667d AS build
 WORKDIR /build
 
 # First just resolve dependencies.
@@ -21,7 +21,7 @@ RUN ENABLE_PARQUET=TRUE MARCH_SKYLAKE=TRUE swift build -c release
 # ================================
 # Run image contains swift runtime libraries, netcdf, eccodes, cdo and cds utilities
 # ================================
-FROM ghcr.io/open-meteo/docker-container-run:0.0.17@sha256:1836507a267231677fa1b229205ee53a41d79af226a623b0f4935f196900d516
+FROM ghcr.io/open-meteo/docker-container-run:0.1.1@sha256:82d0e69bcbcb7a340f138c01738d4ff36de19aea1b3bc78c332f992bb6438dde
 
 ENV ICU_TIMEZONE_FILES_DIR=/usr/share/zoneinfo-icu/44/le
 
