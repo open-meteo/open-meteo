@@ -3,10 +3,10 @@ on:
     tags:
       - '*.*.*'
 
-name: Upload Release Asset
+name: Publish Jammy APT repository
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: publish-jammy-apt
@@ -74,17 +74,6 @@ jobs:
         for file in usr/local/bin/openmeteo-api usr/local/bin/swift-backtrace "$resources/timezone16.bin" "$resources/timezone21.bin"; do
           grep -Fxq "$file" <<< "$files" || { echo "::error::Missing $file in $PACKAGE"; exit 1; }
         done
-    - name: Release
-      uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
-      with:
-        allowUpdates: true
-        omitBodyDuringUpdate: true
-        omitNameDuringUpdate: true
-        omitDraftDuringUpdate: true
-        omitPrereleaseDuringUpdate: true
-        generateReleaseNotes: true
-        artifacts: ${{ env.PACKAGE }}
-        draft: true
     - name: Create APT repository
       uses: patrick-zippenfenig/apt-repo-action@e85e1d4747cec9707a8b2affdc96afb4173ff2dd # master
       with:
