@@ -173,7 +173,7 @@ For other enquiries, contact info@open-meteo.com.
 
 ## Run your own API
 
-You can self-host Open-Meteo with Docker or the prebuilt package for Ubuntu 22.04. The API can access the public Open-Meteo database remotely and cache requested data locally, so you do not need to download complete weather models to get started.
+You can self-host Open-Meteo with Docker or prebuilt packages for Ubuntu 22.04 and 24.04 LTS (amd64). The API can access the public Open-Meteo database remotely and cache requested data locally, so you do not need to download complete weather models to get started.
 
 - Follow the [Getting Started guide](docs/getting-started.md) to launch an API instance.
 - See [Downloading Weather Models](docs/downloading-datasets.md) to maintain a local weather database.
