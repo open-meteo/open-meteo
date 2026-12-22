@@ -1,0 +1,42 @@
+name: Resolve build images
+
+on:
+  workflow_call:
+    outputs:
+      build_jammy:
+        value: ${{ jobs.images.outputs.build_jammy }}
+      build_noble:
+        value: ${{ jobs.images.outputs.build_noble }}
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    outputs:
+      build_jammy: ${{ steps.resolve.outputs.build_jammy }}
+      build_noble: ${{ steps.resolve.outputs.build_noble }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /Dockerfile
+            /Dockerfile.noble
+          sparse-checkout-cone-mode: false
+      - name: Read pinned build images
+        id: resolve
+        shell: bash
+        run: |
+          resolve_image() {
+            local output=$1 file=$2 repository=$3 image
+            image=$(awk 'toupper($1) == "FROM" { print $2; exit }' "$file")
+            if [[ ! $image =~ ^ghcr\.io/open-meteo/${repository}:[a-zA-Z0-9_.-]+@sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error file=$file::Expected a pinned $repository image in the first FROM instruction"
+              exit 1
+            fi
+            echo "$output=$image" >> "$GITHUB_OUTPUT"
+          }
+          resolve_image build_jammy Dockerfile docker-container-build
+          resolve_image build_noble Dockerfile.noble docker-container-build-noble
