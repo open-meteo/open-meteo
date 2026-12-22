@@ -33,9 +33,9 @@ WORKDIR /app
 
 # Copy build artifacts
 COPY --from=build --chown=openmeteo:openmeteo /build/.build/release/openmeteo-api /app
-RUN mkdir -p /app/Resources
-# COPY --from=build --chown=openmeteo:openmeteo /build/Resources /app/Resources
-COPY --from=build --chown=openmeteo:openmeteo /build/.build/release/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources /app/Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources
+# SwiftPM's generated bundle layout varies by toolchain. Use the pinned package's
+# databases at the path expected by TimezoneWithOffset.
+COPY --from=build --chown=openmeteo:openmeteo /build/.build/checkouts/SwiftTimeZoneLookup/Sources/SwiftTimeZoneLookup/Resources/timezone*.bin /app/Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources/
 COPY --from=build --chown=openmeteo:openmeteo /build/Public /app/Public
 
 # Attach a volume
