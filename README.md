@@ -84,6 +84,7 @@ Apps:
 - [monkeysnow](https://github.com/kcluit/monkeysnow) The most customizable resort/snow forecast website for ski and board!
 - [Mousam](https://amit9838.github.io/mousam/) A weather app for GNU/Linux that displays the weather at a glance
 - [Munetios Weather](https://weather.munetios.com) A privacy-first, non-commercial weather web app using Open-Meteo data with no tracking.
+- [NIGHT](https://getnight.app/) Android app that scores each night for astrophotography against your own telescope, camera and filters, and shows when the clear window opens and ends.
 - [OnSun](https://onsun.app/) Solar forecast app for iOS and Android that shows how much power a home's solar panels will make and when, through each day of the week ahead, and suggests when to run the dishwasher, washing machine or EV charger on your own solar. No hardware or account needed.
 - [OSS Weather](https://github.com/Akylas/oss-weather) - Multi-model/multi-provider Open Source Android/iOS Weather app
 - [Overmorrow](https://github.com/bmaroti9/Overmorrow) A modern material design Android weather app.
