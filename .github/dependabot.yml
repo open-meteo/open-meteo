@@ -4,12 +4,8 @@ updates:
 - package-ecosystem: swift
   directory: "/"
   schedule:
-    #interval: daily
-    #time: "13:00"
     interval: "weekly"
   open-pull-requests-limit: 10
-  reviewers:
-  - patrick-zippenfenig
   allow:
   - dependency-type: direct
   - dependency-type: indirect
@@ -19,23 +15,23 @@ updates:
     swift-dependencies:
       patterns:
         - "*"
-    #swift-core:
-    #  patterns:
-    #    - "github.com/apple/*"
-    #vapor:
-    #  patterns:
-    #    - "github.com/vapor/*"
 - package-ecosystem: "docker"
   directory: "/"
   schedule:
     interval: "weekly"
   commit-message:
     prefix: "fix: "
+  groups:
+    docker:
+      patterns:
+        - "*"
 - package-ecosystem: "github-actions"
   directory: "/"
   schedule:
-    #interval: daily
-    #time: "13:00"
     interval: "weekly"
   commit-message:
     prefix: "fix: "
+  groups:
+    github-actions:
+      patterns:
+        - "*"
