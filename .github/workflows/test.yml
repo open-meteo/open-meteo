@@ -3,10 +3,26 @@
 name: Test
 
 on:
-  push:
-    branches: [ main ]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'openapi/*.yml'
+      - 'CITATION.cff'
+      - 'LICENSE'
+      - '.github/FUNDING.yml'
+      - '.release-please-manifest.json'
+      - 'release-please-config.json'
+      - 'version.txt'
+  workflow_dispatch:
+  schedule:
+    # Test the default branch and populate missing caches for PRs.
+    - cron: '17 2 * * *'
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
