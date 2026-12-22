@@ -13,3 +13,7 @@ github:
     githubActionMustComeFromAuthorizedSources:
       trustedGithubActions:
         - getplumber/*
+        - amannn/action-semantic-pull-request
+        - ncipollo/release-action
+        - patrick-zippenfenig/apt-repo-action
+        - SamKirkland/FTP-Deploy-Action
