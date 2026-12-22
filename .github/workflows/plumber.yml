@@ -90,4 +90,4 @@ jobs:
           # it arrives, and red the day the score drops below where it started.
           # Raise it as the score goes up. Nothing lowers it, and a gate you have
           # edited yourself is left exactly as you wrote it.
-          min-points: 75
+          min-points: 100
