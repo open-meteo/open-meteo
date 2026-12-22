@@ -1,16 +1,6 @@
-# ================================
-# Build image
-# ================================
-#FROM swift:5.7.0-jammy as build
-FROM ghcr.io/open-meteo/docker-container-build:0.0.13@sha256:84debebe72af4e0ff7595bc8565be5df538e66d0035d95c60b5b40e18d37667d AS build
-EXPOSE 8080
-USER root
+FROM ghcr.io/open-meteo/docker-container-build-noble:0.1.0@sha256:cf767f50d6034eccfcc499b06e46bc296d60560e36cc2cb0b86e7259bbf6ed30 AS build
 
+USER root
 ENV DEBIAN_FRONTEND=noninteractive
-#RUN apt update && apt install -y wget gpg
-#RUN wget -qO - https://patrick-zippenfenig.github.io/ecCodes-ubuntu/public.key | gpg --dearmor -o /etc/apt/trusted.gpg.d/ecCodes-ubuntu.gpg
-#RUN echo "deb https://patrick-zippenfenig.github.io/ecCodes-ubuntu/ jammy main" > /etc/apt/sources.list.d/ecCodes-ubuntu.list
-#RUN apt update && apt install -y libnetcdf-dev libeccodes0 libbz2-dev curl && rm -rf /var/lib/apt/lists/*
-RUN mkdir /app
-RUN cd /app
 WORKDIR /app
+EXPOSE 8080
