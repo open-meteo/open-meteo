@@ -3,10 +3,7 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
-    '.github/workflows/build_ubuntu_jammy.yml':
-        - 'actions/cache@v6.1.0'
-        - 'actions/checkout@v7.0.1'
-    '.github/workflows/build_ubuntu_noble.yml':
+    '.github/workflows/build_ubuntu.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
     '.github/workflows/docker.yml':

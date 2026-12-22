@@ -1,8 +1,15 @@
-name: Build Ubuntu Noble package
+name: Build Ubuntu package
 
 on:
   workflow_dispatch:
     inputs:
+      ubuntu:
+        description: Ubuntu release
+        type: choice
+        default: noble
+        options:
+          - noble
+          - jammy
       debug:
         description: Build in debug mode
         type: boolean
@@ -16,21 +23,25 @@ permissions:
   contents: read
 
 concurrency:
-  group: dpkg-manual-noble
+  group: dpkg-manual-${{ inputs.ubuntu }}
   queue: max
 
 env:
   MARCH_SKYLAKE: 'TRUE'
   CONFIGURATION: ${{ inputs.debug && 'debug' || 'release' }}
   ENABLE_PARQUET: ${{ inputs.parquet && 'TRUE' || 'FALSE' }}
-  PACKAGE: openmeteo-api_0.0.0_noble${{ inputs.debug && '_debug' || '' }}_amd64.deb
+  PACKAGE: openmeteo-api_0.0.0_${{ inputs.ubuntu }}${{ inputs.debug && '_debug' || '' }}_amd64.deb
 
 jobs:
-  linux:
+  # Keep the image digests literal so Plumber can verify both pins.
+  noble:
+    if: inputs.ubuntu == 'noble'
     timeout-minutes: 45
     runs-on: ubuntu-24.04
     container: ghcr.io/open-meteo/docker-container-build-noble:0.1.0@sha256:cf767f50d6034eccfcc499b06e46bc296d60560e36cc2cb0b86e7259bbf6ed30
-    steps:
+    env:
+      DISTRO_DEPENDENCIES: '-d libnetcdf19t64 -d "tzdata-icu >= 2026e"'
+    steps: &build_steps
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
@@ -38,7 +49,7 @@ jobs:
       uses: actions/cache@v6.1.0
       with:
         path: .build
-        key: noble-${{ runner.arch }}-skylake-${{ env.CONFIGURATION }}-${{ inputs.parquet && 'parquet' || 'standard' }}-v3-${{ hashFiles('.github/workflows/build_ubuntu_noble.yml', 'Package.swift', 'Package.resolved') }}
+        key: ${{ inputs.ubuntu }}-${{ runner.arch }}-skylake-${{ env.CONFIGURATION }}-${{ inputs.parquet && 'parquet' || 'standard' }}-v3-${{ hashFiles('.github/workflows/build_ubuntu.yml', 'Package.swift', 'Package.resolved') }}
     - name: Detect Parquet runtime dependency
       if: inputs.parquet
       id: parquet
@@ -61,7 +72,7 @@ jobs:
         fpm_opts: >-
           -s dir -t deb -n openmeteo-api -v 0.0.0
           -d "tzdata >= 2026e" -d libeccodes0
-          -d libnetcdf19t64 -d "tzdata-icu >= 2026e"
+          ${{ env.DISTRO_DEPENDENCIES }}
           ${{ steps.parquet.outputs.dependency }}
           --deb-systemd-enable --deb-systemd-auto-start
           --deb-systemd build/openmeteo.slice
@@ -98,3 +109,12 @@ jobs:
           --header "AccessKey: $ACCESS_KEY" \
           --header 'Content-Type: application/octet-stream' \
           "https://storage.bunnycdn.com/dpkg-manual/$PACKAGE"
+
+  jammy:
+    if: inputs.ubuntu == 'jammy'
+    timeout-minutes: 45
+    runs-on: ubuntu-22.04
+    container: ghcr.io/open-meteo/docker-container-build:0.0.13@sha256:84debebe72af4e0ff7595bc8565be5df538e66d0035d95c60b5b40e18d37667d
+    env:
+      DISTRO_DEPENDENCIES: '-d libnetcdf19'
+    steps: *build_steps
