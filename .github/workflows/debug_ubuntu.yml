@@ -15,7 +15,7 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-22.04
-    container: ghcr.io/open-meteo/docker-container-build:0.0.10@sha256:7455e7fcf7013373bce410b3683112977cd1be5260c9927ef5278a5337c05598
+    container: ghcr.io/open-meteo/docker-container-build:0.0.13@sha256:84debebe72af4e0ff7595bc8565be5df538e66d0035d95c60b5b40e18d37667d
     name: Linux
     steps:
     - name: Get Swift Version
