@@ -17,12 +17,12 @@ env:
   swift_package_resolve: ENABLE_PARQUET=TRUE swift package resolve
   swift_build: ENABLE_PARQUET=TRUE swift build --build-tests
   swift_test: ENABLE_PARQUET=TRUE swift test
-  cache_version: 1
+  cache_version: 2
 
 jobs:
   linux:
-    runs-on: ubuntu-22.04
-    container: ghcr.io/open-meteo/docker-container-build:0.0.13@sha256:84debebe72af4e0ff7595bc8565be5df538e66d0035d95c60b5b40e18d37667d
+    runs-on: ubuntu-24.04
+    container: ghcr.io/open-meteo/docker-container-build-noble:0.1.0@sha256:cf767f50d6034eccfcc499b06e46bc296d60560e36cc2cb0b86e7259bbf6ed30
     name: Linux
     steps:
     - name: Get Swift Version
