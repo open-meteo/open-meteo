@@ -49,9 +49,8 @@ jobs:
     - name: Build
       run: |
         ${{ env.swift_build }}
-        mkdir Resources
         cp .build/release/openmeteo-api openmeteo-api
-        cp -r .build/release/*.resources Resources/
+        install -Dm644 -t Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources .build/checkouts/SwiftTimeZoneLookup/Sources/SwiftTimeZoneLookup/Resources/timezone*.bin
     - name: Package
       uses: docker://docker.io/gravitl/github-action-fpm@sha256:b014037fd7e75023872d5ab7bc5e86bb93ffb99e5c65918fbcc8caa243464473
       with:
