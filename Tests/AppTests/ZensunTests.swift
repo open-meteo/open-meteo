@@ -1091,8 +1091,10 @@ import Testing
             let spread: Float
 
             func getStatic(type: ReaderStaticVariable) async throws -> Float? { nil }
-            func prefetchData(variable: Era5Variable, time: TimerangeDtAndSettings) async throws {}
-            func get(variable: Era5Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+            func getPrepared(variable: Era5Variable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+                return PreparedRead(time: time.time) { try await self.read(variable: variable, time: time) }
+            }
+            private func read(variable: Era5Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
                 #expect(variable == .direct_radiation_spread)
                 return DataAndUnit([spread, spread, 0, .nan], .wattPerSquareMetre)
             }
@@ -1235,8 +1237,10 @@ import Testing
             let modelDtSeconds = 3600
 
             func getStatic(type: ReaderStaticVariable) async throws -> Float? { nil }
-            func prefetchData(variable: DwdSisVariable, time: TimerangeDtAndSettings) async throws {}
-            func get(variable: DwdSisVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+            func getPrepared(variable: DwdSisVariable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+                return PreparedRead(time: time.time) { try await self.read(variable: variable, time: time) }
+            }
+            private func read(variable: DwdSisVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
                 #expect(variable == .shortwave_radiation_clear_sky)
                 #expect(time.dtSeconds == 3600)
                 #expect(time.time.count == 7)
@@ -1262,8 +1266,10 @@ import Testing
             let modelDtSeconds = 3600
 
             func getStatic(type: ReaderStaticVariable) async throws -> Float? { nil }
-            func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {}
-            func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+            func getPrepared(variable: Variable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+                return PreparedRead(time: time.time) { try await self.read(variable: variable, time: time) }
+            }
+            private func read(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
                 // Quarter-hour crossings from the Berlin cloud transition and clearing cases.
                 switch variable.rawValue {
                 case "shortwave_radiation":
@@ -1375,11 +1381,12 @@ import Testing
             let modelDtSeconds = 3600
 
             func getStatic(type: ReaderStaticVariable) async throws -> Float? { nil }
-            func prefetchData(variable: IconVariable, time: TimerangeDtAndSettings) async throws {
+            func getPrepared(variable: IconVariable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
                 #expect(time.dtSeconds == 3600)
-                #expect(time.time.count == 2)
+                #expect(time.time.count == 2 || time.time.count == 9)
+                return PreparedRead(time: time.time) { try await self.read(variable: variable, time: time) }
             }
-            func get(variable: IconVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+            private func read(variable: IconVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
                 #expect(time.dtSeconds == 3600)
                 let start = (time.range.lowerBound.timeIntervalSince1970 - Timestamp(2026, 6, 26, 2).timeIntervalSince1970) / 3600
                 let range = start..<(start + time.time.count)
@@ -1424,15 +1431,14 @@ import Testing
         let single = TimerangeDt(start: Timestamp(2026, 6, 26, 5), nTime: 1, dtSeconds: 3600)
         for (name, expected) in [("direct_normal_irradiance_instant", dni), ("shortwave_radiation_instant", total), ("global_tilted_irradiance_instant", flat)] {
             let variable = try #require(ForecastVariable(rawValue: name))
-            _ = try await reader.prefetchData(variable: variable, time: single.toSettings())
-            let result = try #require(await reader.get(variable: variable, time: single.toSettings()))
+            let plan = try #require(await reader.getPrepared(variable: variable, time: single.toSettings()))
+            let result = try await plan.getSingle()
             #expect(arraysEqual(result.data, [expected[3]], accuracy: 0.001))
         }
 
         // A tilted panel needs the next hour for both direct and total radiation.
         let tilted = VariableHourlyDeriver(reader: source, options: try GenericReaderOptions(tilt: 45, azimuth: 0), domainRegistry: .dwd_icon_d2)
         let variable = try #require(ForecastVariable(rawValue: "global_tilted_irradiance_instant"))
-        _ = try await tilted.prefetchData(variable: variable, time: single.toSettings())
         let full = try #require(await tilted.get(variable: variable, time: time.toSettings()))
         let one = try #require(await tilted.get(variable: variable, time: single.toSettings()))
         #expect(arraysEqual(one.data, [full.data[3]], accuracy: 0.001))

@@ -208,8 +208,8 @@ protocol GenericDeriverProtocol: GenericReaderOptionalProtocol {
 }
 
 extension GenericDeriverProtocol {
-    func releaseCache() {
-        reader.releaseCache()
+    func visitGridPoints(_ visit: (OmFileSplitter, Int) -> Void) {
+        reader.visitGridPoints(visit)
     }
 
     var modelLat: Float {
@@ -236,418 +236,102 @@ extension GenericDeriverProtocol {
         return try await reader.getStatic(type: type)
     }
     
-    func get(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        guard let mapping = getDeriverMap(variable: variable) else {
-            return nil
-        }
-        return try await get(variable: mapping, time: time)
+    func getPrepared(variable: VariableOpt, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead? {
+        guard let mapping = getDeriverMap(variable: variable) else { return nil }
+        return prepare(mapping, time: time, in: context)
     }
-    
-    func prefetchData(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> Bool {
-        guard let mapping = getDeriverMap(variable: variable) else {
-            return false
-        }
-        try await prefetchData(variable: mapping, time: time)
-        return true
-    }
-    
-    fileprivate func get(mapping: DerivedMapping<Reader.MixingVar>.RawOrMapped, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        switch mapping {
+
+    private func prepare(_ input: DerivedMapping<Reader.MixingVar>.RawOrMapped, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+        switch input {
         case .raw(let variable):
-            return try await reader.get(variable: variable, time: time)
-        case .mapped(let derivedMapping):
-            return try await get(variable: derivedMapping, time: time)
+            return reader.getPrepared(variable: variable, time: time, in: context)
+        case .mapped(let mapping):
+            return prepare(mapping, time: time, in: context)
         }
     }
 
-    fileprivate func getOptional(mapping: DerivedMapping<Reader.MixingVar>.RawOrMapped?, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        guard let mapping else {
-            return nil
-        }
-        return try await get(mapping: mapping, time: time)
-    }
-    
-    fileprivate func get(variable: Reader.MixingVar?, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        guard let variable else {
-            return nil
-        }
-        return try await reader.get(variable: variable, time: time)
-    }
-    
-    fileprivate func get(variable: DerivedMapping<Reader.MixingVar>, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        switch variable {
+    func prepare(_ mapping: DerivedMapping<Reader.MixingVar>, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+        switch mapping {
         case .ensemble(let input, let reduction):
-            let data = try await reduction.readTimes(time).asyncMap {
-                try await reader.get(variable: input, time: $0)
+            let members = reduction.members.map {
+                reader.getPrepared(variable: input, time: time.with(ensembleMember: $0), in: context)
             }
-            return reduction.calculate(data)
+            return PreparedRead(time: time.time, members: time.ensemble.count) { read in
+                try await reduction.calculate(members.asyncMap { try await read($0) })
+            }
         case .soilMoistureIndex(let input):
-            guard let type = try await reader.getEra5SoilType() else {
-                return DataAndUnit(Array(repeating: .nan, count: time.time.count), .fraction)
+            let moisture = prepare(input, time: time, in: context)
+            return PreparedRead(time: time.time, members: time.ensemble.count) { read in
+                guard let type = try await reader.getEra5SoilType() else {
+                    return DataAndUnit(Array(repeating: .nan, count: time.time.count), .fraction)
+                }
+                return try await DataAndUnit(type.calculateSoilMoistureIndex(read(moisture).data), .fraction)
             }
-            let moisture = try await get(mapping: input, time: time)
-            return DataAndUnit(type.calculateSoilMoistureIndex(moisture.data), .fraction)
         case .direct(let variable):
-            return try await reader.get(variable: variable, time: time)
+            return reader.getPrepared(variable: variable, time: time, in: context)
         case .directShift24Hour(let variable):
-            return try await reader.get(variable: variable, time: time.with(time: time.time.add(-86400)))
+            return reader.getPrepared(variable: variable, time: time.with(time: time.time.add(-86400)), in: context).map(time: time.time) { $0 }
         case .hermiteIntervalExtrema(let variable, let minimum):
             let readTime = HermiteIntervalExtrema.readTime(output: time.time, modelDtSeconds: reader.modelDtSeconds)
-            let input = try await reader.get(variable: variable, time: time.with(time: readTime))
-            return DataAndUnit(HermiteIntervalExtrema.calculate(data: input.data, time: readTime, output: time.time, minimum: minimum), input.unit)
+            return reader.getPrepared(variable: variable, time: time.with(time: readTime), in: context).map(time: time.time) { input in
+                DataAndUnit(HermiteIntervalExtrema.calculate(data: input.data, time: readTime, output: time.time, minimum: minimum), input.unit)
+            }
         case .runningMean(let input, let windowSeconds, let maximumStepSeconds):
             let readTime = time.time.runningMeanReadTime(windowSeconds: windowSeconds, maximumStepSeconds: maximumStepSeconds)
-            let input = try await reader.get(variable: input, time: time.with(time: readTime))
-            return DataAndUnit(
-                input.data.slidingAverageDroppingFirstDt(
+            return reader.getPrepared(variable: input, time: time.with(time: readTime), in: context).map(time: time.time) { input in
+                DataAndUnit(input.data.slidingAverageDroppingFirstDt(
                     dt: windowSeconds / readTime.dtSeconds,
                     outputStride: time.dtSeconds / readTime.dtSeconds
-                ),
-                input.unit
-            )
+                ), input.unit)
+            }
         case .one(let a, let padding, let fn):
-            let a = try await get(mapping: a, time: padding.readTime(time))
-            return fn(a, time)
+            return prepare(a, time: padding.readTime(time), in: context).map(time: time.time) { fn($0, time) }
         case .two(let a, let b, let padding, let fn):
             let inputTime = padding.readTime(time)
-            let a = try await get(mapping: a, time: inputTime)
-            let b = try await get(mapping: b, time: inputTime)
-            return fn(a, b, time)
+            let a = prepare(a, time: inputTime, in: context)
+            let b = prepare(b, time: inputTime, in: context)
+            return PreparedRead(time: time.time, members: time.ensemble.count) { read in try await fn(read(a), read(b), time) }
         case .three(let a, let b, let c, let fn):
-            let a = try await get(mapping: a, time: time)
-            let b = try await get(mapping: b, time: time)
-            let c = try await get(mapping: c, time: time)
-            return fn(a, b, c, time)
+            let a = prepare(a, time: time, in: context)
+            let b = prepare(b, time: time, in: context)
+            let c = prepare(c, time: time, in: context)
+            return PreparedRead(time: time.time, members: time.ensemble.count) { read in try await fn(read(a), read(b), read(c), time) }
         case .four(let a, let b, let c, let d, let fn):
-            let a = try await get(mapping: a, time: time)
-            let b = try await get(mapping: b, time: time)
-            let c = try await get(mapping: c, time: time)
-            let d = try await get(mapping: d, time: time)
-            return fn(a, b, c, d, time)
-        case .weatherCode(cloudcover: let cloudcover, precipitation: let precipitation, convectivePrecipitation: let convectivePrecipitation, snowfallCentimeters: let snowfallCentimeters, gusts: let gusts, cape: let cape, liftedIndex: let liftedIndex, convectiveInhibition: let convectiveInhibition, boundaryLayerHeight: let boundaryLayerHeight, visibilityMeters: let visibilityMeters, categoricalFreezingRain: let categoricalFreezingRain):
-            
-            let cloudcover = try await get(mapping: cloudcover, time: time)
-            let snowfall = try await get(mapping: snowfallCentimeters, time: time)
-            let precipitation = try await reader.get(variable: precipitation, time: time)
-            
-            return DataAndUnit(WeatherCode.calculate(
-                cloudcover: cloudcover.data,
-                precipitation: precipitation.data,
-                convectivePrecipitation: try await getOptional(mapping: convectivePrecipitation, time: time)?.data,
-                snowfallCentimeters: snowfall.data,
-                gusts: try await get(variable: gusts, time: time)?.data,
-                cape: try await get(variable: cape, time: time)?.data,
-                liftedIndex: try await get(variable: liftedIndex, time: time)?.data,
-                convectiveInhibition: try await get(variable: convectiveInhibition, time: time)?.data,
-                pblHeight: try await get(variable: boundaryLayerHeight, time: time)?.data,
-                visibilityMeters: try await get(variable: visibilityMeters, time: time)?.data,
-                categoricalFreezingRain: try await get(variable: categoricalFreezingRain, time: time)?.data,
-                modelDtSeconds: time.dtSeconds,
-                latitude: reader.modelLat), .wmoCode
-            )
-        }
-    }
-    
-    fileprivate func prefetchData(mapping: DerivedMapping<Reader.MixingVar>.RawOrMapped, time: TimerangeDtAndSettings) async throws {
-        switch mapping {
-        case .raw(let variable):
-            try await reader.prefetchData(variable: variable, time: time)
-        case .mapped(let derivedMapping):
-            try await prefetchData(variable: derivedMapping, time: time)
-        }
-    }
-    
-    fileprivate func prefetchData(variable: Reader.MixingVar?, time: TimerangeDtAndSettings) async throws {
-        guard let variable else {
-            return
-        }
-        return try await reader.prefetchData(variable: variable, time: time)
-    }
-    
-    fileprivate func prefetchData(variable: DerivedMapping<Reader.MixingVar>, time: TimerangeDtAndSettings) async throws {
-        switch variable {
-        case .ensemble(let input, let reduction):
-            for readTime in reduction.readTimes(time) {
-                try await reader.prefetchData(variable: input, time: readTime)
+            let a = prepare(a, time: time, in: context)
+            let b = prepare(b, time: time, in: context)
+            let c = prepare(c, time: time, in: context)
+            let d = prepare(d, time: time, in: context)
+            return PreparedRead(time: time.time, members: time.ensemble.count) { read in try await fn(read(a), read(b), read(c), read(d), time) }
+        case .weatherCode(let cloud, let precipitation, let convective, let snow, let gusts, let cape, let liftedIndex, let inhibition, let boundary, let visibility, let freezingRain):
+            let cloud = prepare(cloud, time: time, in: context)
+            let snow = prepare(snow, time: time, in: context)
+            let precip = reader.getPrepared(variable: precipitation, time: time, in: context)
+            let convective = convective.map { prepare($0, time: time, in: context) }
+            let gusts = gusts.map { reader.getPrepared(variable: $0, time: time, in: context) }
+            let cape = cape.map { reader.getPrepared(variable: $0, time: time, in: context) }
+            let liftedIndex = liftedIndex.map { reader.getPrepared(variable: $0, time: time, in: context) }
+            let inhibition = inhibition.map { reader.getPrepared(variable: $0, time: time, in: context) }
+            let boundary = boundary.map { reader.getPrepared(variable: $0, time: time, in: context) }
+            let visibility = visibility.map { reader.getPrepared(variable: $0, time: time, in: context) }
+            let freezingRain = freezingRain.map { reader.getPrepared(variable: $0, time: time, in: context) }
+            let latitude = reader.modelLat
+            return PreparedRead(time: time.time, members: time.ensemble.count) { read in
+                try await DataAndUnit(WeatherCode.calculate(
+                    cloudcover: read(cloud).data,
+                    precipitation: read(precip).data,
+                    convectivePrecipitation: read(convective)?.data,
+                    snowfallCentimeters: read(snow).data,
+                    gusts: read(gusts)?.data,
+                    cape: read(cape)?.data,
+                    liftedIndex: read(liftedIndex)?.data,
+                    convectiveInhibition: read(inhibition)?.data,
+                    pblHeight: read(boundary)?.data,
+                    visibilityMeters: read(visibility)?.data,
+                    categoricalFreezingRain: read(freezingRain)?.data,
+                    modelDtSeconds: time.dtSeconds,
+                    latitude: latitude
+                ), .wmoCode)
             }
-        case .soilMoistureIndex(let input):
-            try await prefetchData(mapping: input, time: time)
-        case .direct(let variable):
-            try await prefetchData(variable: variable, time: time)
-        case .directShift24Hour(let variable):
-            try await prefetchData(variable: variable, time: time.with(time: time.time.add(-86400)))
-        case .hermiteIntervalExtrema(let variable, _):
-            let readTime = HermiteIntervalExtrema.readTime(output: time.time, modelDtSeconds: reader.modelDtSeconds)
-            try await prefetchData(variable: variable, time: time.with(time: readTime))
-        case .runningMean(let input, let windowSeconds, let maximumStepSeconds):
-            let readTime = time.time.runningMeanReadTime(windowSeconds: windowSeconds, maximumStepSeconds: maximumStepSeconds)
-            try await prefetchData(variable: input, time: time.with(time: readTime))
-        case .one(let a, let padding, _):
-            try await prefetchData(mapping: a, time: padding.readTime(time))
-        case .two(let a, let b, let padding, _):
-            let inputTime = padding.readTime(time)
-            try await prefetchData(mapping: a, time: inputTime)
-            try await prefetchData(mapping: b, time: inputTime)
-        case .three(let a, let b, let c, _):
-            try await prefetchData(mapping: a, time: time)
-            try await prefetchData(mapping: b, time: time)
-            try await prefetchData(mapping: c, time: time)
-        case .four(let a, let b, let c, let d, _):
-            try await prefetchData(mapping: a, time: time)
-            try await prefetchData(mapping: b, time: time)
-            try await prefetchData(mapping: c, time: time)
-            try await prefetchData(mapping: d, time: time)
-        case .weatherCode(cloudcover: let cloudcover, precipitation: let precipitation, convectivePrecipitation: let convectivePrecipitation, snowfallCentimeters: let snowfallCentimeters, gusts: let gusts, cape: let cape, liftedIndex: let liftedIndex, convectiveInhibition: let convectiveInhibition, boundaryLayerHeight: let boundaryLayerHeight, visibilityMeters: let visibilityMeters, categoricalFreezingRain: let categoricalFreezingRain):
-            try await prefetchData(mapping: cloudcover, time: time)
-            try await prefetchData(mapping: snowfallCentimeters, time: time)
-            try await prefetchData(variable: precipitation, time: time)
-            if let convectivePrecipitation {
-                try await prefetchData(mapping: convectivePrecipitation, time: time)
-            }
-            try await prefetchData(variable: gusts, time: time)
-            try await prefetchData(variable: cape, time: time)
-            try await prefetchData(variable: liftedIndex, time: time)
-            try await prefetchData(variable: convectiveInhibition, time: time)
-            try await prefetchData(variable: boundaryLayerHeight, time: time)
-            try await prefetchData(variable: visibilityMeters, time: time)
-            try await prefetchData(variable: categoricalFreezingRain, time: time)
-        }
-    }
-}
-
-
-protocol GenericDeriverOptionalProtocol: GenericReaderOptionalProtocol {
-    associatedtype ReaderVariable: GenericVariableMixable
-    
-    var reader: any GenericReaderOptionalProtocol<ReaderVariable> {get}
-    func getDeriverMap(variable: VariableOpt) -> DerivedMapping<ReaderVariable>?
-}
-
-extension GenericDeriverOptionalProtocol {
-    var modelLat: Float {
-        reader.modelLat
-    }
-
-    var modelLon: Float {
-        reader.modelLon
-    }
-
-    var modelElevation: ElevationOrSea {
-        reader.modelElevation
-    }
-
-    var modelDtSeconds: Int {
-        reader.modelDtSeconds
-    }
-
-    var targetElevation: Float {
-        reader.targetElevation
-    }
-    
-    func getStatic(type: ReaderStaticVariable) async throws -> Float? {
-        return try await reader.getStatic(type: type)
-    }
-    
-    func get(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        guard let mapping = getDeriverMap(variable: variable) else {
-            return nil
-        }
-        return try await get(variable: mapping, time: time)
-    }
-    
-    func prefetchData(variable: VariableOpt, time: TimerangeDtAndSettings) async throws -> Bool {
-        guard let mapping = getDeriverMap(variable: variable) else {
-            return false
-        }
-        return try await prefetchData(variable: mapping, time: time)
-    }
-    
-    fileprivate func get(variable: ReaderVariable?, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        guard let variable else {
-            return nil
-        }
-        return try await reader.get(variable: variable, time: time)
-    }
-    
-    fileprivate func get(mapping: DerivedMapping<ReaderVariable>.RawOrMapped, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        switch mapping {
-        case .raw(let variable):
-            return try await reader.get(variable: variable, time: time)
-        case .mapped(let derivedMapping):
-            return try await get(variable: derivedMapping, time: time)
-        }
-    }
-
-    fileprivate func getOptional(mapping: DerivedMapping<ReaderVariable>.RawOrMapped?, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        guard let mapping else {
-            return nil
-        }
-        return try await get(mapping: mapping, time: time)
-    }
-    
-    
-    fileprivate func get(variable: DerivedMapping<ReaderVariable>, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        switch variable {
-        case .ensemble(let input, let reduction):
-            var data: [DataAndUnit] = []
-            for readTime in reduction.readTimes(time) {
-                guard let member = try await reader.get(variable: input, time: readTime) else { return nil }
-                data.append(member)
-            }
-            return reduction.calculate(data)
-        case .soilMoistureIndex(let input):
-            guard let type = try await reader.getEra5SoilType() else {
-                return DataAndUnit(Array(repeating: .nan, count: time.time.count), .fraction)
-            }
-            guard let moisture = try await get(mapping: input, time: time) else { return nil }
-            return DataAndUnit(type.calculateSoilMoistureIndex(moisture.data), .fraction)
-        case .direct(let variable):
-            return try await reader.get(variable: variable, time: time)
-        case .directShift24Hour(let variable):
-            return try await reader.get(variable: variable, time: time.with(time: time.time.add(-86400)))
-        case .hermiteIntervalExtrema(let variable, let minimum):
-            let readTime = HermiteIntervalExtrema.readTime(output: time.time, modelDtSeconds: reader.modelDtSeconds)
-            guard let input = try await reader.get(variable: variable, time: time.with(time: readTime)) else { return nil }
-            return DataAndUnit(HermiteIntervalExtrema.calculate(data: input.data, time: readTime, output: time.time, minimum: minimum), input.unit)
-        case .runningMean(let input, let windowSeconds, let maximumStepSeconds):
-            let readTime = time.time.runningMeanReadTime(windowSeconds: windowSeconds, maximumStepSeconds: maximumStepSeconds)
-            guard let input = try await get(variable: input, time: time.with(time: readTime)) else {
-                return nil
-            }
-            return DataAndUnit(
-                input.data.slidingAverageDroppingFirstDt(
-                    dt: windowSeconds / readTime.dtSeconds,
-                    outputStride: time.dtSeconds / readTime.dtSeconds
-                ),
-                input.unit
-            )
-        case .one(let a, let padding, let fn):
-            guard let a = try await get(mapping: a, time: padding.readTime(time)) else {
-                return nil
-            }
-            return fn(a, time)
-        case .two(let a, let b, let padding, let fn):
-            let inputTime = padding.readTime(time)
-            guard
-                let a = try await get(mapping: a, time: inputTime),
-                let b = try await get(mapping: b, time: inputTime) else {
-                return nil
-            }
-            return fn(a, b, time)
-        case .three(let a, let b, let c, let fn):
-            guard
-                let a = try await get(mapping: a, time: time),
-                let b = try await get(mapping: b, time: time),
-                let c = try await get(mapping: c, time: time) else {
-                return nil
-            }
-            return fn(a, b, c, time)
-        case .four(let a, let b, let c, let d, let fn):
-            guard
-                let a = try await get(mapping: a, time: time),
-                let b = try await get(mapping: b, time: time),
-                let c = try await get(mapping: c, time: time),
-                let d = try await get(mapping: d, time: time) else {
-                return nil
-            }
-            return fn(a, b, c, d, time)
-        case .weatherCode(cloudcover: let cloudcover, precipitation: let precipitation, convectivePrecipitation: let convectivePrecipitation, snowfallCentimeters: let snowfallCentimeters, gusts: let gusts, cape: let cape, liftedIndex: let liftedIndex, convectiveInhibition: let convectiveInhibition, boundaryLayerHeight: let boundaryLayerHeight, visibilityMeters: let visibilityMeters, categoricalFreezingRain: let categoricalFreezingRain):
-            
-            guard
-                let cloudcover = try await get(mapping: cloudcover, time: time),
-                let snowfall = try await get(mapping: snowfallCentimeters, time: time),
-                let precipitation = try await reader.get(variable: precipitation, time: time) else {
-                return nil
-            }
-            
-            return DataAndUnit(WeatherCode.calculate(
-                cloudcover: cloudcover.data,
-                precipitation: precipitation.data,
-                convectivePrecipitation: try await getOptional(mapping: convectivePrecipitation, time: time)?.data,
-                snowfallCentimeters: snowfall.data,
-                gusts: try await get(variable: gusts, time: time)?.data,
-                cape: try await get(variable: cape, time: time)?.data,
-                liftedIndex: try await get(variable: liftedIndex, time: time)?.data,
-                convectiveInhibition: try await get(variable: convectiveInhibition, time: time)?.data,
-                pblHeight: try await get(variable: boundaryLayerHeight, time: time)?.data,
-                visibilityMeters: try await get(variable: visibilityMeters, time: time)?.data,
-                categoricalFreezingRain: try await get(variable: categoricalFreezingRain, time: time)?.data,
-                modelDtSeconds: time.dtSeconds,
-                latitude: reader.modelLat), .wmoCode
-            )
-        }
-    }
-    
-    fileprivate func prefetchData(mapping: DerivedMapping<ReaderVariable>.RawOrMapped, time: TimerangeDtAndSettings) async throws -> Bool {
-        switch mapping {
-        case .raw(let variable):
-            try await reader.prefetchData(variable: variable, time: time)
-        case .mapped(let derivedMapping):
-            try await prefetchData(variable: derivedMapping, time: time)
-        }
-    }
-    
-    fileprivate func prefetchData(variable: ReaderVariable?, time: TimerangeDtAndSettings) async throws -> Bool {
-        guard let variable else {
-            return false
-        }
-        return try await reader.prefetchData(variable: variable, time: time)
-    }
-    
-    fileprivate func prefetchData(variable: DerivedMapping<ReaderVariable>, time: TimerangeDtAndSettings) async throws -> Bool {
-        switch variable {
-        case .ensemble(let input, let reduction):
-            var available = true
-            for readTime in reduction.readTimes(time) {
-                let accepted = try await reader.prefetchData(variable: input, time: readTime)
-                available = available && accepted
-            }
-            return available
-        case .soilMoistureIndex(let input):
-            return try await prefetchData(mapping: input, time: time)
-        case .direct(let variable):
-            return try await prefetchData(variable: variable, time: time)
-        case .directShift24Hour(let variable):
-            return try await prefetchData(variable: variable, time: time.with(time: time.time.add(-86400)))
-        case .hermiteIntervalExtrema(let variable, _):
-            let readTime = HermiteIntervalExtrema.readTime(output: time.time, modelDtSeconds: reader.modelDtSeconds)
-            return try await prefetchData(variable: variable, time: time.with(time: readTime))
-        case .runningMean(let input, let windowSeconds, let maximumStepSeconds):
-            let readTime = time.time.runningMeanReadTime(windowSeconds: windowSeconds, maximumStepSeconds: maximumStepSeconds)
-            return try await prefetchData(variable: input, time: time.with(time: readTime))
-        case .one(let a, let padding, _):
-            return try await prefetchData(mapping: a, time: padding.readTime(time))
-        case .two(let a, let b, let padding, _):
-            let inputTime = padding.readTime(time)
-            let a = try await prefetchData(mapping: a, time: inputTime)
-            let b = try await prefetchData(mapping: b, time: inputTime)
-            return a && b
-        case .three(let a, let b, let c, _):
-            let a = try await prefetchData(mapping: a, time: time)
-            let b = try await prefetchData(mapping: b, time: time)
-            let c = try await prefetchData(mapping: c, time: time)
-            return a && b && c
-        case .four(let a, let b, let c, let d, _):
-            let a = try await prefetchData(mapping: a, time: time)
-            let b = try await prefetchData(mapping: b, time: time)
-            let c = try await prefetchData(mapping: c, time: time)
-            let d = try await prefetchData(mapping: d, time: time)
-            return a && b && c && d
-        case .weatherCode(cloudcover: let cloudcover, precipitation: let precipitation, convectivePrecipitation: let convectivePrecipitation, snowfallCentimeters: let snowfallCentimeters, gusts: let gusts, cape: let cape, liftedIndex: let liftedIndex, convectiveInhibition: let convectiveInhibition, boundaryLayerHeight: let boundaryLayerHeight, visibilityMeters: let visibilityMeters, categoricalFreezingRain: let categoricalFreezingRain):
-            let a = try await prefetchData(mapping: cloudcover, time: time)
-            let b = try await prefetchData(mapping: snowfallCentimeters, time: time)
-            let c = try await prefetchData(variable: precipitation, time: time)
-            if let convectivePrecipitation {
-                let _ = try await prefetchData(mapping: convectivePrecipitation, time: time)
-            }
-            let _ = try await prefetchData(variable: gusts, time: time)
-            let _ = try await prefetchData(variable: cape, time: time)
-            let _ = try await prefetchData(variable: liftedIndex, time: time)
-            let _ = try await prefetchData(variable: convectiveInhibition, time: time)
-            let _ = try await prefetchData(variable: boundaryLayerHeight, time: time)
-            let _ = try await prefetchData(variable: visibilityMeters, time: time)
-            let _ = try await prefetchData(variable: categoricalFreezingRain, time: time)
-            return a && b && c
         }
     }
 }

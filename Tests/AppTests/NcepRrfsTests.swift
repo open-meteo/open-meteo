@@ -40,9 +40,9 @@ import OpenMeteoSdk
         let variable = try #require(NcepRrfsConusPressureVariable(rawValue: "vertical_velocity_500hPa"))
         #expect(variable.gribInput.parameter == "DZDT")
         #expect(variable.multiplyAdd == nil)
-        let units = ApiUnits(temperature_unit: nil, windspeed_unit: nil, wind_speed_unit: .kmh, precipitation_unit: nil, length_unit: nil)
-        let result = DataAndUnit([-2, 0, 3], variable.unit).convertAndRound(params: units)
-        #expect(result.data == [-2, 0, 3])
+        let query = try JSONDecoder().decode(ApiQueryParameter.self, from: Data(#"{"wind_speed_unit":"kmh"}"#.utf8))
+        let result = ApiUnits(query).conversion(from: variable.unit)
+        #expect([-2, 0, 3].map(result.apply) == [-2, 0, 3])
         #expect(result.unit == .metrePerSecondNotUnitConverted)
         #expect(result.unit.abbreviation == "m/s")
     }
@@ -117,15 +117,17 @@ import OpenMeteoSdk
         let targetElevation: Float = 100
         let modelDtSeconds = 3600
         func getStatic(type: ReaderStaticVariable) async throws -> Float? { nil }
-        func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {}
-        func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+        func getPrepared(variable: Variable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+            return PreparedRead(time: time.time) { try await self.read(variable: variable, time: time) }
+        }
+        private func read(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
             DataAndUnit([12.5], variable.unit)
         }
     }
 
     @Test func legacyMassDensityAliasPreservesHrrr() async throws {
         let options = try GenericReaderOptions()
-        let time = TimerangeDtAndSettings(time: TimerangeDt(start: Timestamp(2026, 9, 20), nTime: 1, dtSeconds: 3600), ensembleMember: 0, ensembleMemberLevel: 0, previousDay: 0)
+        let time = TimerangeDtAndSettings(time: TimerangeDt(start: Timestamp(2026, 9, 20), nTime: 1, dtSeconds: 3600), ensembleMember: 0, ensemble: .none, previousDay: 0)
         let legacy = try #require(ForecastVariable(rawValue: "mass_density_8m"))
         let organic = try #require(ForecastVariable(rawValue: "pm2_5_total_organic_matter"))
         #expect(NcepRrfsSurfaceVariable(rawValue: "mass_density_8m") == nil)

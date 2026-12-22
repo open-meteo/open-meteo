@@ -53,7 +53,7 @@ enum OutputLocationInformation: String, StringEnumHashable, Codable {
 }
 
 /// All API parameter that are accepted and decoded via GET
-struct ApiQueryParameter: Content, ApiUnitsSelectable {
+struct ApiQueryParameter: Content {
     let latitude: [Float]
     let longitude: [Float]
     let minutely_15: [String]?
@@ -266,9 +266,9 @@ struct ApiQueryParameter: Content, ApiUnitsSelectable {
         case boundingBox(BoundingBoxWGS84, dates: [ApiQueryStartEndRanges], timezone: TimezoneWithOffset)
     }
 
-    /// Reads coordinates, elevation, timezones and start/end dataparameter and prepares an array.
+    /// Validate geometry and dates without reading elevation files before cost admission.
     /// For each element, an API response object will be returned later
-    func prepareCoordinates(allowTimezones: Bool) async throws -> ApiRequestGeometry {
+    func prepareCoordinates(allowTimezones: Bool) throws -> ApiRequestGeometry {
         let dates = try getStartEndDates()
         if let bb = try getBoundingBox() {
             let timezones = allowTimezones ? self.timezone : []
@@ -286,7 +286,7 @@ struct ApiQueryParameter: Content, ApiUnitsSelectable {
             return .boundingBox(bb, dates: dates, timezone: timezone)
         }
 
-        let coordinates = try await getCoordinatesWithTimezone(allowTimezones: allowTimezones)
+        let coordinates = try getCoordinatesWithTimezone(allowTimezones: allowTimezones)
         guard !coordinates.isEmpty else {
             throw ForecastApiError.generic(message: "Provide latitude and longitude, or a bounding_box.")
         }
@@ -329,61 +329,25 @@ struct ApiQueryParameter: Content, ApiUnitsSelectable {
     /// Reads coordinates and timezone fields
     /// If only one timezone is given, use the same timezone for all coordinates
     /// Throws errors on invalid coordinates, timezones or invalid counts
-    private func getCoordinatesWithTimezone(allowTimezones: Bool) async throws -> [(coordinate: CoordinatesAndElevation, timezone: TimezoneWithOffset)] {
-        let coordinates = try await getCoordinates()
-
-        guard allowTimezones, timezone.count > 0 else {
-            // if no timezone is specified, use GMT for all locations
-            return coordinates.map {
-                ($0, .gmt)
-            }
-        }
-        if timezone.count == 1 {
-            return try coordinates.map {
-                ($0, try timezone[0].resolve(coordinate: $0))
-            }
-        }
-        guard timezone.count == coordinates.count else {
-            throw ForecastApiError.coordinatesAndTimezoneCountMustBeTheSame
-        }
-        return try zip(coordinates, timezone).map {
-            ($0, try $1.resolve(coordinate: $0))
-        }
-    }
-
-    /// Parse latitude, longitude and elevation arrays to an array of coordinates
-    /// If no elevation is provided, a DEM is used to resolve the elevation
-    /// Throws errors on invalid coordinate ranges
-    private func getCoordinates() async throws -> [CoordinatesAndElevation] {
-        guard latitude.count == longitude.count else {
+    private func getCoordinatesWithTimezone(allowTimezones: Bool) throws -> [(coordinate: CoordinatesAndElevation, timezone: TimezoneWithOffset)] {
+        guard latitude.count == longitude.count, location_id.isEmpty || location_id.count == latitude.count else {
             throw ForecastApiError.latitudeAndLongitudeCountMustBeTheSame
         }
-        if location_id.count > 0 {
-            guard location_id.count == longitude.count else {
-                throw ForecastApiError.latitudeAndLongitudeCountMustBeTheSame
-            }
+        guard elevation.isEmpty || elevation.count == latitude.count else {
+            throw ForecastApiError.coordinatesAndElevationCountMustBeTheSame
         }
-        if elevation.count > 0 {
-            guard elevation.count == longitude.count else {
-                throw ForecastApiError.coordinatesAndElevationCountMustBeTheSame
-            }
-            return try await zip(latitude, zip(longitude, elevation)).enumerated().asyncMap({
-                try await CoordinatesAndElevation(
-                    latitude: $0.element.0,
-                    longitude: $0.element.1.0,
-                    locationId: location_id.count > 0 ? location_id[$0.offset] : $0.offset,
-                    elevation: $0.element.1.1
-                )
-            })
+        guard !allowTimezones || timezone.count <= 1 || timezone.count == latitude.count else {
+            throw ForecastApiError.coordinatesAndTimezoneCountMustBeTheSame
         }
-        return try await zip(latitude, longitude).enumerated().asyncMap({
-            try await CoordinatesAndElevation(
-                latitude: $0.element.0,
-                longitude: $0.element.1,
-                locationId: location_id.count > 0 ? location_id[$0.offset] : $0.offset,
-                elevation: nil
+        return try latitude.indices.map { index in
+            let coordinate = try CoordinatesAndElevation(
+                latitude: latitude[index], longitude: longitude[index],
+                locationId: location_id.isEmpty ? index : location_id[index],
+                elevation: elevation.isEmpty ? .nan : elevation[index]
             )
-        })
+            guard allowTimezones, !timezone.isEmpty else { return (coordinate, .gmt) }
+            return (coordinate, try timezone[timezone.count == 1 ? 0 : index].resolve(coordinate: coordinate))
+        }
     }
 
     func getTimerange2(timezone: TimezoneWithOffset, current: Timestamp, forecastDaysDefault: Int, forecastDaysMax: Int, startEndDate: ApiQueryStartEndRanges?, allowedRange: Range<Timestamp>, pastDaysMax: Int, forecastDaysMinutely15Default: Int = 3) throws -> ForecastApiTimeRange {
@@ -624,8 +588,8 @@ struct CoordinatesAndElevation {
     let elevation: Float
     let locationId: Int
 
-    /// If elevation is `nil` it will resolve it from DEM. If `NaN` it stays `NaN`.
-    init(latitude: Float, longitude: Float, locationId: Int, elevation: Float? = .nan) async throws {
+    /// Missing elevations are resolved only after cost admission.
+    init(latitude: Float, longitude: Float, locationId: Int, elevation: Float) throws {
         if latitude > 90 || latitude < -90 || latitude.isNaN {
             throw ForecastApiError.latitudeMustBeInRangeOfMinus90to90(given: latitude)
         }
@@ -634,11 +598,7 @@ struct CoordinatesAndElevation {
         }
         self.latitude = latitude
         self.longitude = longitude
-        if let elevation {
-            self.elevation = elevation
-        } else {
-            self.elevation = try await Dem90.read(lat: latitude, lon: longitude)
-        }
+        self.elevation = elevation
         self.locationId = locationId
     }
 }

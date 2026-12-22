@@ -7,7 +7,7 @@ import Testing
 
     private var dailyTime: TimerangeDtAndSettings {
         TimerangeDt(start: start, to: start.add(hours: 48), dtSeconds: 86400)
-            .toSettings(ensembleMember: 2, previousDay: 1, ensembleMemberLevel: 3)
+            .toSettings(ensembleMember: 2, previousDay: 1)
     }
 
     @Test(arguments: [3600, 10800, 21600])
@@ -24,9 +24,8 @@ import Testing
         let expectedTime = dailyTime.with(time: TimerangeDt(start: start.add(modelDt), to: start.add(hours: 48).add(modelDt), dtSeconds: modelDt))
         #expect(reader.reads.map(\.time) == [expectedTime])
 
-        _ = try await converter.prefetchData(variable: .temperature_2m_min, time: dailyTime)
-        #expect(reader.prefetches.map(\.variable) == ["temperature_2m_min", "temperature_2m"])
-        #expect(reader.prefetches.map(\.time) == [expectedTime, dailyTime.with(dtSeconds: modelDt)])
+        #expect(reader.prefetches.map(\.variable) == ["temperature_2m_min"])
+        #expect(reader.prefetches.map(\.time) == [expectedTime])
     }
 
     @Test(arguments: [3600, 10800, 21600], [ForecastVariableDaily.precipitation_sum, .shortwave_radiation_sum])
@@ -44,7 +43,6 @@ import Testing
 
         let expectedTime = dailyTime.with(dtSeconds: modelDt)
         #expect(reader.reads.map(\.time) == [expectedTime])
-        _ = try await converter.prefetchData(variable: variable, time: dailyTime)
         #expect(reader.prefetches.map(\.time) == [expectedTime])
         #expect(reader.prefetches.map(\.variable) == reader.reads.map(\.variable))
 
@@ -66,6 +64,39 @@ import Testing
         #expect(missingAll.data.allSatisfy { $0.isNaN })
     }
 
+    @Test func controllerPreparesOneGraphPerEnsembleColumn() async throws {
+        let reader = FixtureReader(modelDtSeconds: 3600, start: start)
+        let hour = TimerangeDt(start: start, nTime: 1, dtSeconds: 3600)
+        let day = TimerangeDt(start: start, nTime: 1, dtSeconds: 86400)
+        let query = try JSONDecoder().decode(ApiQueryParameter.self, from: Data("{}".utf8))
+        let model = MultiDomainsReader(
+            domain: .icon_d2_eps, readers: (reader, reader.makeDailyAggregator(), nil, nil),
+            output: .init(query), has15minutely: false,
+            time: .init(dailyDisplay: day, dailyRead: day, hourlyDisplay: hour, hourlyRead: hour, minutely15: hour),
+            timezone: .init(utcOffsetSeconds: 0, identifier: "GMT", abbreviation: "GMT"),
+            currentTime: start, temporalResolution: .hourly, gridPoint: nil
+        )
+        let rain = try #require(ForecastVariable(rawValue: "precipitation"))
+        let batch = ReadBatch()
+        let output = model.prepare(variables: .init(currentVariables: [rain], minutely15Variables: nil, hourlyVariables: [rain],
+                                       dailyVariables: [.precipitation_sum], weeklyVariables: nil, monthlyVariables: nil), in: batch)
+        try await batch.prepare()
+        #expect(reader.prefetches.map { $0.time.ensemble } == [.none, .all(20), .all(20)])
+        #expect(reader.reads.isEmpty)
+        #expect(try await output.current()?.columns.first?.value == 100)
+        let hourly = try #require(await output.hourly()?.columns.first?.variables)
+        let daily = try #require(await output.daily()?.columns.first?.variables)
+        try #require(hourly.count == 20 && daily.count == 20)
+        for member in 0..<20 {
+            guard case .float(let sample) = hourly[member], case .float(let sum) = daily[member] else {
+                Issue.record("Expected numeric ensemble output")
+                return
+            }
+            #expect(sample == [Float(100 + member)])
+            #expect(sum == [Float(123 + member)])
+        }
+    }
+
     private final class FixtureReader: GenericReaderOptionalProtocol {
         let modelLat: Float = 0
         let modelLon: Float = 0
@@ -84,7 +115,12 @@ import Testing
 
         func getStatic(type: ReaderStaticVariable) async throws -> Float? { nil }
 
-        func get(variable: ForecastVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
+        func getPrepared(variable: ForecastVariable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead? {
+            prefetches.append((variable.rawValue, time))
+            return PreparedRead.source(time: time.time, members: time.ensemble.count) { member in self.read(variable: variable, time: time, member: member) }
+        }
+
+        private func read(variable: ForecastVariable, time: TimerangeDtAndSettings, member: Int) -> DataAndUnit {
             reads.append((variable.rawValue, time))
             switch variable.rawValue {
             case "temperature_2m_min":
@@ -98,7 +134,7 @@ import Testing
             case "precipitation", "shortwave_radiation":
                 let values: [Float] = time.time.map { timestamp in
                     if missingTimes.contains(timestamp) { return .nan }
-                    if timestamp == start { return 100 }
+                    if timestamp == start { return Float(100 + member) }
                     if timestamp == start.add(hours: 24) { return 7 }
                     if timestamp == start.add(hours: 48) { return 11 }
                     return 1
@@ -106,13 +142,8 @@ import Testing
                 return DataAndUnit(values, variable.rawValue == "precipitation" ? .millimetre : .wattPerSquareMetre)
             default:
                 Issue.record("Unexpected variable: \(variable.rawValue)")
-                return nil
+                return DataAndUnit([], .undefined)
             }
-        }
-
-        func prefetchData(variable: ForecastVariable, time: TimerangeDtAndSettings) async throws -> Bool {
-            prefetches.append((variable.rawValue, time))
-            return true
         }
     }
 }

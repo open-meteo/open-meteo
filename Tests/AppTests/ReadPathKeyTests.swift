@@ -57,9 +57,9 @@ import Testing
         for nTime in [24, 48] {
             for dt in [900, 3600] {
                 for member in 0..<3 {
-                    for level in 0..<2 {
+                    for ensemble in [EnsembleSelection.none, .all(3)] {
                         for previousDay in 0..<3 {
-                            keys.append(TimerangeDtAndSettings(time: TimerangeDt(start: start, nTime: nTime, dtSeconds: dt), ensembleMember: member, ensembleMemberLevel: level, previousDay: previousDay))
+                            keys.append(TimerangeDtAndSettings(time: TimerangeDt(start: start, nTime: nTime, dtSeconds: dt), ensembleMember: member, ensemble: ensemble, previousDay: previousDay))
                         }
                     }
                 }
@@ -73,7 +73,7 @@ import Testing
         for (i, key) in keys.enumerated() {
             #expect(table[key] == i)
             // A rebuilt key is equal and hashes equally
-            let copy = TimerangeDtAndSettings(time: key.time, ensembleMember: key.ensembleMember, ensembleMemberLevel: key.ensembleMemberLevel, previousDay: key.previousDay)
+            let copy = TimerangeDtAndSettings(time: key.time, ensembleMember: key.ensembleMember, ensemble: key.ensemble, previousDay: key.previousDay)
             #expect(copy == key)
             #expect(copy.hashValue == key.hashValue)
         }

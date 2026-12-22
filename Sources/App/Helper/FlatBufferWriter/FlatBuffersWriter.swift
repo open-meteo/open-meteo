@@ -3,15 +3,15 @@ import FlatBuffers
 import Vapor
 import OpenMeteoSdk
 
-extension ForecastapiResult {
+extension ForecastStream {
     /// Convert data into a FlatBuffers scheme far fast binary encoding and transfer
     /// Each `ForecastapiResult` is converted indifuavually into an flatbuffer message -> very long time-VariableWithValues require a lot of memory
     /// Data is using `size prefixed` flatbuffers to allow streaming of multiple messages for multiple locations
-    func toFlatbuffersResponse(fixedGenerationTime: Double?, concurrencySlot: Int?, prefetchLookAhead: Int = OpenMeteo.prefetchLookAhead, logger: Logger) throws -> Response {
+    func toFlatbuffersResponse(fixedGenerationTime: Double?, concurrencySlot: Int?, logger: Logger) throws -> Response {
         // First excution outside stream, to capture potential errors better
         // var first = try self.first?()
-        let response = Response(body: .init(asyncStream: { writer in
-            try await writer.submit(concurrencySlot: concurrencySlot, logger: logger) {
+        let response = Response(body: .init(asyncStream: { [self] writer in
+            try await writer.submit(concurrencySlot: concurrencySlot, logger: logger) { [self] in
                 // TODO: Zero-copy for flatbuffer to NIO bytebuffer conversion. Probably writing an optimised flatbuffer encoder would be better.
                 // TODO: Estimate initial buffer size
                 let initialSize = Int32(4096) // Int32(((first?.estimatedFlatbufferSize ?? 4096)/4096+1)*4096)
@@ -24,12 +24,10 @@ extension ForecastapiResult {
                 // }
                 // first = nil
                 // try await b.flushIfRequired()
-                for (i, location) in results.enumerated() {
-                    if prefetchLookAhead > 0, prefetchLookAhead < results.count - i {
-                        try await prefetchLocation(at: i + prefetchLookAhead)
-                    }
+                for i in results.indices {
+                    let location = try await self.location(at: i)
                     for model in location.results {
-                        try await model.writeToFlatbuffer(&fbb, variables: variables, timezone: location.timezone, fixedGenerationTime: fixedGenerationTime, locationId: location.locationId)
+                        try await model.writeToFlatbuffer(&fbb, timezone: location.timezone, fixedGenerationTime: fixedGenerationTime, locationId: location.locationId)
                         let buffer = fbb.buffer
                         buffer.withUnsafeBytes(body: { ptr in
                             b.buffer.writeBytes(UnsafeRawBufferPointer(start: ptr.baseAddress?.advanced(by: buffer.reader), count: Int(buffer.size)))
@@ -37,7 +35,7 @@ extension ForecastapiResult {
                         fbb.clear(keepingCapacity: true)
                         try await b.flushIfRequired()
                     }
-                    location.releaseCache()
+                    release(i)
                 }
                 try await b.flush()
                 try await b.end()
@@ -174,15 +172,15 @@ extension ApiSectionSingle where Variable: FlatBuffersVariable {
 }
 
 extension ModelFlatbufferSerialisable {
-    func writeToFlatbuffer(_ fbb: inout FlatBufferBuilder, variables: ForecastapiResult<Self>.RequestVariables, timezone: TimezoneWithOffset, fixedGenerationTime: Double?, locationId: Int) async throws {        
+    func writeToFlatbuffer(_ fbb: inout FlatBufferBuilder, timezone: TimezoneWithOffset, fixedGenerationTime: Double?, locationId: Int) async throws {
         let generationTimeStart = Date()
-        let hourly = await (try hourly(variables: variables.hourlyVariables)).map { $0.encodeFlatBuffers(&fbb, memberOffset: Self.memberOffset) } ?? Offset()
-        let minutely15 = await (try minutely15(variables: variables.minutely15Variables)).map { $0.encodeFlatBuffers(&fbb, memberOffset: Self.memberOffset) } ?? Offset()
-        let daily = await (try daily(variables: variables.dailyVariables)).map { $0.encodeFlatBuffers(&fbb, memberOffset: Self.memberOffset) } ?? Offset()
-        let monthly = await (try monthly(variables: variables.monthlyVariables)).map { $0.encodeMonthlyFlatBuffers(&fbb, memberOffset: Self.memberOffset) } ?? Offset()
-        let weekly = await (try weekly(variables: variables.weeklyVariables)).map { $0.encodeMonthlyFlatBuffers(&fbb, memberOffset: Self.memberOffset) } ?? Offset()
+        let hourly = await (try hourly()).map { $0.encodeFlatBuffers(&fbb, memberOffset: Self.memberOffset) } ?? Offset()
+        let minutely15 = await (try minutely15()).map { $0.encodeFlatBuffers(&fbb, memberOffset: Self.memberOffset) } ?? Offset()
+        let daily = await (try daily()).map { $0.encodeFlatBuffers(&fbb, memberOffset: Self.memberOffset) } ?? Offset()
+        let monthly = await (try monthly()).map { $0.encodeMonthlyFlatBuffers(&fbb, memberOffset: Self.memberOffset) } ?? Offset()
+        let weekly = await (try weekly()).map { $0.encodeMonthlyFlatBuffers(&fbb, memberOffset: Self.memberOffset) } ?? Offset()
 
-        let current = await (try current(variables: variables.currentVariables)).map { $0.encodeFlatBuffers(&fbb) } ?? Offset()
+        let current = await (try current()).map { $0.encodeFlatBuffers(&fbb) } ?? Offset()
         let generationTimeMs = fixedGenerationTime ?? (Date().timeIntervalSince(generationTimeStart) * 1000)
         
         let result = openmeteo_sdk_WeatherApiResponse.createWeatherApiResponse(

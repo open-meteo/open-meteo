@@ -574,7 +574,7 @@ enum ForecastPressureVariableType: String, StringEnumHashable, GenericVariableMi
     }
 }
 
-struct ForecastPressureVariable: PressureVariableRespresentable, GenericVariableMixable {
+struct ForecastPressureVariable: PressureVariableRespresentable, GenericVariableMixable, Hashable {
     let variable: ForecastPressureVariableType
     let level: Int
 }
@@ -597,7 +597,7 @@ enum ForecastHeightVariableType: String, StringEnumHashable, GenericVariableMixa
     case vertical_velocity
 }
 
-struct ForecastHeightVariable: HeightVariableRespresentable, GenericVariableMixable {
+struct ForecastHeightVariable: HeightVariableRespresentable, GenericVariableMixable, Hashable {
     let variable: ForecastHeightVariableType
     let level: Int
 }
@@ -677,18 +677,10 @@ struct GenericReaderProtocolOptionally<Reader: GenericReaderProtocol>: GenericRe
     
     let reader: Reader
     
-    func get(variable: ForecastVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        try await reader.get(mixed: variable.rawValue, time: time)
-    }
-    
-    func prefetchData(variable: ForecastVariable, time: TimerangeDtAndSettings) async throws -> Bool {
-        return try await reader.prefetchData(mixed: variable.rawValue, time: time)
+    func getPrepared(variable: ForecastVariable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead? {
+        reader.getPrepared(mixed: variable.rawValue, time: time, in: context)
     }
 
-    func releaseCache() {
-        reader.releaseCache()
-    }
-    
     var modelLat: Float {
         reader.modelLat
     }
@@ -2037,6 +2029,16 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
     }
     
     
+    private let scope = HourlyPreparation.Scope()
+
+    func getPrepared(variable: ForecastVariable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead? {
+        guard let mapping = getDeriverMap(variable: variable) else { return nil }
+        // Raw mixers smooth samples near gaps. A longer window can change their boundary values.
+        return context.hourly.request(scope: scope, variable: variable, time: time, exact: Reader.self is WindowSensitiveReader.Type, eager: context.eager) { settings, batch in
+            prepare(mapping, time: settings, in: batch)
+        }
+    }
+
     func getDeriverMap(variable: ForecastVariable) -> DerivedMapping<Reader.MixingVar>? {
         switch variable {
         case .surface(let variable):

@@ -14,8 +14,10 @@ import Testing
         var nativeValues: [Float]?
 
         func getStatic(type: ReaderStaticVariable) async throws -> Float? { nil }
-        func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {}
-        func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+        func getPrepared(variable: Variable, time: TimerangeDtAndSettings, in context: ReadBatch) -> PreparedRead {
+            return PreparedRead(time: time.time) { try await self.read(variable: variable, time: time) }
+        }
+        private func read(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
             if let nativeValues { return DataAndUnit(nativeValues, variable.unit) }
             let depth = try #require(Float(variable.rawValue.split(separator: "_").last!.dropLast(2)))
             return DataAndUnit([0.2, depth / 1000, depth == 30 ? 1 : 0, depth == 60 ? .nan : 1], variable.unit)
@@ -23,7 +25,7 @@ import Testing
     }
 
     private var time: TimerangeDtAndSettings {
-        .init(time: TimerangeDt(start: Timestamp(2026, 9, 20), nTime: 4, dtSeconds: 3600), ensembleMember: 0, ensembleMemberLevel: 0, previousDay: 0)
+        .init(time: TimerangeDt(start: Timestamp(2026, 9, 20), nTime: 4, dtSeconds: 3600), ensembleMember: 0, ensemble: .none, previousDay: 0)
     }
 
     @Test func weightedRrfsLayers() async throws {
