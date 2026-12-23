@@ -1,4 +1,5 @@
 import Foundation
+import OmFileFormat
 import OmFileIO
 
 /// Represent a variable combined with a pressure level and helps decoding it
@@ -205,6 +206,7 @@ where Primary: GenericVariable, Supplemental: GenericVariable {
     var storePreviousForecast: Bool { variable.storePreviousForecast }
     var omFileName: (file: String, level: Int) { variable.omFileName }
     var scalefactor: Float { variable.scalefactor }
+    var omCompression: OmCompressionType { variable.omCompression }
     var interpolation: ReaderInterpolation { variable.interpolation }
     var unit: SiUnit { variable.unit }
     var isElevationCorrectable: Bool { variable.isElevationCorrectable }
@@ -267,6 +269,10 @@ where Surface: GenericVariable, Pressure: GenericVariable {
 
     var scalefactor: Float {
         asGenericVariable.scalefactor
+    }
+
+    var omCompression: OmCompressionType {
+        asGenericVariable.omCompression
     }
 
     var interpolation: ReaderInterpolation {
@@ -375,6 +381,10 @@ where
         asGenericVariable.scalefactor
     }
 
+    var omCompression: OmCompressionType {
+        asGenericVariable.omCompression
+    }
+
     var interpolation: ReaderInterpolation {
         asGenericVariable.interpolation
     }
@@ -481,6 +491,10 @@ extension VariableOrSpread: GenericVariable where Variable: GenericVariable {
 
     var scalefactor: Float {
         return variable.scalefactor
+    }
+
+    var omCompression: OmCompressionType {
+        return variable.omCompression
     }
 
     var interpolation: ReaderInterpolation {

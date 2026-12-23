@@ -239,6 +239,11 @@ enum CamsVariable: String, StringEnumHashable, CaseIterable, GenericVariable, Ge
         }
     }
 
+    /// PM10 exceeds 3276.6 µg/m³ in dust storms, which does not fit into 16-bit integers with a scalefactor of 10
+    var omCompression: OmCompressionType {
+        return self == .pm10 ? .pfor_delta2d : .pfor_delta2d_int16
+    }
+
     /// Scalefator for time-series files
     var scalefactor: Float {
         switch self {
