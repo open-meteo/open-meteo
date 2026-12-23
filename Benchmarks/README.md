@@ -39,13 +39,18 @@ Daily setup verifies each day against 9 °C minimum, 24 °C maximum, 16.25 °C m
 
 The solar benchmarks hardcode the 24 hourly shortwave means from `ZensunTests.berlinShortwaveRadiationRoundTrip` for 26 June 2026. Setup checks nighttime and noon values and daily energy before timing. The in-place benchmark restores gaps before timing each iteration. The 32 × 32 tile uses the same hardcoded radiation at each point with 0.01° grid spacing. Setup validates each cell. All solar cases run without files.
 
-Each case runs ten warm-ups and then up to 10,000 measured iterations or three seconds of sampling. Metrics cover the entire iteration, including all locations in a batch. To run only the solar cases, append `--filter 'Solar.*'` to the command above.
+Each workload runs twice, with ten warm-up samples per pass. To run only the solar cases, append `--filter 'Solar.*'` to the command above.
+
+- The timing pass collects CPU time, wall time, available instruction counts and macOS CPU cycles for up to three seconds or 10,000 samples. Each sample of `OmFileSplitter.read`, `Solar.interpolate` and `Solar.inPlace` runs 1,000 operations to amortize clock and counter overhead. Swift Benchmark reports per-operation costs by default. Longer workloads run once per sample.
+- The `.diagnostics` pass measures allocations, allocated bytes, peak resident memory, ARC and syscalls for up to one second or 1,000 samples. Each sample runs one operation. This keeps ARC hooks and syscall collection out of the timing pass.
+
+Use `--skip '.*[.]diagnostics'` for timing only or `--filter '.*[.]diagnostics'` for diagnostics only. Regenerate baselines created before the passes were separated. Older baselines lack the diagnostic workload names and include instrumentation overhead in their timings.
 
 Compare median CPU cycles on macOS, instructions where available, CPU time and allocated bytes per iteration. Process counters include other threads. Peak resident memory covers the whole process and can include setup. Use the same hardware and toolchain for comparisons.
 
-Each case reports Swift ARC object allocations, retains, releases and the absolute imbalance between allocations plus retains and releases. ARC hooks add overhead, so regenerate older baselines before comparing CPU metrics.
+Each case reports Swift ARC object allocations, retains, releases and the absolute imbalance between allocations plus retains and releases.
 
-On macOS the syscall counter combines Unix and Mach calls, including the calls used to sample CPU cycles. Linux reports read and write syscalls separately. Accessing a memory-mapped page can load file data without issuing a read syscall.
+On macOS the syscall counter combines Unix and Mach calls. Linux reports read and write syscalls separately. Accessing a memory-mapped page can load file data without issuing a read syscall.
 
 ## Compare changes
 
@@ -62,7 +67,7 @@ For a call tree on macOS, build with `ENABLE_BENCHMARKS=1 swift build -c release
 
 Add the `benchmark` label to a pull request to run **Forecast benchmark**. Subsequent pushes rerun the job while the label is present. For a manual run, select the candidate branch under **Actions → Forecast benchmark → Run workflow** and enter the base branch, tag or commit (default `main`). Both revisions must contain the Forecast benchmark.
 
-The job measures the base and candidate sequentially on the same Linux runner. The Actions job summary shows the comparison. Baselines last only for that job.
+The job measures the base and candidate sequentially on the same Linux runner. The Actions overview and PR comment combine the two passes into one row per workload. They include the Instructions column only when at least one workload has comparable instruction counts. Baselines last only for that job.
 
 For pull requests from this repository, CI updates one benchmark comment with the median percentage changes and a link to the full report, even when a regression fails the check. Negative percentages indicate lower cost. A dash means the metric was unavailable. Fork PRs, Dependabot runs and manual runs use the Actions summary only.
 
