@@ -1,0 +1,76 @@
+# Forecast and solar benchmarks
+
+Run from the repository root with the [Swift Benchmark package](https://github.com/ordo-one/benchmark).
+
+```sh
+ENABLE_BENCHMARKS=1 swift package benchmark --target Forecast --no-progress
+```
+
+The plugin builds in release mode by default. The benchmark needs no server, sync, credentials or local weather data. SwiftPM resolves the optional benchmark dependencies when enabled.
+
+## Workloads
+
+`Berlin.ecmwf_ifs025.hourly` measures the reader portion of this request.
+
+```text
+/v1/forecast?latitude=52.52&longitude=13.41&hourly=temperature_2m,relative_humidity_2m,dew_point_2m&models=ecmwf_ifs025&start_date=2023-06-01&end_date=2023-06-07
+```
+
+| Benchmark | One measured iteration |
+|---|---|
+| `Berlin.ecmwf_ifs025.hourly` | One forecast for the three variables above |
+| `Forecast.distributed100` | 100 locations on a global 10 × 10 grid, read sequentially |
+| `Forecast.nearby100` | 100 neighbouring IFS cells near Berlin, read sequentially |
+| `Forecast.concurrent32` | 32 independent reader tasks for the first 32 distributed locations |
+| `Forecast.derived` | Berlin plus wind speed, wind direction, apparent temperature, wet-bulb temperature and vapour pressure deficit |
+| `Forecast.daily` | Seven UTC days of Berlin temperature minima, maxima and means plus daily precipitation totals |
+| `Forecast.dni15min` | 96 quarter-hourly values of direct normal irradiance (DNI) for Berlin from three-hourly IFS 0.25° shortwave radiation |
+| `Reader.concurrentSameChunk` | 32 tasks reading the same eight three-hour temperature values from one Berlin chunk with one `GenericReader` per task |
+| `OmFileSplitter.read` | One Berlin temperature series across two files at the native three-hour resolution, without prefetch or derivation |
+| `Solar.interpolate` | Interpolate 24 hourly shortwave radiation averages into 96 quarter-hour values |
+| `Solar.inPlace` | Fill 72 missing quarter-hours in a fresh 96-value buffer using the same 24 hourly averages |
+| `Solar.inPlace1024` | Interpolate 1,024 grid cells in a single call, filling 73,728 missing quarter-hours |
+
+The forecast fixtures use the global IFS grid, OM compression and two files per variable and date range (about 147 KiB total). Only the spatial chunks touched by the queries have payloads. The 18 temporary files contain fixed daily cycles of temperature, interval extrema, precipitation, humidity, wind components and shortwave radiation. Setup checks all requested series for finite values and verifies the midnight temperature, humidity and derived dew point. Each forecast creates fresh readers while the file system and OS caches stay warm. HTTP, parameter parsing, DEM elevation lookup and response formatting are excluded.
+
+Daily setup verifies each day against 9 °C minimum, 24 °C maximum, 16.25 °C mean and 3 mm precipitation. The same-chunk case checks all 32 results against the native input series. It bypasses the per-request forecast cache so each task reaches the OM reader.
+
+`Forecast.dni15min` reads the IFS grid point at 52.5° N, 13.5° E for 26 June 2026 UTC. Its input comes from the Berlin shortwave test reference, aggregated into backward three-hour averages ending at 00, 03, …, 21 UTC. Rounded to IFS storage precision, the values are 0, 0, 151, 567, 831, 725, 340 and 24 W/m². The cycle repeats for interpolation padding. The reader interpolates to 15 minutes and derives direct horizontal radiation and DNI. Each output covers the 15 minutes ending at its timestamp. This case includes OM reads and uses synthetic IFS files.
+
+The solar benchmarks hardcode the 24 hourly shortwave means from `ZensunTests.berlinShortwaveRadiationRoundTrip` for 26 June 2026. Setup checks nighttime and noon values and daily energy before timing. The in-place benchmark restores gaps before timing each iteration. The 32 × 32 tile uses the same hardcoded radiation at each point with 0.01° grid spacing. Setup validates each cell. All solar cases run without files.
+
+Each case runs ten warm-ups and then up to 10,000 measured iterations or three seconds of sampling. Metrics cover the entire iteration, including all locations in a batch. To run only the solar cases, append `--filter 'Solar.*'` to the command above.
+
+Compare median CPU cycles on macOS, instructions where available, CPU time and allocated bytes per iteration. Process counters include other threads. Peak resident memory covers the whole process and can include setup. Use the same hardware and toolchain for comparisons.
+
+Each case reports Swift ARC object allocations, retains, releases and the absolute imbalance between allocations plus retains and releases. ARC hooks add overhead, so regenerate older baselines before comparing CPU metrics.
+
+On macOS the syscall counter combines Unix and Mach calls, including the calls used to sample CPU cycles. Linux reports read and write syscalls separately. Accessing a memory-mapped page can load file data without issuing a read syscall.
+
+## Compare changes
+
+```sh
+export ENABLE_BENCHMARKS=1
+swift package --allow-writing-to-package-directory benchmark baseline update before --target Forecast
+# After editing the reader
+swift package benchmark baseline compare before --target Forecast
+```
+
+For a call tree on macOS, build with `ENABLE_BENCHMARKS=1 swift build -c release --product Forecast` and launch `.build/release/Forecast` in Instruments with Time Profiler. Select the repeated calls to `ForecastBenchmarkQuery.read()` to exclude fixture generation.
+
+## Optional CI check
+
+Add the `benchmark` label to a pull request to run **Forecast benchmark**. Subsequent pushes rerun the job while the label is present. For a manual run, select the candidate branch under **Actions → Forecast benchmark → Run workflow** and enter the base branch, tag or commit (default `main`). Both revisions must contain the Forecast benchmark.
+
+The job measures the base and candidate sequentially on the same Linux runner. The Actions job summary shows the comparison. Baselines last only for that job.
+
+For pull requests from this repository, CI updates one benchmark comment with the median percentage changes and a link to the full report, even when a regression fails the check. Negative percentages indicate lower cost. A dash means the metric was unavailable. Fork PRs, Dependabot runs and manual runs use the Actions summary only.
+
+| Median per iteration | Allowed increase |
+|---|---:|
+| Instructions, when available | 3% |
+| Allocation count | 5% |
+| Allocated bytes | 5% |
+| CPU time | 15% |
+
+The candidate's thresholds apply. Wall time, peak resident memory, syscall counts and ARC metrics are informational. A regression fails the optional job. Check CPU-only regressions with a rerun because hosted runner load varies.
