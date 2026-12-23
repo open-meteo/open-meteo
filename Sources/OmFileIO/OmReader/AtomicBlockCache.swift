@@ -257,7 +257,8 @@ public struct AtomicBlockCache<Backend: AtomicBlockCacheStorable>: Sendable {
                     continue // Key range would hit the end of the cache block
                 }
                 for i in 0..<count {
-                    let slot = Int((slot &+ i) % UInt64(blockCount))
+                    // The range above already excludes a wrap at the end of the cache.
+                    let slot = Int(slot + i)
                     let key = (key &+ UInt64(i))
                     while true {
                         let entry = entries[slot].load(ordering: .acquiring)

@@ -388,7 +388,7 @@ struct OmFileSplitter {
         
         // May not exist on first download
         let omRead = try? await OmFileReader(mmapFile: readFile.getFilePath())
-        let readTime = try await omRead?.getTimeRangeDt()
+        let readTime = try await omRead?.getTimeMetadata().range
         
         /// Total timerange expanded by `retainDays`
         /// `start`takes the run with hour 0 and subtracts retainDays. This is important to retain the correct time for GFS late runs.
@@ -517,16 +517,26 @@ struct OmFileSplitter {
 }
 
 extension OmFileReader {
-    /// Read time axis user in rolling OM files for ensemble data
-    func getTimeRangeDt() async throws -> TimerangeDt? {
-        let readStart: Int? = try await getChild(name: "time_start")?.readScalar()
-        let readEnd: Int? = try await getChild(name: "time_end")?.readScalar()
-        let readDtSeconds: Int? = try await getChild(name: "dt_seconds")?.readScalar()
-        
-        guard let readStart, let readEnd, let readDtSeconds else {
-            return nil
+    /// A remote child lookup reads and validates each preceding record. Scan once
+    /// for both the explicit time array and the regular axis used by rolling files.
+    func getTimeMetadata() async throws -> (time: Self?, range: TimerangeDt?) {
+        var time, start, end, step: Self?
+        for index in 0..<numberOfChildren {
+            guard let child = try await getChild(index) else { continue }
+            child.withName { name in
+                switch name {
+                case "time" where time == nil: time = child
+                case "time_start" where start == nil: start = child
+                case "time_end" where end == nil: end = child
+                case "dt_seconds" where step == nil: step = child
+                default: break
+                }
+            }
+            if time != nil, start != nil, end != nil, step != nil { break }
         }
-        return TimerangeDt(start: Timestamp(readStart), to: Timestamp(readEnd), dtSeconds: readDtSeconds)
+        guard let first: Int = start?.readScalar(), let last: Int = end?.readScalar(),
+              let dt: Int = step?.readScalar() else { return (time, nil) }
+        return (time, TimerangeDt(start: Timestamp(first), to: Timestamp(last), dtSeconds: dt))
     }
 }
 

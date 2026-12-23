@@ -13,14 +13,15 @@ final class OmFileLocalRemoteOmReader {
     init<Backend: OmFileReaderBackend>(backend: Backend) async throws {
         let readerRaw = try await OmFileReader(fn: backend)
         self.reader = try readerRaw.expectArray(of: Float.self)
-        // Ordinary chunks have no time metadata. Skip four asynchronous child lookups.
+        // Ordinary chunks have no time metadata.
         guard readerRaw.numberOfChildren > 0 else {
             self.timestamps = nil
             self.timeRangeDt = nil
             return
         }
-        self.timestamps = try await readerRaw.getChild(name: "time")?.asArray(of: Int.self)?.read().map(Timestamp.init)
-        self.timeRangeDt = try await readerRaw.getTimeRangeDt()
+        let metadata = try await readerRaw.getTimeMetadata()
+        self.timestamps = try await metadata.time?.asArray(of: Int.self)?.read().map(Timestamp.init)
+        self.timeRangeDt = metadata.range
     }
 }
 

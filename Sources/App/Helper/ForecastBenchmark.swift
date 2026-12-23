@@ -35,6 +35,7 @@ package struct ForecastBenchmarkQuery: Sendable {
     private static let berlin: Point = (52.52, 13.41)
     // Four days before the boundary between IFS chunks 1500 and 1501.
     private static let start = Timestamp(2023, 6, 1)
+    private static let solarStart = Timestamp(2026, 6, 26)
     private static let dailyVariables: [ForecastVariableDaily] = [
         .temperature_2m_min, .temperature_2m_max, .temperature_2m_mean, .precipitation_sum
     ]
@@ -69,7 +70,7 @@ package struct ForecastBenchmarkQuery: Sendable {
         var names = ["temperature_2m", "relative_humidity_2m", "dew_point_2m"]
         if workload == .dni15min {
             names = ["direct_normal_irradiance"]
-            time = TimerangeDt(start: Timestamp(2026, 6, 26), nTime: 96, dtSeconds: 900).toSettings()
+            time = TimerangeDt(start: Self.solarStart, nTime: 96, dtSeconds: 900).toSettings()
         } else {
             time = TimerangeDt(start: Self.start, nTime: 7 * 24, dtSeconds: 3600).toSettings()
         }
@@ -208,7 +209,14 @@ package struct ForecastBenchmarkQuery: Sendable {
                     }
                 }
             }
-            let root = try writer.write(array: array.finalise(), name: "", children: [])
+            // Match OmFileSplitter.updateFromTimeOrientedStreaming3D. Both chunks
+            // belong to the same seven-day forecast, including its last native step.
+            let run = firstChunk == 1500 ? start : solarStart
+            let lastValidTime = run.add(days: 7).add(-EcmwfDomain.ifs025.dtSeconds)
+            let root = try writer.write(array: array.finalise(), name: "", children: [
+                try writer.write(value: run.timeIntervalSince1970, name: "forecast_reference_time", children: []),
+                try writer.write(value: lastValidTime.timeIntervalSince1970, name: "forecast_last_valid_time", children: [])
+            ])
             try writer.writeTrailer(rootVariable: root)
             try file.close()
             // The 104 native steps span exactly 13 daily cycles.

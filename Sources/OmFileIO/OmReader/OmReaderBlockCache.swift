@@ -153,6 +153,8 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
     /// controls queue ordering; scheduling, backend, and cancellation errors propagate to the caller.
     /// An owned result is released automatically; borrowed cache storage remains unpinned. Range preparation
     /// is O(1), cache lookup examines the requested blocks, and misses incur coordinator scheduling.
+    // Keep contiguous metadata hits in the caller without an additional async frame.
+    @inline(__always)
     func fetch(offset: Int, count: Int, allowedWait: Duration = .zero) async throws -> OwnedOrBorrowedBuffer {
         precondition(allowedWait >= .zero)
         try Task.checkCancellation()
