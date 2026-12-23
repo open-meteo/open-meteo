@@ -995,8 +995,8 @@ extension Request {
         mediaType: HTTPMediaType,
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> () = { _ in }
     ) async throws -> Response {
-        let response = try await fileSystem.withFile(at: path, localOnly: localOnly) { file, directory in
-            try await localFileStreamResponse(file, directory: directory, chunkSize: chunkSize, mediaType: mediaType, onCompleted: onCompleted)
+        let response = try await fileSystem.withFile(at: path, localOnly: localOnly) { file in
+            try await localFileStreamResponse(file, chunkSize: chunkSize, mediaType: mediaType, onCompleted: onCompleted)
         } remote: { file in
             let client = await file.file.makeCachedClient(context: file.context)
             let cached = OmReaderBlockCache(backend: client, cache: OpenMeteo.dataBlockCache, cacheKey: client.cacheKey)
@@ -1020,12 +1020,11 @@ extension Request {
 
     private func localFileStreamResponse(
         _ file: OmLocalFile,
-        directory: OmLocalDirectory,
         chunkSize: Int,
         mediaType: HTTPMediaType,
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> ()
     ) async throws -> Response {
-        let opened = try await file.openWithMetadata(in: directory)
+        let opened = try await file.openWithMetadata()
         return try fileStreamResponse(size: opened.size, modificationTimestamp: opened.modificationTimestamp,
                                       mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
             let chunks = opened.fd.readChunks(in: offset..<(offset + Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))

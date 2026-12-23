@@ -88,7 +88,7 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
     }
 
     nonisolated func getStaticFile(domain: DomainRegistry, variable: ReaderStaticVariable) async throws -> OmFileLocalRemoteOmReader? {
-        if let payload = try await staticFile(domain: domain, variable: variable, remote: false)?.withLocal({ $0 }) {
+        if let payload = try await withLocal(staticFile(domain: domain, variable: variable, remote: false), { $0 }) {
             return payload
         }
         guard server != nil else { return nil }
@@ -100,7 +100,7 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
     }
 
     nonisolated func withLatitudeLine<R>(_ latitude: Int, _ fn: (OmFileLocalRemoteOmReader) async throws -> R) async throws -> R? {
-        if let result = try await latitudeLine(latitude, remote: false)?.withLocal(fn) { return result }
+        if let result = try await withLocal(latitudeLine(latitude, remote: false), fn) { return result }
         guard server != nil else { return nil }
         return try await latitudeLine(latitude, remote: true)?.remote?.with(fn: fn)
     }
@@ -127,7 +127,7 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
     nonisolated func withRun<R>(domain: DomainRegistry, run: IsoDateTime, variable: String,
                                 _ fn: (OmFileLocalRemoteOmReader) async throws -> R) async throws -> R? {
         let timestamp = run.toTimestamp()
-        if let result = try await runFile(domain: domain, run: timestamp, variable: variable, remote: false)?.withLocal(fn) {
+        if let result = try await withLocal(runFile(domain: domain, run: timestamp, variable: variable, remote: false), fn) {
             return result
         }
         guard server != nil else { return nil }

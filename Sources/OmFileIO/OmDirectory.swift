@@ -3,43 +3,31 @@ import OmTime
 
 /// All mutable directory nodes are confined to the file system actor. A handle pins the
 /// original descriptor for in-flight reads without retaining the inventory.
-package final class OmLocalDirectory: Sendable {
-    let fd: FileHandle?
+final class OmLocalDirectory: Sendable {
+    let fd: FileHandle
     let inode: UInt64
-    let reopenFile: @Sendable (OmLocalFile) async throws -> OmLocalFile?
+    let prefix: String
 
-    init(fd: FileHandle?, inode: UInt64, reopen: @escaping @Sendable (OmLocalFile) async throws -> OmLocalFile?) {
+    init(fd: FileHandle, inode: UInt64, prefix: String) {
         self.fd = fd
         self.inode = inode
-        self.reopenFile = reopen
-        if fd != nil { OmFileSystemMetrics.fileLocalDirectoriesOpen.add(1, ordering: .relaxed) }
+        self.prefix = prefix
+        OmFileSystemMetrics.fileLocalDirectoriesOpen.add(1, ordering: .relaxed)
     }
 
     deinit {
-        if fd != nil { OmFileSystemMetrics.fileLocalDirectoriesOpen.add(-1, ordering: .relaxed) }
+        OmFileSystemMetrics.fileLocalDirectoriesOpen.add(-1, ordering: .relaxed)
     }
 }
 
 /// A payload type describes the contents. Listing a directory does not load them.
 package struct OmFileEntry<Payload>: Sendable {
-    package internal(set) var local: (file: OmLocalFile, directory: OmLocalDirectory)?
+    package internal(set) var local: OmLocalFile?
     package internal(set) var remote: OmRemoteFileWithContext?
 
-    package var name: String { local?.file.name ?? remote?.file.objectName ?? "" }
+    package var name: String { local?.name ?? remote?.file.objectName ?? "" }
 
     package func typed<T>() -> OmFileEntry<T> { OmFileEntry<T>(local: local, remote: remote) }
-
-    package func withLocal<R>(_ fn: (Payload) async throws -> R) async throws -> R? where Payload: OmFilePayload {
-        guard let local else { return nil }
-        return try await local.file.withRetry(in: local.directory) { file in
-            try await fn(file.getPayload(ofType: Payload.self, in: local.directory))
-        }
-    }
-
-    package func with<R>(_ fn: (Payload) async throws -> R) async throws -> R? where Payload: OmFilePayload {
-        if let result = try await withLocal(fn) { return result }
-        return try await remote?.with(fn: fn)
-    }
 }
 
 /// Nodes retain their identity across asynchronous listings. Each layout

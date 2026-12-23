@@ -13,6 +13,27 @@ enum OmFileSystemIntervals {
 
 /// Owns one tree for all local mounts and S3 listings. Refreshes reconcile
 /// both sources in place while readers retain snapshots of individual entries.
+///
+/// ```text
+/// OmFileSystem
+/// ├── server: S3ServerHealth?
+/// └── root: Root
+///     ├── child directories (same structure recursively)
+///     ├── state: OmDirectoryState
+///     │   ├── local: OmLocalDirectory?       (directory descriptor, inode, prefix)
+///     │   └── remote: OmRemoteListing?       (refresh timestamps and waiters)
+///     └── file entries: OmFileEntry<Payload>
+///         ├── local: OmLocalFile?
+///         │   ├── directory: OmLocalDirectory (shared with the directory state)
+///         │   └── file descriptor, metadata and payload when loaded
+///         └── remote: OmRemoteFileWithContext?
+///             ├── file: OmRemoteFile          (S3 key, version and cached payload)
+///             └── context: S3ServerHealth     (shared with the filesystem)
+/// ```
+///
+/// Copying an entry retains its file actors without loading the payload. A local
+/// file keeps its original directory descriptor alive across replacement or
+/// eviction. Neither the directory handle nor the file actors retain the tree.
 package actor OmFileSystem<Root: OmDirectory> {
     package nonisolated let server: S3ServerHealth?
     let logger = Logger(label: "OmFileSystemManager")
@@ -46,10 +67,7 @@ package actor OmFileSystem<Root: OmDirectory> {
     }
 
     func attach(_ fd: FileHandle, inode: UInt64, to node: any OmDirectory) {
-        let prefix = node.state.prefix
-        node.state.local = OmLocalDirectory(fd: fd, inode: inode) { [weak self] stale in
-            try await self?.reopen(stale, prefix: prefix)
-        }
+        node.state.local = OmLocalDirectory(fd: fd, inode: inode, prefix: node.state.prefix)
     }
 
     package func ready(_ node: some OmDirectory, _ now: Timestamp, _ includeRemote: Bool = true) -> Bool {
@@ -101,13 +119,40 @@ package actor OmFileSystem<Root: OmDirectory> {
         return try await directory(path[..<start], remote: remote, refresh: refresh)?.getFile(String(path[start...]))
     }
 
+    /// Retry the operation once on a freshly opened file after ESTALE/EIO. Missing files
+    /// return nil so the caller can try remote storage; other errors propagate.
+    /// The callback may run twice. Use it to prepare a stream, never to write its body.
+    nonisolated(nonsending) func withRetry<R>(_ file: OmLocalFile?, _ fn: (OmLocalFile) async throws -> R) async throws -> R? {
+        guard let file else { return nil }
+        do {
+            do {
+                return try await fn(file)
+            } catch where error.isStaleFileRead {
+                guard let fresh = try await reopen(file) else { return nil }
+                return try await fn(fresh)
+            }
+        } catch FileSystemCacheError.cannotOpenFile(_, ENOENT, _) {
+            return nil
+        }
+    }
+
+    package nonisolated func withLocal<Payload: OmFilePayload, R>(_ entry: OmFileEntry<Payload>?, _ fn: (Payload) async throws -> R) async throws -> R? {
+        try await withRetry(entry?.local) { file in
+            try await fn(file.getPayload(ofType: Payload.self))
+        }
+    }
+
+    package nonisolated func with<Payload: OmFilePayload, R>(_ entry: OmFileEntry<Payload>?, _ fn: (Payload) async throws -> R) async throws -> R? {
+        if let result = try await withLocal(entry, fn) { return result }
+        return try await entry?.remote?.with(fn: fn)
+    }
+
     /// Only fall back to S3 after a local miss. Optional nil from a successful
     /// callback is still a successful result.
     package nonisolated func withFile<R>(at path: String, localOnly: Bool = false,
-                                 local: (OmLocalFile, OmLocalDirectory) async throws -> R,
+                                 local: (OmLocalFile) async throws -> R,
                                  remote: (OmRemoteFileWithContext) async throws -> R?) async throws -> R? {
-        if let disk = try await file(at: path, remote: false)?.local,
-           let result = try await disk.file.withRetry(in: disk.directory, fn: { try await local($0, disk.directory) }) {
+        if let result = try await withRetry(file(at: path, remote: false)?.local, local) {
             return result
         }
         guard !localOnly, server != nil, let cloud = try await file(at: path, remote: true)?.remote else { return nil }
@@ -129,7 +174,7 @@ package actor OmFileSystem<Root: OmDirectory> {
         for entry in entries {
             if let disk = entry.local {
                 do {
-                    if let metadata = try await disk.file.withRetry(in: disk.directory, fn: { try await $0.getMetadata(in: disk.directory) }) {
+                    if let metadata = try await withRetry(disk, { try await $0.getMetadata() }) {
                         files[entry.name] = (metadata.modificationTimestamp, metadata.size)
                         continue
                     }
@@ -145,8 +190,8 @@ package actor OmFileSystem<Root: OmDirectory> {
     }
 
     package nonisolated func with<R, Key: OmFileManagable>(file: Key, fn: (Key.Payload) async throws -> R) async throws -> R? {
-        try await withFile(at: file.getRelativeFilePathWithData()) { file, directory in
-            try await fn(file.getPayload(ofType: Key.Payload.self, in: directory))
+        try await withFile(at: file.getRelativeFilePathWithData()) { file in
+            try await fn(file.getPayload(ofType: Key.Payload.self))
         } remote: { file in
             try await file.with(fn: fn)
         }

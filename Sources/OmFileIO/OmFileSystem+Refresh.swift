@@ -29,17 +29,17 @@ extension OmFileSystem {
     /// A scan replaces only the local half of each entry. Reuse unchanged actors
     /// so their open descriptors and decoded payloads survive revalidation.
     func scan(_ node: some OmDirectory, now: Timestamp) throws {
-        guard let local = node.state.local, let fd = local.fd else { return }
+        guard let local = node.state.local else { return }
         OmFileSystemMetrics.fileLocalDirectoryUpdatedTotal.add(1, ordering: .relaxed)
         var files = Set<String>()
         var children = Set<String>()
-        try fd.scanDirectory { name, inode, isDirectory in
+        try local.fd.scanDirectory { name, inode, isDirectory in
             if isDirectory {
                 guard let child = mappedChild(name, in: node) else { return }
                 children.insert(name)
                 if child.state.local?.inode == inode { return }
                 do {
-                    let handle = try fd.openRelative(path: name, mode: .pathReadOnly)
+                    let handle = try local.fd.openRelative(path: name, mode: .pathReadOnly)
                     detachLocal(child)
                     attach(handle, inode: inode, to: child)
                     OmFileSystemMetrics.fileLocalDirectoryModifiedTotal.add(1, ordering: .relaxed)
@@ -51,8 +51,8 @@ extension OmFileSystem {
                 guard let (key, existing) = lookup(name, in: node) else { return }
                 files.insert(name)
                 var entry = existing ?? OmFileEntry<Void>()
-                if entry.local?.file.inode == inode { return }
-                entry.local = (OmLocalFile(name: name, inode: inode), local)
+                if entry.local?.inode == inode { return }
+                entry.local = OmLocalFile(directory: local, name: name, inode: inode)
                 node.setFile(entry, for: key)
                 OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
             }
@@ -106,14 +106,14 @@ extension OmFileSystem {
     }
 
     private func publish(_ name: String, in node: some OmDirectory) {
-        guard node.state.lastScan != nil, let local = node.state.local, let fd = local.fd,
+        guard node.state.lastScan != nil, let local = node.state.local,
               FileHandle.isCacheableName(name), let (key, existing) = lookup(name, in: node) else { return }
         do {
-            let handle = try fd.openRelative(path: name, mode: .fileReadOnly)
+            let handle = try local.fd.openRelative(path: name, mode: .fileReadOnly)
             let info = try handle.fileStats()
             var entry = existing ?? OmFileEntry<Void>()
-            guard entry.local?.file.inode != UInt64(info.st_ino) else { return }
-            entry.local = (OmLocalFile(name: name, fd: handle, info: info), local)
+            guard entry.local?.inode != UInt64(info.st_ino) else { return }
+            entry.local = OmLocalFile(directory: local, name: name, inode: UInt64(info.st_ino), fd: handle, metadata: .init(info: info))
             node.setFile(entry, for: key)
             OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
         } catch {
@@ -122,19 +122,18 @@ extension OmFileSystem {
         }
     }
 
-    func reopen(_ stale: OmLocalFile, prefix: String) async throws -> OmLocalFile? {
-        guard let node = try await directory(prefix[...], remote: false, refresh: false) else { return nil }
+    func reopen(_ stale: OmLocalFile) async throws -> OmLocalFile? {
+        guard let node = try await directory(stale.directory.prefix[...], remote: false, refresh: false) else { return nil }
         return try reopen(stale, in: node)
     }
 
     private func reopen(_ stale: OmLocalFile, in node: some OmDirectory) throws -> OmLocalFile? {
         guard let key = node.fileKey(stale.name), var entry = node.getFile(for: key), let disk = entry.local else { return nil }
-        guard disk.file === stale else { return disk.file }
-        guard let handle = try disk.directory.fd?.openRelative(path: stale.name, mode: .fileReadOnly) else { return nil }
-        let replacement = OmLocalFile(name: stale.name, inode: stale.inode, fd: handle)
-        entry.local = (replacement, disk.directory)
+        guard disk === stale else { return disk }
+        let handle = try stale.directory.fd.openRelative(path: stale.name, mode: .fileReadOnly)
+        entry.local = OmLocalFile(directory: stale.directory, name: stale.name, inode: stale.inode, fd: handle)
         node.setFile(entry, for: key)
-        return replacement
+        return entry.local
     }
 
     package func backgroundTaskLocal(now: Timestamp = .now()) async {
@@ -159,7 +158,7 @@ extension OmFileSystem {
             if checkIdleFiles {
                 node.state.lastRelease = now
                 var candidates = [OmLocalFile]()
-                node.eachFile { if let disk = $0.local { candidates.append(disk.file) } }
+                node.eachFile { if let disk = $0.local { candidates.append(disk) } }
                 for file in candidates { await file.releaseIfIdle(now: now) }
             }
             guard node.state.local === local else { return }

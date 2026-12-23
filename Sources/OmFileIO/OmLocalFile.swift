@@ -4,6 +4,8 @@ import OmTime
 
 /// File needs to be in sync with size and modification timestamp.
 package actor OmLocalFile {
+    /// Pin the original directory for reads that outlive a scan or eviction.
+    nonisolated let directory: OmLocalDirectory
     /// Reuses the filename from the directory scan; reads and retries never rebuild it.
     nonisolated let name: String
     /// The open descriptor. A listed file holds none until it is first read
@@ -41,44 +43,32 @@ package actor OmLocalFile {
     }
     private var nowSeconds: UInt32 { UInt32(clamping: Timestamp.now().timeIntervalSince1970) }
 
-    init(name: String, inode: UInt64, fd: FileHandle? = nil) {
+    init(directory: OmLocalDirectory, name: String, inode: UInt64, fd: FileHandle? = nil, metadata: Metadata? = nil) {
+        self.directory = directory
         self.name = name
         if fd != nil {
             OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
         }
         self.inode = inode
         self.fd = fd
-        self.metadata = nil
-        payload = .none(lastRead: 0)
-    }
-
-    init(name: String, fd: FileHandle, info: stat) {
-        self.name = name
-        OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
-        self.fd = fd
-        self.inode = UInt64(info.st_ino)
-        self.metadata = Metadata(info: info)
+        self.metadata = metadata
         payload = .none(lastRead: 0)
     }
 
     /// Metadata-only lookups do not open or retain a file descriptor.
-    func getMetadata(in directory: OmLocalDirectory) throws -> Metadata {
+    func getMetadata() throws -> Metadata {
         if let metadata { return metadata }
         if let fd {
             let metadata = Metadata(info: try fd.fileStats())
             self.metadata = metadata
             return metadata
         }
-        let fileName = name
-        guard let directoryFd = directory.fd else {
-            throw FileSystemCacheError.cannotOpenFile(name: fileName, errno: ENOENT, error: "No directory")
-        }
-        guard let info = directoryFd.fileStats(at: fileName) else {
+        guard let info = directory.fd.fileStats(at: name) else {
             let code = errno
-            throw FileSystemCacheError.cannotOpenFile(name: fileName, errno: code, error: String(cString: strerror(code)))
+            throw FileSystemCacheError.cannotOpenFile(name: name, errno: code, error: String(cString: strerror(code)))
         }
         guard UInt64(info.st_ino) == inode else {
-            throw OmFileFormatSwiftError.cannotReadFile(errno: ESTALE, error: "\(fileName) was replaced after it was listed")
+            throw OmFileFormatSwiftError.cannotReadFile(errno: ESTALE, error: "\(name) was replaced after it was listed")
         }
         let metadata = Metadata(info: info)
         self.metadata = metadata
@@ -93,7 +83,7 @@ package actor OmLocalFile {
 
     /// Open the current file by name without a stat call. The listing's inode is only a
     /// cache invalidation hint: a replacement before the first read is read directly.
-    func open(in directory: OmLocalDirectory) throws -> FileHandle {
+    func open() throws -> FileHandle {
         switch payload {
         case .none: payload = .none(lastRead: nowSeconds)
         case .ready(let read, _): payload = .ready(read, lastRead: nowSeconds)
@@ -103,10 +93,7 @@ package actor OmLocalFile {
         if let fd {
             return fd
         }
-        let fileName = name
-        guard let opened = try directory.fd?.openRelative(path: fileName, mode: .fileReadOnly) else {
-            throw FileSystemCacheError.cannotOpenFile(name: fileName, errno: ENOENT, error: "No directory")
-        }
+        let opened = try directory.fd.openRelative(path: name, mode: .fileReadOnly)
         OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
         fd = opened
         // An earlier metadata-only lookup may describe a file replaced before this open.
@@ -116,9 +103,9 @@ package actor OmLocalFile {
 
     /// Load metadata from the retained descriptor only when a caller needs it, such as
     /// an HTTP response. Handle-only and payload reads do not take this path.
-    package func openWithMetadata(in directory: OmLocalDirectory) throws -> OpenedFile {
-        let fd = try open(in: directory)
-        return OpenedFile(fd: fd, metadata: try getMetadata(in: directory))
+    package func openWithMetadata() throws -> OpenedFile {
+        let fd = try open()
+        return OpenedFile(fd: fd, metadata: try getMetadata())
     }
 
     /// Drop the descriptor and payload of a file not read for `releaseIdleFileInterval`. Requests still reading keep the payload, and with it the descriptor
@@ -137,12 +124,11 @@ package actor OmLocalFile {
         }
     }
 
-    /// `directory` is only used to open the stored filename when no descriptor is retained.
-    func getPayload<T: OmLocalPayload>(ofType: T.Type, in directory: OmLocalDirectory) async throws -> T {
+    func getPayload<T: OmLocalPayload>(ofType: T.Type) async throws -> T {
         switch payload {
         case .none:
             // A failed open is not kept as the payload's error, so the next read opens again
-            let opened = try open(in: directory)
+            let opened = try open()
             self.payload = .initialising([])
             do {
                 let payload = try await T(fd: opened)
@@ -185,28 +171,6 @@ package actor OmLocalFile {
             return payload
         case .error(let error, _):
             throw error
-        }
-    }
-}
-
-extension OmLocalFile {
-    /// Retry the operation once on a freshly opened file after ESTALE/EIO. Missing files
-    /// return nil so the caller can try remote storage; other errors propagate.
-    /// The callback may run twice. Use it to prepare a stream, never to write its body.
-    nonisolated(nonsending) func withRetry<R>(in directory: OmLocalDirectory, fn: (OmLocalFile) async throws -> R) async throws -> R? {
-        do {
-            return try await fn(self)
-        } catch where error.isStaleFileRead {
-            do {
-                guard let reopened = try await directory.reopenFile(self) else {
-                    return nil
-                }
-                return try await fn(reopened)
-            } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
-                return nil
-            }
-        } catch FileSystemCacheError.cannotOpenFile(_, let code, _) where code == ENOENT {
-            return nil
         }
     }
 }
