@@ -1,0 +1,430 @@
+@testable import App
+import Foundation
+import OmFileFormat
+@testable import OmFileIO
+import Testing
+import OmTime
+
+@Suite(.serialized) struct FileSystemTests {
+    @Test func staticOmFilesUseDedicatedEntries() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let elevation = try await makeElevationFile([42])
+        defer { elevation.remove() }
+        let soil = try await makeElevationFile([3])
+        defer { soil.remove() }
+        try FileManager.default.copyItem(atPath: elevation.path, toPath: folder.appendingPathComponent("HSURF.om").path)
+        try FileManager.default.copyItem(atPath: soil.path, toPath: folder.appendingPathComponent("soil_type.om").path)
+        for name in ["coordinates.om", "nn_weights.om"] {
+            try Data().write(to: folder.appendingPathComponent(name))
+        }
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let heights = try await fs.getStaticFile(domain: .dwd_icon, variable: .elevation)
+        let types = try await fs.getStaticFile(domain: .dwd_icon, variable: .soilType)
+        #expect(try await heights?.reader.read() == [42])
+        #expect(try await types?.reader.read() == [3])
+        let listing = try await fs.getDirectoryContents(path: "data/dwd_icon/static/", localOnly: true)
+        #expect(Set(listing.files.keys) == ["HSURF.om", "soil_type.om", "coordinates.om", "nn_weights.om"])
+        let weights = try #require(try await fs.file(at: "data/dwd_icon/static/nn_weights.om", remote: false)?.local)
+        #expect(await weights.file.fd == nil)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("HSURF.om"))
+        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemManager.revalidateBackgroundInterval + 1))
+        #expect(try await fs.getStaticFile(domain: .dwd_icon, variable: .elevation) == nil)
+    }
+
+    @Test func demLatitudeLinesSharePathEntries() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("copernicus_dem90/static")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await makeElevationFile([42])
+        defer { fixture.remove() }
+        let line = folder.appendingPathComponent("lat_-1.om")
+        try FileManager.default.copyItem(atPath: fixture.path, toPath: line.path)
+        for name in ["lat_-90.om", "lat_0.om", "lat_89.om", "lat_90.om", "lat_-01.om", "HSURF.om"] {
+            try Data().write(to: folder.appendingPathComponent(name))
+        }
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        #expect(try await Dem90.read(lat: -1, lon: -180, fileSystem: fs) == 42)
+        #expect(try await Dem90.read(lat: 1, lon: -180, fileSystem: fs).isNaN)
+        let file = try #require(try await fs.latitudeLine(-1, remote: false)?.local?.file)
+        let path = "data/copernicus_dem90/static/lat_-1.om"
+        #expect(try await fs.file(at: path, remote: false)?.local?.file === file)
+        let listing = try await fs.getDirectoryContents(path: "data/copernicus_dem90/static/", localOnly: true)
+        #expect(Set(listing.files.keys) == ["lat_-90.om", "lat_-1.om", "lat_0.om", "lat_89.om", "HSURF.om"])
+        try Data().write(to: line, options: .atomic)
+        await fs.publishedFile(at: path[...])
+        let replacement = try #require(try await fs.latitudeLine(-1, remote: false)?.local?.file)
+        #expect(replacement !== file)
+        try FileManager.default.removeItem(at: line)
+        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemManager.revalidateBackgroundInterval + 1))
+        #expect(try await fs.latitudeLine(-1, remote: false) == nil)
+    }
+
+    @Test func descriptorMetadataFailureThrowsWithoutCaching() async throws {
+        let handle = FileHandle(fileDescriptor: -1, closeOnDealloc: false)
+        let file = OmFileSystemManager.LocalFile(name: "file", inode: 0, fd: handle)
+        let directory = OmFileSystemManager.LocalDirectory(fd: nil, inode: 0) { _ in nil }
+        for _ in 0..<2 {
+            do {
+                _ = try await file.getMetadata(in: directory)
+                Issue.record("Expected invalid descriptor metadata to throw")
+            } catch FileHandleError.cannotStatFile(let code, _) {
+                #expect(code == EBADF)
+            }
+            #expect(await file.metadata == nil)
+        }
+    }
+
+    @Test func seriesReadsAndRetriesUseTheScannedFilename() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = "chunk_0001.om"
+        let path = url.appendingPathComponent(name)
+        try Data("old".utf8).write(to: path)
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let directory = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
+        let file = try #require(try await fs.file(at: "data/dwd_icon/static/" + name, remote: false)?.local?.file)
+        #expect(file.name == name)
+        #expect(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false, refresh: false)?.local?.file == nil)
+        let handle = try await file.open(in: directory)
+        #expect(try handle.readToEnd() == Data("old".utf8))
+
+        try Data("replacement".utf8).write(to: path, options: .atomic)
+        let contents = try await file.withRetry(in: directory) { candidate in
+            if candidate === file {
+                throw OmFileFormatSwiftError.cannotReadFile(errno: ESTALE, error: "test")
+            }
+            #expect(candidate.name == name)
+            return try await candidate.open(in: directory).readToEnd()
+        }
+        #expect(contents == Data("replacement".utf8))
+    }
+
+    @Test func seriesIndexRangesAndMissingFiles() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = url.appendingPathComponent("dwd_icon/temperature_2m")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        for name in ["chunk_-2.om", "chunk_0.om", "year_2020.om", "year_2022.om", "master_0.om",
+                     "rolling.om", "chunk_100.om~", "year_invalid.om"] {
+            try Data().write(to: folder.appendingPathComponent(name))
+        }
+        let fs = try OmFileSystemManager(paths: ["data": url.path])
+        let key = OmFileSystemManager.Variable(name: "temperature_2m", ensembleMember: 0, previousDay: 0)
+        let index = try #require(try await fs.files(domain: .dwd_icon, variable: key))
+        #expect(index.chunkRange == -2..<1)
+        #expect(index.yearRange == 2020..<2023)
+        #expect(index.chunk(-2)?.name == "chunk_-2.om")
+        #expect(index.chunk(-1) == nil)
+        #expect(index.year(2021) == nil)
+        #expect(index.master?.name == "master_0.om")
+        #expect(index.rolling?.name == "rolling.om")
+        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/year_invalid.om", remote: false) == nil)
+    }
+
+    @Test func unmappedLocalEntriesAreIgnored() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("nested"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("unknown_model"), withIntermediateDirectories: true)
+        try Data().write(to: folder.appendingPathComponent("HSURF.om"))
+        try Data().write(to: folder.appendingPathComponent("notes.txt"))
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let models = try await fs.getDirectoryContents(path: "data/", localOnly: true)
+        #expect(models.directories == ["dwd_icon"])
+        let listing = try await fs.getDirectoryContents(path: "data/dwd_icon/static/", localOnly: true)
+        #expect(listing.directories.isEmpty)
+        #expect(Set(listing.files.keys) == ["HSURF.om"])
+        await fs.publishedFile(at: "data/dwd_icon/static/notes.txt")
+        #expect(try await fs.file(at: "data/dwd_icon/static/notes.txt", remote: false) == nil)
+        #expect(try await fs.localDirectory(at: "data/dwd_icon/static/nested/") == nil)
+    }
+
+    @Test func seriesIndexRefreshAndEviction() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = url.appendingPathComponent("dwd_icon/temperature_2m")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let chunk = folder.appendingPathComponent("chunk_10.om")
+        try Data("old".utf8).write(to: chunk)
+        let fs = try OmFileSystemManager(paths: ["data": url.path])
+        let key = OmFileSystemManager.Variable(name: "temperature_2m", ensembleMember: 0, previousDay: 0)
+        let old = try #require(try await fs.files(domain: .dwd_icon, variable: key))
+        #expect(old.chunkRange == 10..<11)
+        try Data("replacement".utf8).write(to: chunk, options: .atomic)
+        try Data().write(to: folder.appendingPathComponent("year_2024.om"))
+        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemManager.revalidateBackgroundInterval + 1))
+        let updated = try #require(try await fs.files(domain: .dwd_icon, variable: key))
+        #expect(updated.chunk(10)?.local?.file !== old.chunk(10)?.local?.file)
+        #expect(updated.yearRange == 2024..<2025)
+        try FileManager.default.removeItem(at: chunk)
+        await fs.backgroundTaskLocal(now: Timestamp.now().add(2 * OmFileSystemManager.revalidateBackgroundInterval + 2))
+        #expect(try await fs.files(domain: .dwd_icon, variable: key)?.chunkRange.isEmpty == true)
+        #expect(old.chunk(10) != nil)
+        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemManager.revalidateBackgroundEjectInterval + 1))
+        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/year_2024.om", remote: false, refresh: false) == nil)
+    }
+
+    @Test func fileSystemCache() async throws {
+        let directoryUrl = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let nestedDirectoryUrl = directoryUrl.appendingPathComponent("data/dwd_icon/static")
+        try FileManager.default.createDirectory(at: nestedDirectoryUrl, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directoryUrl) }
+        FileManager.default.createFile(atPath: nestedDirectoryUrl.appendingPathComponent("file.om").path, contents: Data("Hello".utf8))
+        let fs = try OmFileSystemManager(paths: ["": directoryUrl.path])
+
+        let nested = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
+        let file = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local?.file)
+        #expect(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local?.file === file)
+        #expect(await file.metadata == nil)
+        #expect(try await file.getMetadata(in: nested).size == 5)
+        #expect(await file.fd == nil)
+    }
+
+    @Test func fileSystemCacheReloadsAtomicallyReplacedFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directoryUrl = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileUrl = directoryUrl.appendingPathComponent("file.om")
+        try Data("old".utf8).write(to: fileUrl)
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let directory = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
+        let oldFile = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false)?.local?.file)
+        let oldInode = oldFile.inode
+
+        let replacementUrl = directoryUrl.appendingPathComponent("replacement~")
+        try Data("replacement".utf8).write(to: replacementUrl)
+        try FileManager.default.moveFileOverwrite(from: replacementUrl.path, to: fileUrl.path)
+        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemManager.revalidateBackgroundInterval + 1))
+
+        let replacementFile = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false)?.local?.file)
+        #expect(replacementFile.inode != oldInode)
+        let replacementHandle = try await replacementFile.open(in: directory)
+        #expect(try replacementHandle.readToEnd() == Data("replacement".utf8))
+    }
+
+    @Test func publicationRefreshesOnlyTheNamedFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = root.appendingPathComponent("dwd_icon/temperature_2m")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chunk = url.appendingPathComponent("chunk_1.om")
+        try Data("old".utf8).write(to: chunk)
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let directory = try #require(try await fs.localDirectory(at: "data/dwd_icon/temperature_2m/"))
+        let old = try #require(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_1.om", remote: false)?.local?.file)
+        let oldHandle = try await old.open(in: directory)
+
+        try Data().write(to: url.appendingPathComponent("chunk_2.om"))
+        try Data("replacement".utf8).write(to: chunk, options: .atomic)
+        await fs.publishedFile(at: "data/dwd_icon/temperature_2m/chunk_1.om")
+        let published = try #require(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_1.om", remote: false, refresh: false)?.local?.file)
+        let publishedHandle = try #require(await published.fd)
+        #expect(try oldHandle.readToEnd() == Data("old".utf8))
+        #expect(try publishedHandle.readToEnd() == Data("replacement".utf8))
+        await fs.publishedFile(at: "data/dwd_icon/temperature_2m/chunk_1.om")
+        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_1.om", remote: false, refresh: false)?.local?.file === published)
+        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_2.om", remote: false, refresh: false)?.local?.file == nil)
+
+        try Data().write(to: url.appendingPathComponent("cache.bin"))
+        await fs.publishedFile(at: "data/dwd_icon/temperature_2m/cache.bin")
+        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/cache.bin", remote: false, refresh: false)?.local?.file == nil)
+    }
+
+    @Test func publicationInNewDirectoryIsDiscoveredOnAccess() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let fs = try OmFileSystemManager(paths: ["data": url.path])
+        _ = try #require(try await fs.localDirectory(at: "data/"))
+        let nested = url.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data().write(to: nested.appendingPathComponent("file.om"))
+        await fs.publishedFile(at: "data/dwd_icon/static/file.om")
+        #expect(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false) == nil)
+        #expect(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false) != nil)
+    }
+
+    @Test func reopenReplacedFileWithoutDirectoryRefresh() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directoryUrl = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileUrl = directoryUrl.appendingPathComponent("file.om")
+        try Data("old".utf8).write(to: fileUrl)
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let directory = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
+        let oldFile = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false)?.local?.file)
+
+        let replacementUrl = directoryUrl.appendingPathComponent("replacement~")
+        try Data("replacement".utf8).write(to: replacementUrl)
+        try FileManager.default.moveFileOverwrite(from: replacementUrl.path, to: fileUrl.path)
+
+        let reopened = try #require(try await directory.reopenFile(oldFile))
+        #expect(await reopened.metadata == nil)
+        #expect(try await reopened.fd?.readToEnd() == Data("replacement".utf8))
+        #expect(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false)?.local?.file === reopened)
+    }
+
+    @Test func staleFirstReadIsRecognised() throws {
+        // A pipe cannot seek, which shows where `FileHandle` puts the errno
+        let seekError = #expect(throws: (any Error).self) { try Pipe().fileHandleForReading.seekToEnd() }
+        let error = try #require(seekError)
+        let posix = try #require((error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError)
+        #expect(posix.domain == NSPOSIXErrorDomain && posix.code == Int(ESPIPE))
+        #expect(error.isStaleFileRead == false)
+
+        let stale = NSError(domain: NSPOSIXErrorDomain, code: Int(ESTALE))
+        #expect(NSError(domain: NSCocoaErrorDomain, code: 256, userInfo: [NSUnderlyingErrorKey: stale]).isStaleFileRead)
+        #expect(OmFileFormatSwiftError.cannotReadFile(errno: EIO, error: "").isStaleFileRead)
+        #expect(FileHandleError.cannotStatFile(errno: ESTALE, error: "").isStaleFileRead)
+        #expect(FileHandleError.cannotStatFile(errno: EIO, error: "").isStaleFileRead)
+        #expect(FileHandleError.cannotStatFile(errno: EBADF, error: "").isStaleFileRead == false)
+        #expect(FileSystemCacheError.cannotOpenFile(name: "file", errno: ESTALE, error: "").isStaleFileRead)
+        #expect(FileSystemCacheError.cannotOpenFile(name: "file", errno: ENOENT, error: "").isStaleFileRead == false)
+        #expect(OmFileFormatSwiftError.cannotReadFile(errno: ENOENT, error: "").isStaleFileRead == false)
+    }
+
+    @Test func openOnFirstReadAndReleaseWhenIdle() async throws {
+        struct Contents: OmLocalPayload {
+            let data: Data?
+            init(fd: FileHandle) async throws { data = try fd.readToEnd() }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directoryUrl = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("data".utf8).write(to: directoryUrl.appendingPathComponent("chunk_1.om"))
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let directory = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
+        let file = try #require(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false)?.local?.file)
+        #expect(await file.metadata == nil)
+        #expect(await file.fd == nil)
+        #expect(try await file.getPayload(ofType: Contents.self, in: directory).data == Data("data".utf8))
+        #expect(await file.metadata == nil)
+        #expect(await file.fd != nil)
+        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemManager.releaseIdleFileInterval - 30))
+        #expect(await file.fd != nil)
+        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemManager.releaseIdleFileInterval + 61))
+        #expect(await file.fd == nil)
+        #expect(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false, refresh: false)?.local?.file === file)
+    }
+
+    @Test func metadataIsLoadedOnlyWhenRequested() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileUrl = url.appendingPathComponent("file.om")
+        try Data("old".utf8).write(to: fileUrl)
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let directory = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
+        let file = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false)?.local?.file)
+        #expect(await file.metadata == nil)
+
+        // Change the same inode after listing: metadata must come from the later lookup.
+        try Data("updated contents".utf8).write(to: fileUrl)
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: fileUrl.path)
+        let metadata = try await file.getMetadata(in: directory)
+        #expect(metadata.size == 16)
+        #expect(metadata.modificationTimestamp == Timestamp(1_700_000_000))
+        #expect(await file.fd == nil)
+
+        // Cached metadata remains available without another path lookup.
+        try FileManager.default.removeItem(at: fileUrl)
+        #expect(try await file.getMetadata(in: directory).size == 16)
+    }
+
+    @Test func metadataListingHandlesRemovedAndReplacedFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["unchanged.om", "removed.om", "replaced.om"] {
+            try Data("old".utf8).write(to: url.appendingPathComponent(name))
+        }
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        _ = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
+        let unchanged = try #require(try await fs.file(at: "data/dwd_icon/static/unchanged.om", remote: false, refresh: false)?.local?.file)
+        try FileManager.default.removeItem(at: url.appendingPathComponent("removed.om"))
+        try Data("replacement".utf8).write(to: url.appendingPathComponent("replaced.om"), options: .atomic)
+        let files = try await fs.getDirectoryContents(path: "data/dwd_icon/static/", localOnly: true).files
+        #expect(files["unchanged.om"]?.size == 3)
+        #expect(files["replaced.om"]?.size == 11)
+        #expect(files["removed.om"] == nil)
+        #expect(await unchanged.fd == nil)
+    }
+
+    @Test func openedSnapshotSurvivesIdleRelease() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileUrl = url.appendingPathComponent("file.om")
+        try Data("old".utf8).write(to: fileUrl)
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let directory = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
+        let file = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false)?.local?.file)
+        let opened = try await file.openWithMetadata(in: directory)
+        await file.releaseIfIdle(now: Timestamp.now().add(OmFileSystemManager.releaseIdleFileInterval + 1))
+        #expect(await file.fd == nil)
+        try Data("replacement".utf8).write(to: fileUrl, options: .atomic)
+        #expect(opened.size == 3)
+        #expect(try opened.fd.readToEnd() == Data("old".utf8))
+        let replacement = try await file.open(in: directory)
+        #expect(await file.metadata == nil)
+        #expect(try replacement.readToEnd() == Data("replacement".utf8))
+        #expect(try await file.getMetadata(in: directory).size == 11)
+    }
+
+    @Test func failedFirstOpenIsRetriedOnTheNextRead() async throws {
+        struct Contents: OmLocalPayload {
+            let data: Data?
+            init(fd: FileHandle) async throws { data = try fd.readToEnd() }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directoryUrl = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileUrl = directoryUrl.appendingPathComponent("chunk_1.om")
+        let movedUrl = directoryUrl.appendingPathComponent("moved~")
+        try Data("data".utf8).write(to: fileUrl)
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let directory = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
+        let file = try #require(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false, refresh: false)?.local?.file)
+        try FileManager.default.moveItem(at: fileUrl, to: movedUrl)
+        await #expect(throws: (any Error).self) { try await file.getPayload(ofType: Contents.self, in: directory) }
+        try FileManager.default.moveItem(at: movedUrl, to: fileUrl)
+        #expect(try await file.getPayload(ofType: Contents.self, in: directory).data == Data("data".utf8))
+    }
+
+    @Test func fileSystemCacheBackgroundRefreshTraversesSyntheticRoot() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directoryUrl = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        _ = try await fs.localDirectory(at: "data/dwd_icon/static/")
+        try Data("new".utf8).write(to: directoryUrl.appendingPathComponent("new-file.om"))
+
+        let refreshTime = Timestamp.now().add(OmFileSystemManager.revalidateBackgroundInterval + 1)
+        await fs.backgroundTaskLocal(now: refreshTime)
+        #expect(try await fs.file(at: "data/dwd_icon/static/new-file.om", remote: false, refresh: false) != nil)
+    }
+}
+
+extension OmFileSystemManager {
+    func localDirectory(at prefix: Substring) async throws -> LocalDirectory? {
+        try await directory(prefix, remote: false)?.state.local
+    }
+}

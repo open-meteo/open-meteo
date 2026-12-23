@@ -6,20 +6,22 @@ import NIOCore
 import Vapor
 import OmFileIO
 
-/**
- multiple files
- data_spatial/<domain>/latest-run.json
- data_spatial/<domain>/current-run.json
- data_spatial/<domain>/<run>/meta.json -> contains list of variables + timestamps
- data_spatial/<domain>/<run>/<timestamp>.om
- 
- data_spatial/<domain>/latest-run_model-levels.json
- data_spatial/<domain>/current-run_model-levels.json
- data_spatial/<domain>/<run>/meta_model-levels.json -> contains list of variables + timestamps
- data_spatial/<domain>/<run>/<timestamp>_model-levels.om (only late icon runs)
- */
-
-/// Write multiple spatial oriented variables into one file per time-step
+/// Write multiple spatial variables into one file per time step.
+///
+/// Each run uses a single `YYYY/MM/DD/HHmmZ/` directory across realms.
+/// The metadata lists the variables and valid timestamps for each realm.
+///
+/// ```text
+/// data_spatial/<domain>/latest.json
+/// data_spatial/<domain>/in-progress.json
+/// data_spatial/<domain>/<run>/meta.json
+/// data_spatial/<domain>/<run>/<timestamp>.om
+///
+/// data_spatial/<domain>/latest_model-levels.json
+/// data_spatial/<domain>/in-progress_model-levels.json
+/// data_spatial/<domain>/<run>/meta_model-levels.json
+/// data_spatial/<domain>/<run>/<timestamp>_model-levels.om
+/// ```
 actor OmSpatialTimestepWriter {
     private(set) var variables: [VariableWithOffset] = .init()
     private var writtenVariables = Set<VariableMemberKey>()

@@ -75,7 +75,7 @@ struct OmFileSplitter {
     }
 
     /// Prefetch all required data into memory
-    func willNeed(variable: String, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil) async throws {
+    func willNeed(variable: String, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil, fileSystem: OmFileSystemManager = .instance) async throws {
         // TODO: maybe we can keep the file handles better in scope
         let indexTime = time.time.toIndexTime()
         let nTime = indexTime.count
@@ -84,8 +84,7 @@ struct OmFileSplitter {
         
         /// Read individual runs from dedicated database
         if let run {
-            let file = OmFileType.run(domain: domain, variable: variable, run: run)
-            try await OmFileSystemManager.instance.with(file: file) { omFile in
+            try await fileSystem.withRun(domain: domain, run: run, variable: variable) { omFile in
                 guard let timestamps = omFile.timestamps else {
                     return
                 }
@@ -105,14 +104,14 @@ struct OmFileSplitter {
         }
 
 
-        guard let directory = try await OmFileSystemManager.instance.getSeriesDirectory(domain: domain, variable: variable, ensembleMember: time.ensembleMember, previousDay: time.previousDay) else {
+        guard let directory = try await fileSystem.files(domain: domain, variable: .init(name: variable, ensembleMember: time.ensembleMember, previousDay: time.previousDay)) else {
             return
         }
 
         if let masterTimeRange {
             let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
             if let offsets = indexTime.intersect(fileTime: fileTime) {
-                try await directory.withMaster(payloadType: OmFileType.self) { omFile in
+                try await directory.master?.with { omFile in
                     try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     start = fileTime.upperBound
                 }
@@ -133,7 +132,7 @@ struct OmFileSplitter {
                 guard let offsets = indexTime.intersect(fileTime: fileTime) else {
                     continue
                 }
-                try await directory.withYear(year: year, payloadType: OmFileType.self) { omFile in
+                try await directory.year(year)?.with { omFile in
                     try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     start = fileTime.upperBound
                 }
@@ -145,7 +144,7 @@ struct OmFileSplitter {
         
         // Rolling files for ensemble data
         if nMembers > 1 {
-            if try await directory.withRolling(payloadType: OmFileType.self, fn: { omFile -> Bool in
+            if try await directory.rolling?.with({ omFile -> Bool in
                 guard let fileTime = omFile.timeRangeDt else {
                     return true
                 }
@@ -165,7 +164,7 @@ struct OmFileSplitter {
             guard let offsets = subring.intersect(fileTime: fileTime) else {
                 continue
             }
-            try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile in
+            try await directory.chunk(timeChunk)?.with { omFile in
                 try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
             }
         }
@@ -176,7 +175,7 @@ struct OmFileSplitter {
         return Array2DFastTime(data: data, nLocations: location.count, nTime: time.time.count)
     }
 
-    func read<Variable: GenericVariable>(variable: Variable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil) async throws -> [Float] {
+    func read<Variable: GenericVariable>(variable: Variable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil, fileSystem: OmFileSystemManager = .instance) async throws -> [Float] {
         let indexTime = time.time.toIndexTime()
         let nTime = indexTime.count
         var start = indexTime.lowerBound
@@ -187,8 +186,7 @@ struct OmFileSplitter {
         
         /// Read individual runs from dedicated database
         if let run {
-            let file = OmFileType.run(domain: domain, variable: variable.omFileName.file, run: run)
-            try await OmFileSystemManager.instance.with(file: file) { omFile in
+            try await fileSystem.withRun(domain: domain, run: run, variable: variable.omFileName.file) { omFile in
                 guard let timestamps = omFile.timestamps else {
                     return
                 }
@@ -236,14 +234,14 @@ struct OmFileSplitter {
             return out
         }
 
-        guard let directory = try await OmFileSystemManager.instance.getSeriesDirectory(domain: domain, variable: variable.omFileName.file, ensembleMember: time.ensembleMember, previousDay: time.previousDay) else {
+        guard let directory = try await fileSystem.files(domain: domain, variable: .init(name: variable.omFileName.file, ensembleMember: time.ensembleMember, previousDay: time.previousDay)) else {
             return out
         }
 
         if let masterTimeRange {
             let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
             if let offsets = indexTime.intersect(fileTime: fileTime) {
-                try await directory.withMaster(payloadType: OmFileType.self) { omFile in
+                try await directory.master?.with { omFile in
                     try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     start = fileTime.upperBound
                 }
@@ -261,7 +259,7 @@ struct OmFileSplitter {
                 guard let offsets = indexTime.intersect(fileTime: fileTime) else {
                     continue
                 }
-                try await directory.withYear(year: year, payloadType: OmFileType.self) { omFile in
+                try await directory.year(year)?.with { omFile in
                     try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
                     start = fileTime.upperBound
                 }
@@ -274,7 +272,7 @@ struct OmFileSplitter {
         
         // Rolling files for ensemble data
         if nMembers > 1 {
-            if try await directory.withRolling(payloadType: OmFileType.self, fn: { omFile in
+            if try await directory.rolling?.with({ omFile in
                 guard let fileTime = omFile.timeRangeDt else {
                     return true
                 }
@@ -294,7 +292,7 @@ struct OmFileSplitter {
             guard let offsets = subring.intersect(fileTime: fileTime) else {
                 continue
             }
-            try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile in
+            try await directory.chunk(timeChunk)?.with { omFile in
                 try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: (offsets.file, offsets.array.add(delta)))
             }
         }
@@ -490,7 +488,7 @@ struct OmFileSplitter {
             for uploadQueue in multipartUploadQueues where uploadQueue.shouldUploadTimeSeriesFile(writer.file) {
                 await uploadQueue.uploadMultipart(
                     data: writer.writeFn,
-                    objectName: "data/\(writer.file.getRelativeFilePath())",
+                    objectName: writer.file.getRelativeFilePathWithData(),
                     lastModified: .now()
                 )
             }
@@ -631,7 +629,7 @@ struct OmFileSplitter {
         for uploadQueue in multipartUploadQueues where uploadQueue.shouldUploadTimeSeriesFile(readFile) {
             await uploadQueue.uploadMultipart(
                 data: writeFn,
-                objectName: "data/\(readFile.getRelativeFilePath())",
+                objectName: readFile.getRelativeFilePathWithData(),
                 lastModified: .now(),
                 commitImmediately: true
             )

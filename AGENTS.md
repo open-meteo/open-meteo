@@ -29,6 +29,7 @@
 
 - Revisit function and variable names when editing code. Choose names that make intent clear.
 - Prefer `let`, value types, and the narrowest practical access level.
+- Prefer protocols over class inheritance. Keep classes `final`.
 - Avoid nested functions. Prefer `@inlinable static func` for helpers.
 - Explain the rationale for numerical constants and optimizations in comments.
 - When removing code, trace removed calls and delete any functions or dependencies left unused.

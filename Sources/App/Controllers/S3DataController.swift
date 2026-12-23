@@ -328,7 +328,7 @@ struct S3DataController: RouteCollection {
         try FileManager.default.moveFileOverwrite(from: tempPath, to: absolutePath)
         
         let path = req.url.path
-        await OmFileSystemManager.instance.localFileSystem.publishedFile(at: path.dropFirst())
+        await OmFileSystemManager.instance.publishedFile(at: path.dropFirst())
         
         for queue in await lazyReplicationQueues(req) {
             await queue.upload(buffer: body, objectName: String(path.dropFirst(1)), contentType: req.headers.first(name: "content-type") ?? "application/octet-stream", lastModified: modifiedDate)
@@ -495,7 +495,7 @@ struct S3DataController: RouteCollection {
         await multipartHashes.remove(filePath: tempPath)
         
         let path = req.url.path
-        await OmFileSystemManager.instance.localFileSystem.publishedFile(at: path.dropFirst())
+        await OmFileSystemManager.instance.publishedFile(at: path.dropFirst())
         
         let queues = await lazyReplicationQueues(req)
         guard !queues.isEmpty else { return }
@@ -748,9 +748,7 @@ extension S3List.ListV2Query {
         guard self.list_type == 2, self.delimiter == "/", path.hasPrefix("/") == false, (path == "" || path.hasSuffix("/") == true), path.onlyContainsAlphanumericDashSlashDot else {
             throw S3ApiError.forbidden
         }
-        guard let directory = try await OmFileSystemManager.instance.getDirectoryContents(path: path, localOnly: localOnly) else {
-            throw S3ApiError.forbidden
-        }
+        let directory = try await OmFileSystemManager.instance.getDirectoryContents(path: path, localOnly: localOnly)
         // eTag uses "timestamp-filesize" for local files
         let filesXml = directory.files.map { (name, attr) in
             let eTag = "\(Int(attr.0.timeIntervalSince1970))-\(attr.1)"
@@ -997,36 +995,32 @@ extension Request {
         mediaType: HTTPMediaType,
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> () = { _ in }
     ) async throws -> Response {
-        if let response = try await fileSystem.localFileSystem.withFile(at: path, fn: { file, directory in
+        let response = try await fileSystem.withFile(at: path, localOnly: localOnly) { file, directory in
             try await localFileStreamResponse(file, directory: directory, chunkSize: chunkSize, mediaType: mediaType, onCompleted: onCompleted)
-        }) {
-            return response
-        }
-        guard !localOnly, !OpenMeteo.remotePressureLevelsOnly || path.rangeFast(of: "hPa") != nil,
-              let remote = fileSystem.remoteFileSystem,
-              let file = try await remote.getRoot().getFile(fullPath: path) else {
-            throw Abort(.notFound)
-        }
-        let client = await file.file.makeCachedClient(context: file.context)
-        let cached = OmReaderBlockCache(backend: client, cache: OpenMeteo.dataBlockCache, cacheKey: client.cacheKey)
-        let size = Int64(client.count)
-        return try fileStreamResponse(size: size, modificationTimestamp: client.lastModified,
-                                      mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
-            let end = offset + Int64(byteCount)
-            for block in offset / Int64(chunkSize)..<end.divideRoundedUp(divisor: Int64(chunkSize)) {
-                let blockStart = block * Int64(chunkSize)
-                let blockEnd = min(size, (block + 1) * Int64(chunkSize))
-                let readOffset = max(offset, blockStart)
-                let readEnd = min(end, blockEnd)
-                let chunk = try await cached.getByteBuffer(offset: Int(readOffset), count: Int(readEnd - readOffset))
-                try await stream.writeBuffer(chunk)
+        } remote: { file in
+            let client = await file.file.makeCachedClient(context: file.context)
+            let cached = OmReaderBlockCache(backend: client, cache: OpenMeteo.dataBlockCache, cacheKey: client.cacheKey)
+            let size = Int64(client.count)
+            return try fileStreamResponse(size: size, modificationTimestamp: client.lastModified,
+                                          mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
+                let end = offset + Int64(byteCount)
+                for block in offset / Int64(chunkSize)..<end.divideRoundedUp(divisor: Int64(chunkSize)) {
+                    let blockStart = block * Int64(chunkSize)
+                    let blockEnd = min(size, (block + 1) * Int64(chunkSize))
+                    let readOffset = max(offset, blockStart)
+                    let readEnd = min(end, blockEnd)
+                    let chunk = try await cached.getByteBuffer(offset: Int(readOffset), count: Int(readEnd - readOffset))
+                    try await stream.writeBuffer(chunk)
+                }
             }
         }
+        guard let response else { throw Abort(.notFound) }
+        return response
     }
 
     private func localFileStreamResponse(
-        _ file: OmFileSystemLocal.File,
-        directory: OmFileSystemLocal.Directory,
+        _ file: OmFileSystemManager.LocalFile,
+        directory: OmFileSystemManager.LocalDirectory,
         chunkSize: Int,
         mediaType: HTTPMediaType,
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> ()

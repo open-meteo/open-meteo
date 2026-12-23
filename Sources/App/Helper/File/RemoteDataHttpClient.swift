@@ -6,7 +6,7 @@ import Vapor
 struct RemoteDataHttpClientLifecycle: LifecycleHandler {
     func shutdownAsync(_ application: Application) async {
         if OmFileSystemManager.isInitialized {
-            await OmFileSystemManager.instance.remoteFileSystem?.server.stopMonitoring()
+            await OmFileSystemManager.instance.server?.stopMonitoring()
         }
         do {
             try await HTTPClient.shutdownRemoteDataIfInitialized()
