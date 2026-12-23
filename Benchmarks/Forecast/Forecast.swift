@@ -38,78 +38,105 @@ private let fixturePath: String = {
     return path
 }()
 
-let benchmarks: @Sendable () -> Void = {
-    var counters = BenchmarkMetric.arc
-    #if os(macOS)
-    counters.append(.syscalls)
-    let cycles = BenchmarkMetric.custom("CPU cycles")
-    counters.append(cycles)
-    #elseif os(Linux)
-    counters += [.readSyscalls, .writeSyscalls]
-    #endif
-    let metrics: [BenchmarkMetric] = [.cpuTotal, .instructions, .mallocCountTotal, .mallocBytesCount, .peakMemoryResident, .wallClock]
-    // Report diagnostic counters without applying Benchmark's default regression thresholds.
-    var thresholds = Dictionary(uniqueKeysWithValues: counters.map { ($0, BenchmarkThresholds.none) })
-    thresholds[.wallClock] = BenchmarkThresholds.none
-    thresholds[.peakMemoryResident] = BenchmarkThresholds.none
-    thresholds[.instructions] = .init(relative: [.p50: 3])
-    thresholds[.mallocCountTotal] = .init(relative: [.p50: 5])
-    thresholds[.mallocBytesCount] = .init(relative: [.p50: 5])
-    // Shared CI runners have more scheduling noise than variation in allocation counts.
-    thresholds[.cpuTotal] = .init(relative: [.p50: 15])
-    let configuration = Benchmark.Configuration(
-        metrics: metrics + counters, warmupIterations: 10, maxDuration: .seconds(3), maxIterations: 10_000,
-        thresholds: thresholds
-    )
+#if os(macOS)
+private let cycles = BenchmarkMetric.custom("CPU cycles")
+#endif
 
-    for workload in ForecastBenchmarkQuery.Workload.allCases {
-        Benchmark(workload.rawValue, configuration: configuration) { (benchmark: Benchmark, query: ForecastBenchmarkQuery) in
+private enum Pass: CaseIterable {
+    case timing, diagnostics
+
+    var suffix: String { self == .timing ? "" : ".diagnostics" }
+
+    func configuration(batch: Bool) -> Benchmark.Configuration {
+        switch self {
+        case .timing:
+            var metrics: [BenchmarkMetric] = [.cpuTotal, .wallClock, .instructions]
             #if os(macOS)
-            let start = try processCycles()
+            metrics.append(cycles)
             #endif
-            switch workload {
-            case .berlin, .derived, .dni15min: blackHole(try await query.read())
-            case .distributed, .nearby: blackHole(try await query.readLocations())
-            case .concurrent: blackHole(try await query.readConcurrent())
-            case .daily: blackHole(try await query.readDaily())
-            case .sameChunk: blackHole(try await query.readConcurrentSameChunk())
-            case .splitter: blackHole(try await query.readChunks())
-            }
+            var thresholds = Dictionary(uniqueKeysWithValues: metrics.map { ($0, BenchmarkThresholds.none) })
+            thresholds[.instructions] = .init(relative: [.p50: 3])
+            // Shared CI runners have more scheduling noise than variation in allocation counts.
+            thresholds[.cpuTotal] = .init(relative: [.p50: 15])
+            // The Markdown report calculates percentage changes from rounded display values.
+            return .init(metrics: metrics, timeUnits: .nanoseconds, units: [.instructions: .count],
+                         warmupIterations: 10, scalingFactor: batch ? .kilo : .one,
+                         maxDuration: .seconds(3), maxIterations: 10_000, thresholds: thresholds)
+        case .diagnostics:
+            var metrics: [BenchmarkMetric] = [.mallocCountTotal, .mallocBytesCount, .peakMemoryResident] + BenchmarkMetric.arc
             #if os(macOS)
-            let end = try processCycles()
-            if end > start {
-                benchmark.measurement(cycles, Int(end - start))
-            }
+            metrics.append(.syscalls)
+            #elseif os(Linux)
+            metrics += [.readSyscalls, .writeSyscalls]
             #endif
-        } setup: {
-            try await ForecastBenchmarkQuery(directory: fixturePath, workload: workload)
+            var thresholds = Dictionary(uniqueKeysWithValues: metrics.map { ($0, BenchmarkThresholds.none) })
+            thresholds[.mallocCountTotal] = .init(relative: [.p50: 5])
+            thresholds[.mallocBytesCount] = .init(relative: [.p50: 5])
+            return .init(metrics: metrics, warmupIterations: 10, maxDuration: .seconds(1),
+                         maxIterations: 1000, thresholds: thresholds)
         }
     }
+}
 
-    for workload in SolarBenchmark.Workload.allCases {
-        Benchmark(workload.rawValue, configuration: configuration) { (benchmark: Benchmark, solar: SolarBenchmark) in
-            let inPlace = workload != .interpolate
-            // Restore all missing quarter-hours before timing so no iteration can take the no-gaps fast path.
-            var values = inPlace ? solar.gapped() : []
-            benchmark.startMeasurement()
-            #if os(macOS)
-            let start = try processCycles()
-            #endif
-            if inPlace {
-                solar.interpolateInPlace(&values)
-            } else {
-                values = solar.interpolate()
+let benchmarks: @Sendable () -> Void = {
+    for pass in Pass.allCases {
+        for workload in ForecastBenchmarkQuery.Workload.allCases {
+            // The smallest Swift Benchmark batch above one is 1,000 operations.
+            let batch = workload == .splitter
+            Benchmark(workload.rawValue + pass.suffix, configuration: pass.configuration(batch: batch)) { (benchmark: Benchmark, query: ForecastBenchmarkQuery) in
+                #if os(macOS)
+                let start = pass == .timing ? try processCycles() : 0
+                #endif
+                for _ in benchmark.scaledIterations {
+                    switch workload {
+                    case .berlin, .derived, .dni15min: blackHole(try await query.read())
+                    case .distributed, .nearby: blackHole(try await query.readLocations())
+                    case .concurrent: blackHole(try await query.readConcurrent())
+                    case .daily: blackHole(try await query.readDaily())
+                    case .sameChunk: blackHole(try await query.readConcurrentSameChunk())
+                    case .splitter: blackHole(try await query.readChunks())
+                    }
+                }
+                #if os(macOS)
+                if pass == .timing {
+                    let end = try processCycles()
+                    if end > start { benchmark.measurement(cycles, Int(end - start)) }
+                }
+                #endif
+            } setup: {
+                try await ForecastBenchmarkQuery(directory: fixturePath, workload: workload)
             }
-            blackHole(values)
-            #if os(macOS)
-            let end = try processCycles()
-            if end > start {
-                benchmark.measurement(cycles, Int(end - start))
+        }
+
+        for workload in SolarBenchmark.Workload.allCases {
+            let configuration = pass.configuration(batch: workload != .inPlace1024)
+            Benchmark(workload.rawValue + pass.suffix, configuration: configuration) { (benchmark: Benchmark, solar: SolarBenchmark) in
+                // Give each operation its own gapped buffer before timing, avoiding copies on mutation.
+                var inputs = workload == .interpolate ? [] : benchmark.scaledIterations.map { _ in solar.gapped() }
+                benchmark.startMeasurement()
+                #if os(macOS)
+                let start = pass == .timing ? try processCycles() : 0
+                #endif
+                if workload == .interpolate {
+                    for _ in benchmark.scaledIterations {
+                        blackHole(solar.interpolate())
+                    }
+                } else {
+                    for index in inputs.indices {
+                        solar.interpolateInPlace(&inputs[index])
+                    }
+                    blackHole(inputs)
+                }
+                #if os(macOS)
+                if pass == .timing {
+                    let end = try processCycles()
+                    if end > start { benchmark.measurement(cycles, Int(end - start)) }
+                }
+                #endif
+                benchmark.stopMeasurement()
+            } setup: {
+                try SolarBenchmark(workload: workload)
             }
-            #endif
-            benchmark.stopMeasurement()
-        } setup: {
-            try SolarBenchmark(workload: workload)
         }
     }
 }
