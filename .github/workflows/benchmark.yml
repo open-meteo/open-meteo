@@ -1,0 +1,60 @@
+name: Forecast benchmark
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Branch, tag or commit to compare against
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  forecast:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (contains(github.event.pull_request.labels.*.name, 'benchmark') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'benchmark'))
+    concurrency:
+      group: forecast-benchmark-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: ghcr.io/open-meteo/docker-container-build-noble:0.1.0@sha256:cf767f50d6034eccfcc499b06e46bc296d60560e36cc2cb0b86e7259bbf6ed30
+    env:
+      MARCH_SKYLAKE: "TRUE"
+      ENABLE_BENCHMARKS: "1"
+    steps:
+      - name: Check out base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || inputs.base }}
+          persist-credentials: false
+      - name: Measure base
+        run: |
+          swift package --allow-writing-to-directory .benchmarkBaselines/ benchmark baseline update base --target Forecast --no-progress
+          # Resolving the optional dependencies can modify the tracked lockfile.
+          git -c safe.directory="$PWD" restore Package.resolved
+      - name: Check out candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          # Keep the base measurements and Swift build cache on the same runner.
+          clean: false
+      - name: Measure candidate
+        run: swift package --allow-writing-to-directory .benchmarkBaselines/ benchmark baseline update candidate --target Forecast --no-progress
+      - name: Publish comparison
+        run: swift package benchmark baseline compare base candidate --target Forecast --no-progress --quiet --format markdown >> "$GITHUB_STEP_SUMMARY"
+      - name: Check regression thresholds
+        run: |
+          # SwiftPM also reports a threshold improvement as a plugin failure.
+          swift package benchmark baseline check base candidate --target Forecast --no-progress 2>check.log || {
+            cat check.log >&2
+            grep -q 'benchmarkThresholdImprovement' check.log
+          }
