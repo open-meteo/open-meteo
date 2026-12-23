@@ -63,6 +63,19 @@ package struct OmDirectoryState {
         self.name = String(path.suffix(from: path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex))
     }
 
+    /// Check and touch the directory in place so a cache hit never copies the full state.
+    package mutating func ready(_ now: Timestamp, remote includeRemote: Bool) -> Bool {
+        if local != nil {
+            lastLocalAccess = now
+            guard let scan = lastScan, !scan.olderThan(seconds: OmFileSystemIntervals.revalidateOnAccessInterval, now: now) else { return false }
+        }
+        if includeRemote, let remote = remote {
+            remote.lastAccess = now
+            guard let scan = remote.lastValidated, !scan.olderThan(seconds: 600, now: now) else { return false }
+        }
+        return true
+    }
+
     package var present: Bool { local != nil || remote != nil }
 }
 

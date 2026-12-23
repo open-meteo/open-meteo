@@ -34,7 +34,9 @@ package actor OmLocalFile {
     }
 
     /// Reference to the open-meteo file or json file
-    private var payload: PayloadState
+    private var payload: PayloadState = .none
+    // A cache hit updates only the timestamp, avoiding a new existential box for the payload.
+    private var lastRead: UInt32 = 0
 
     /// Only allocated on contention. The file actor owns all queue mutations.
     private final class Waiters {
@@ -42,11 +44,10 @@ package actor OmLocalFile {
     }
 
     private enum PayloadState {
-        /// `lastRead` is in seconds since 1970, kept in the payload's spare bytes, for releasing idle files
-        case none(lastRead: UInt32)
+        case none
         case initialising(Waiters?)
-        case ready(OmLocalPayload, lastRead: UInt32)
-        case error(Error, lastRead: UInt32)
+        case ready(OmLocalPayload)
+        case error(Error)
     }
     private var nowSeconds: UInt32 { UInt32(clamping: Timestamp.now().timeIntervalSince1970) }
 
@@ -59,7 +60,6 @@ package actor OmLocalFile {
         self.inode = inode
         self.fd = fd
         self.cachedMetadata = Atomic(metadata)
-        payload = .none(lastRead: 0)
     }
 
     /// Retry the operation once on a freshly opened file after ESTALE/EIO. Missing files
@@ -107,12 +107,7 @@ package actor OmLocalFile {
     /// Open the current file by name without a stat call. The listing's inode is only a
     /// cache invalidation hint: a replacement before the first read is read directly.
     func open() throws -> FileHandle {
-        switch payload {
-        case .none: payload = .none(lastRead: nowSeconds)
-        case .ready(let read, _): payload = .ready(read, lastRead: nowSeconds)
-        case .error(let error, _): payload = .error(error, lastRead: nowSeconds)
-        case .initialising: break
-        }
+        lastRead = nowSeconds
         if let fd {
             return fd
         }
@@ -133,18 +128,11 @@ package actor OmLocalFile {
 
     /// Drop the descriptor and payload of a file not read for `releaseIdleFileInterval`. Requests still reading keep the payload, and with it the descriptor
     func releaseIfIdle(now: Timestamp) {
-        let lastRead: UInt32
-        switch payload {
-        case .initialising: return
-        case .none where fd == nil: return
-        case .none(let read), .ready(_, let read), .error(_, let read): lastRead = read
-        }
-        guard Int(lastRead) <= now.timeIntervalSince1970 - OmFileSystemIntervals.releaseIdleFileInterval else { return }
-        payload = .none(lastRead: 0)
-        if fd != nil {
-            OmFileSystemMetrics.fileLocalOpen.add(-1, ordering: .relaxed)
-            fd = nil
-        }
+        guard fd != nil, Int(lastRead) <= now.timeIntervalSince1970 - OmFileSystemIntervals.releaseIdleFileInterval else { return }
+        if case .initialising = payload { return }
+        payload = .none
+        OmFileSystemMetrics.fileLocalOpen.add(-1, ordering: .relaxed)
+        fd = nil
     }
 
     func getPayload<T: OmLocalPayload>(ofType: T.Type) async throws -> T {
@@ -158,18 +146,20 @@ package actor OmLocalFile {
                 guard case .initialising(let queued) = self.payload else {
                     fatalError("State was not .initialising()")
                 }
-                self.payload = .ready(payload, lastRead: nowSeconds)
+                lastRead = nowSeconds
+                self.payload = .ready(payload)
                 queued?.queue.forEach { $0.resume(returning: payload) }
                 return payload
             } catch {
                 guard case .initialising(let queued) = self.payload else {
                     fatalError("State was not .initialising()")
                 }
+                lastRead = nowSeconds
                 // Do not cache the cancellation as terminal error.
                 if error is CancellationError {
-                    self.payload = .none(lastRead: nowSeconds)
+                    self.payload = .none
                 } else {
-                    self.payload = .error(error, lastRead: nowSeconds)
+                    self.payload = .error(error)
                 }
                 queued?.queue.forEach { $0.resume(throwing: error) }
                 throw error
@@ -182,13 +172,13 @@ package actor OmLocalFile {
                 fatalError("Payload was not of correct type \(T.self)")
             }
             return payload
-        case .ready(let payload, _):
+        case .ready(let payload):
             guard let payload = payload as? T else {
                 fatalError("Payload was not of correct type \(T.self)")
             }
-            self.payload = .ready(payload, lastRead: nowSeconds)
+            lastRead = nowSeconds
             return payload
-        case .error(let error, _):
+        case .error(let error):
             throw error
         }
     }

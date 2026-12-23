@@ -120,10 +120,11 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
     func files(domain: DomainRegistry, variable: Variable, remote: Bool) async throws -> OpenMeteoFileTree.VariableFiles<OmFileLocalRemoteOmReader>? {
         let now = Timestamp.now()
         let name = variable.directoryName
+        let root = self.root
         let data = root.data
-        if ready(root, now, remote: remote), ready(data, now, remote: remote),
-           let model = data.children[domain], ready(model, now, remote: remote),
-           let leaf = model.children[name], ready(leaf, now, remote: remote) {
+        if root.state.ready(now, remote: remote), data.state.ready(now, remote: remote),
+           let model = data.children[domain], model.state.ready(now, remote: remote),
+           let leaf = model.children[name], leaf.state.ready(now, remote: remote) {
             return leaf.files
         }
         try await refresh(root, now, remote: remote)
@@ -137,10 +138,11 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
 
     private func staticFiles(domain: DomainRegistry, remote: Bool) async throws -> OpenMeteoFileTree.StaticFiles? {
         let now = Timestamp.now()
+        let root = self.root
         let data = root.data
-        if ready(root, now, remote: remote), ready(data, now, remote: remote),
-           let model = data.children[domain], ready(model, now, remote: remote),
-           let files = model.staticFiles, ready(files, now, remote: remote) {
+        if root.state.ready(now, remote: remote), data.state.ready(now, remote: remote),
+           let model = data.children[domain], model.state.ready(now, remote: remote),
+           let files = model.staticFiles, files.state.ready(now, remote: remote) {
             return files
         }
         try await refresh(root, now, remote: remote)

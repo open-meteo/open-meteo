@@ -23,6 +23,7 @@ import OmTime
         let fs = try OmFileSystemManager(paths: ["data": root.path])
         let heights = try await fs.getStaticFile(domain: .dwd_icon, variable: .elevation)
         let types = try await fs.getStaticFile(domain: .dwd_icon, variable: .soilType)
+        #expect(try await fs.getStaticFile(domain: .dwd_icon, variable: .elevation) === heights)
         #expect(try await heights?.reader.read() == [42])
         #expect(try await types?.reader.read() == [3])
         let listing = try await fs.getDirectoryContents(path: "data/dwd_icon/static/", localOnly: true)
@@ -32,6 +33,8 @@ import OmTime
         try FileManager.default.removeItem(at: folder.appendingPathComponent("HSURF.om"))
         await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1))
         #expect(try await fs.getStaticFile(domain: .dwd_icon, variable: .elevation) == nil)
+        // Evicting the directory entry must leave an in-flight reader usable.
+        #expect(try await heights?.reader.read() == [42])
     }
 
     @Test func demLatitudeLinesSharePathEntries() async throws {

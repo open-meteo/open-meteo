@@ -70,18 +70,6 @@ package actor OmFileSystem<Root: OmDirectory> {
         node.state.local = OmLocalDirectory(fd: fd, inode: inode, prefix: node.state.prefix)
     }
 
-    package func ready(_ node: some OmDirectory, _ now: Timestamp, remote includeRemote: Bool) -> Bool {
-        if node.state.local != nil {
-            node.state.lastLocalAccess = now
-            guard let scan = node.state.lastScan, !scan.olderThan(seconds: OmFileSystemIntervals.revalidateOnAccessInterval, now: now) else { return false }
-        }
-        if includeRemote, let remote = node.state.remote {
-            remote.lastAccess = now
-            guard let scan = remote.lastValidated, !scan.olderThan(seconds: 600, now: now) else { return false }
-        }
-        return true
-    }
-
     package func refresh(_ node: any OmDirectory, _ now: Timestamp, remote includeRemote: Bool) async throws {
         if node.state.local != nil {
             node.state.lastLocalAccess = now

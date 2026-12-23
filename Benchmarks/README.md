@@ -72,7 +72,7 @@ For a call tree on macOS, build with `ENABLE_BENCHMARKS=1 swift build -c release
 
 Add the `benchmark` label to a pull request to run **Forecast benchmark**. Subsequent pushes rerun the job while the label is present. For a manual run, select the candidate branch under **Actions → Forecast benchmark → Run workflow** and enter the base branch, tag or commit (default `main`). Both revisions must contain the Forecast benchmark.
 
-The job measures the base and candidate sequentially on the same Linux runner. The Actions overview and PR comment combine the two passes into one row per workload. They include the Instructions column only when at least one workload has comparable instruction counts. Baselines last only for that job.
+The job measures the base and candidate sequentially on the same Linux runner. The Actions overview and PR comment combine the two passes into one row per workload. The ARC objects column counts Swift object allocations separately from total heap allocations. Retains and releases show reference-counting activity. The overview omits columns with no comparable data and shows the absolute change from a zero baseline, such as `0 → 3`. Baselines last only for that job.
 
 For pull requests from this repository, CI updates one benchmark comment with the median percentage changes and a link to the full report, even when a regression fails the check. Negative percentages indicate lower cost. A dash means the metric was unavailable. Fork PRs, Dependabot runs and manual runs use the Actions summary only.
 
