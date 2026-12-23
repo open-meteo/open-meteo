@@ -527,6 +527,15 @@ struct LocalFileFallbackTests {
         try await splitter.willNeed(variable: "temperature_2m", location: 0..<1, level: 0, time: time, fileSystem: fs)
         let values = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: time, fileSystem: fs)
         #expect(values == [2, 3, 4])
+        // S3 is unavailable, but the local forecast ends at timestep 12.
+        let tail = TimerangeDt(start: Timestamp(10 * 3600), nTime: 4, dtSeconds: 3600).toSettings()
+        try await splitter.willNeed(variable: "temperature_2m", location: 0..<1, level: 0, time: tail, fileSystem: fs)
+        let forecast = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: tail, fileSystem: fs)
+        #expect(forecast.prefix(2) == [3, 4])
+        #expect(forecast.suffix(2).allSatisfy { $0.isNaN })
+        let future = TimerangeDt(start: Timestamp(12 * 3600), nTime: 4, dtSeconds: 3600).toSettings()
+        let beyond = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: future, fileSystem: fs)
+        #expect(beyond.allSatisfy { $0.isNaN })
         // A hole inside the known range also needs a successful listing.
         let gap = TimerangeDt(start: Timestamp(0), nTime: 12, dtSeconds: 3600).toSettings()
         await #expect(throws: S3ServerHealthError.allEndpointsUnavailable) {
@@ -687,6 +696,17 @@ struct LocalFileFallbackTests {
             #expect(typed.local === local)
             #expect(typed.remote?.file === remote)
 
+            chunk.withLock { $0 = 4 }
+            await fs.backgroundTaskRemote(now: Timestamp.now().add(121))
+            let inventory = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true))
+            #expect(inventory.chunkRange == 2..<5)
+            #expect(inventory.chunk(4)?.remote != nil)
+            let future = TimerangeDt(start: Timestamp(16 * 3600), nTime: 4, dtSeconds: 3600)
+            try await fs.withChunks(domain: .dwd_icon, variable: variable, time: future, chunkLength: 4,
+                                    masterTimeRange: nil, rolling: false) { _, _ in
+                Issue.record("A cached remote chunk extended the local forecast")
+            }
+
             chunk.withLock { $0 = 1 }
             await fs.backgroundTaskRemote(now: Timestamp.now().add(121))
             let localOnly = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunk(2))
@@ -744,7 +764,7 @@ struct LocalFileFallbackTests {
         #expect(result == "remote")
     }
 
-    @Test func seriesUpdatesSparseRangesAndLocalCutoff() throws {
+    @Test func seriesTracksLocalChunksSeparatelyFromSparseRanges() throws {
         let node = OpenMeteoFileTree.Series<TestPayload>(prefix: "")
         let directory = OmLocalDirectory(fd: .nullDevice, inode: 0, prefix: "")
         let server = S3ServerHealth(client: .shared, logger: .init(label: "series-range-test"), servers: [], checksHealth: false)
@@ -759,18 +779,20 @@ struct LocalFileFallbackTests {
         var both = remoteOnly
         both.local = OmLocalFile(directory: directory, name: "chunk_3.om", inode: 1)
         node.setFile(both, for: key)
-        #expect(node.files.chunkRange == -5..<4)
+        #expect(node.files.chunkRange == -5..<21)
+        #expect(node.files.lastLocalChunk == 3)
         node.setFile(nil, for: try #require(node.fileKey("chunk_-5.om")))
-        #expect(node.files.chunkRange == 3..<4)
+        #expect(node.files.chunkRange == 3..<21)
         let newer = try #require(node.fileKey("chunk_20.om"))
         var newerLocal = try #require(node.getFile(for: newer))
         newerLocal.local = OmLocalFile(directory: directory, name: "chunk_20.om", inode: 2)
         node.setFile(newerLocal, for: newer)
-        #expect(node.files.chunkRange == 3..<21)
+        #expect(node.files.lastLocalChunk == 20)
         node.setFile(original.chunk(20)?.typed(), for: newer)
-        #expect(node.files.chunkRange == 3..<4)
-        node.setFile(remoteOnly, for: key)
+        #expect(node.files.lastLocalChunk == 3)
         #expect(node.files.chunkRange == 3..<21)
+        node.setFile(remoteOnly, for: key)
+        #expect(node.files.lastLocalChunk == nil)
         node.setFile(nil, for: newer)
         #expect(node.files.chunkRange == 3..<4)
         node.setFile(nil, for: try #require(node.fileKey("year_2025.om")))
@@ -778,7 +800,7 @@ struct LocalFileFallbackTests {
         #expect(original.yearRange == 2000..<2026)
     }
 
-    @Test func seriesPreservesLocalResultsAndChunkBoundary() async throws {
+    @Test func seriesPreservesLocalResultsAndExposesAllChunks() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let url = root.appendingPathComponent("dwd_icon/temperature_2m")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -793,7 +815,7 @@ struct LocalFileFallbackTests {
         #expect(optional != nil)
         #expect(optional! == nil)
         #expect(try await fs.with(series.chunk(0)) { $0.source } == "remote")
-        #expect(try await fs.with(series.chunk(2)) { $0.source } == nil)
+        #expect(try await fs.with(series.chunk(2)) { $0.source } == "remote")
         #expect(try await fs.with(series.year(2025)) { $0.source } == nil)
         await #expect(throws: (any Error).self) {
             try await fs.with(series.chunk(1)) { _ -> String in

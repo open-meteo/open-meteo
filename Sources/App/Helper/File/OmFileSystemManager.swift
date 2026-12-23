@@ -47,7 +47,7 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
     nonisolated func withChunks(domain: DomainRegistry, variable: Variable, time: TimerangeDt, chunkLength: Int,
                                 masterTimeRange: Range<Timestamp>?, rolling: Bool,
                                 _ read: (OmFileLocalRemoteOmReader, (file: Range<Int>, array: Range<Int>)) async throws -> Void) async throws {
-        let requested = time.toIndexTime()
+        var requested = time.toIndexTime()
         var start = requested.lowerBound
         var remote = false
         while start < requested.upperBound {
@@ -102,7 +102,15 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
                 if localOnly && found == nil { break }
                 start = fileTime.upperBound
             }
-            guard localOnly else { return }
+            guard localOnly, start < requested.upperBound else { return }
+            // S3 may fill gaps in local history, but must never extend a local forecast.
+            // Bound the entire fallback, including remote archives and rolling files.
+            if let last = directory.lastLocalChunk, last + 1 < chunks.upperBound {
+                guard last >= chunks.lowerBound else { return }
+                let cutoff = (last + 1) * chunkLength
+                guard start < cutoff else { return }
+                requested = requested.lowerBound..<cutoff
+            }
             remote = true
         }
     }

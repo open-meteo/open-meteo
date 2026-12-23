@@ -406,66 +406,35 @@ extension OpenMeteoFileTree {
         var seasonalBias: OmFileEntry<Payload>?
         private(set) var chunkRange = 0..<0
         private(set) var yearRange = 0..<0
+        private(set) var lastLocalChunk: Int?
 
-        func chunk(_ index: Int) -> OmFileEntry<Payload>? {
-            chunkRange.contains(index) ? chunks[index] : nil
-        }
-
+        func chunk(_ index: Int) -> OmFileEntry<Payload>? { chunks[index] }
         func year(_ year: Int) -> OmFileEntry<Payload>? { years[year] }
 
         fileprivate mutating func setChunk(_ file: OmFileEntry<Payload>?, at index: Int) {
-            let last = chunkRange.upperBound - 1
-            let hasLocalCutoff = !chunkRange.isEmpty && chunks[last]?.local != nil
-            chunks[index] = file
-            if chunks.isEmpty {
-                chunkRange = 0..<0
-                return
+            Self.update(file, at: index, in: &chunks, range: &chunkRange)
+            if file?.local != nil {
+                lastLocalChunk = max(lastLocalChunk ?? index, index)
+            } else if index == lastLocalChunk {
+                lastLocalChunk = chunks.lazy.compactMap { $0.value.local == nil ? nil : $0.key }.max()
             }
-            if chunkRange.isEmpty {
-                chunkRange = index..<(index + 1)
-                return
-            }
-
-            var lower = chunkRange.lowerBound
-            var upper = chunkRange.upperBound
-            if index == last && (file == nil || (hasLocalCutoff && file?.local == nil)) {
-                // Losing the cutoff can reveal newer remote chunks beyond the old range.
-                var first = Int.max
-                var latest = Int.min
-                var latestLocal: Int?
-                for (i, entry) in chunks {
-                    first = min(first, i)
-                    latest = max(latest, i)
-                    if entry.local != nil { latestLocal = max(latestLocal ?? i, i) }
-                }
-                lower = first
-                upper = (latestLocal ?? latest) + 1
-            } else if let file {
-                lower = min(lower, index)
-                // Remote history can fill gaps, but cannot extend a local forecast.
-                if file.local != nil && !hasLocalCutoff {
-                    upper = index + 1
-                } else if file.local != nil || !hasLocalCutoff {
-                    upper = max(upper, index + 1)
-                }
-            } else if index == lower, let first = chunks.keys.min() {
-                lower = first
-            }
-            chunkRange = lower..<upper
         }
 
         fileprivate mutating func setYear(_ file: OmFileEntry<Payload>?, at year: Int) {
-            years[year] = file
+            Self.update(file, at: year, in: &years, range: &yearRange)
+        }
+
+        private static func update(_ file: OmFileEntry<Payload>?, at index: Int,
+                                   in entries: inout [Int: OmFileEntry<Payload>], range: inout Range<Int>) {
+            entries[index] = file
             if file != nil {
-                yearRange = yearRange.isEmpty
-                    ? year..<(year + 1)
-                    : min(yearRange.lowerBound, year)..<max(yearRange.upperBound, year + 1)
-            } else if years.isEmpty {
-                yearRange = 0..<0
-            } else if year == yearRange.lowerBound, let first = years.keys.min() {
-                yearRange = first..<yearRange.upperBound
-            } else if year == yearRange.upperBound - 1, let last = years.keys.max() {
-                yearRange = yearRange.lowerBound..<(last + 1)
+                range = range.isEmpty ? index..<(index + 1) : min(range.lowerBound, index)..<max(range.upperBound, index + 1)
+            } else if entries.isEmpty {
+                range = 0..<0
+            } else if index == range.lowerBound, let first = entries.keys.min() {
+                range = first..<range.upperBound
+            } else if index == range.upperBound - 1, let last = entries.keys.max() {
+                range = range.lowerBound..<(last + 1)
             }
         }
     }
