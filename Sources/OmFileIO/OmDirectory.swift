@@ -56,7 +56,6 @@ package protocol OmDirectory: AnyObject, SendableMetatype {
     func getFile(for key: FileKey) -> OmFileEntry<Void>?
     func setFile(_ file: OmFileEntry<Void>?, for key: FileKey)
     func eachFile(_ visit: (OmFileEntry<Void>) -> Void)
-    func finishChanges()
 }
 
 /// Refresh state shared by all typed directory layouts.
@@ -107,8 +106,6 @@ package extension OmDirectory {
     }
 
     func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {}
-
-    func finishChanges() {}
 }
 
 package extension OmDirectory where FileKey == Never {

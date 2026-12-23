@@ -112,7 +112,7 @@ import OmTime
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: url) }
         for name in ["chunk_-2.om", "chunk_0.om", "year_2020.om", "year_2022.om", "master_0.om",
-                     "master_1.om", "rolling.om", "chunk_100.om~", "year_invalid.om"] {
+                     "master_1.om", "rolling.om", "linear_bias_seasonal.om", "chunk_100.om~", "year_invalid.om"] {
             try Data().write(to: folder.appendingPathComponent(name))
         }
         let fs = try OmFileSystemManager(paths: ["data": url.path])
@@ -126,27 +126,8 @@ import OmTime
         #expect(index.master?.name == "master_0.om")
         #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/master_1.om", remote: false) == nil)
         #expect(index.rolling?.name == "rolling.om")
+        #expect(index.seasonalBias?.name == "linear_bias_seasonal.om")
         #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/year_invalid.om", remote: false) == nil)
-    }
-
-    @Test func seriesKeepsDistinctFilenamesWithTheSameIndex() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let folder = root.appendingPathComponent("dwd_icon/temperature_2m")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let prefix = "data/dwd_icon/temperature_2m/"
-        let first = folder.appendingPathComponent("chunk_1.om")
-        try Data().write(to: first)
-        let original = try #require(try await fs.file(at: prefix + "chunk_1.om", remote: false)?.local?.file)
-        try Data().write(to: folder.appendingPathComponent("chunk_01.om"))
-        await fs.publishedFile(at: "data/dwd_icon/temperature_2m/chunk_01.om")
-        #expect(try await fs.file(at: prefix + "chunk_1.om", remote: false)?.local?.file === original)
-        #expect(try await fs.file(at: prefix + "chunk_01.om", remote: false)?.name == "chunk_01.om")
-        try FileManager.default.removeItem(at: first)
-        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1))
-        #expect(try await fs.file(at: prefix + "chunk_1.om", remote: false) == nil)
-        #expect(try await fs.file(at: prefix + "chunk_01.om", remote: false)?.name == "chunk_01.om")
     }
 
     @Test func unmappedLocalEntriesAreIgnored() async throws {

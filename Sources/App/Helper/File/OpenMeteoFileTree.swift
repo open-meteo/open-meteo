@@ -113,8 +113,7 @@ extension OpenMeteoFileTree {
         }
     }
 
-    /// Named OM files outside the fixed slots, including additional static fields,
-    /// run variables and seasonal bias corrections.
+    /// Named OM files for additional static fields and run variables.
     protocol NamedOmFiles: OmDirectory {
         associatedtype Payload
         var variables: [String: OmFileEntry<Payload>] { get set }
@@ -410,12 +409,13 @@ extension OpenMeteoFileTree {
 
     /// Read snapshots share the directory's dictionaries until a listing changes.
     struct VariableFiles<Payload: OmFilePayload>: Sendable {
-        var chunks = [Int: OmFileEntry<Payload>]()
-        var years = [Int: OmFileEntry<Payload>]()
+        private(set) var chunks = [Int: OmFileEntry<Payload>]()
+        private(set) var years = [Int: OmFileEntry<Payload>]()
         var master: OmFileEntry<Payload>?
         var rolling: OmFileEntry<Payload>?
-        var chunkRange = 0..<0
-        var yearRange = 0..<0
+        var seasonalBias: OmFileEntry<Payload>?
+        private(set) var chunkRange = 0..<0
+        private(set) var yearRange = 0..<0
 
         func chunk(_ index: Int) -> OmFileEntry<Payload>? {
             chunkRange.contains(index) ? chunks[index] : nil
@@ -423,52 +423,86 @@ extension OpenMeteoFileTree {
 
         func year(_ year: Int) -> OmFileEntry<Payload>? { years[year] }
 
-        mutating func updateRanges() {
-            var first = Int.max
-            var last = Int.min
-            var localLast: Int?
-            for (index, file) in chunks {
-                first = min(first, index)
-                last = max(last, index)
-                if file.local != nil { localLast = max(localLast ?? index, index) }
+        fileprivate mutating func setChunk(_ file: OmFileEntry<Payload>?, at index: Int) {
+            let last = chunkRange.upperBound - 1
+            let hasLocalCutoff = !chunkRange.isEmpty && chunks[last]?.local != nil
+            chunks[index] = file
+            if chunks.isEmpty {
+                chunkRange = 0..<0
+                return
             }
-            // Remote history can fill gaps, but cannot extend a local forecast.
-            chunkRange = chunks.isEmpty ? 0..<0 : first..<(localLast ?? last) + 1
-            first = Int.max
-            last = Int.min
-            for year in years.keys {
-                first = min(first, year)
-                last = max(last, year)
+            if chunkRange.isEmpty {
+                chunkRange = index..<(index + 1)
+                return
             }
-            yearRange = years.isEmpty ? 0..<0 : first..<last + 1
+
+            var lower = chunkRange.lowerBound
+            var upper = chunkRange.upperBound
+            if index == last && (file == nil || (hasLocalCutoff && file?.local == nil)) {
+                // Losing the cutoff can reveal newer remote chunks beyond the old range.
+                var first = Int.max
+                var latest = Int.min
+                var latestLocal: Int?
+                for (i, entry) in chunks {
+                    first = min(first, i)
+                    latest = max(latest, i)
+                    if entry.local != nil { latestLocal = max(latestLocal ?? i, i) }
+                }
+                lower = first
+                upper = (latestLocal ?? latest) + 1
+            } else if let file {
+                lower = min(lower, index)
+                // Remote history can fill gaps, but cannot extend a local forecast.
+                if file.local != nil && !hasLocalCutoff {
+                    upper = index + 1
+                } else if file.local != nil || !hasLocalCutoff {
+                    upper = max(upper, index + 1)
+                }
+            } else if index == lower, let first = chunks.keys.min() {
+                lower = first
+            }
+            chunkRange = lower..<upper
+        }
+
+        fileprivate mutating func setYear(_ file: OmFileEntry<Payload>?, at year: Int) {
+            years[year] = file
+            if file != nil {
+                yearRange = yearRange.isEmpty
+                    ? year..<(year + 1)
+                    : min(yearRange.lowerBound, year)..<max(yearRange.upperBound, year + 1)
+            } else if years.isEmpty {
+                yearRange = 0..<0
+            } else if year == yearRange.lowerBound, let first = years.keys.min() {
+                yearRange = first..<yearRange.upperBound
+            } else if year == yearRange.upperBound - 1, let last = years.keys.max() {
+                yearRange = yearRange.lowerBound..<(last + 1)
+            }
         }
     }
 
     typealias VariableDirectory = Series<OmFileLocalRemoteOmReader>
 
-    final class Series<Payload: OmFilePayload>: NamedOmFiles {
+    final class Series<Payload: OmFilePayload>: OmDirectory {
         var state: OmDirectoryState
         init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
-        var variables = [String: OmFileEntry<Payload>]()
-        var files = VariableFiles<Payload>()
-        private var changed = false
+        private(set) var files = VariableFiles<Payload>()
 
         enum FileKey {
             case master, rolling, seasonalBias
-            // Keep the spelling so e.g. chunk_1.om and chunk_01.om remain distinct.
-            case chunk(Int, String), year(Int, String)
+            case chunk(Int), year(Int)
         }
 
         func fileKey(_ name: String) -> FileKey? {
             guard name.hasSuffix(".om") else { return nil }
+            // Int.max has no representable exclusive upper bound.
             if name.hasPrefix("chunk_") {
-                guard let n = Int(name.dropFirst("chunk_".count).dropLast(3)), n < Int.max else { return nil }
-                return .chunk(n, name)
+                guard let index = Int(name.dropFirst("chunk_".count).dropLast(3)), index < Int.max else { return nil }
+                return .chunk(index)
             }
             if name.hasPrefix("year_") {
-                guard let n = Int(name.dropFirst("year_".count).dropLast(3)), n < Int.max else { return nil }
-                return .year(n, name)
+                guard let year = Int(name.dropFirst("year_".count).dropLast(3)), year < Int.max else { return nil }
+                return .year(year)
             }
             switch name {
             case "master_0.om": return .master
@@ -482,13 +516,9 @@ extension OpenMeteoFileTree {
             switch key {
             case .master: return files.master?.typed()
             case .rolling: return files.rolling?.typed()
-            case .seasonalBias: return variables["linear_bias_seasonal"]?.typed()
-            case .chunk(let n, let name):
-                guard let file = files.chunks[n], file.name == name else { return variables[name]?.typed() }
-                return file.typed()
-            case .year(let n, let name):
-                guard let file = files.years[n], file.name == name else { return variables[name]?.typed() }
-                return file.typed()
+            case .seasonalBias: return files.seasonalBias?.typed()
+            case .chunk(let n): return files.chunks[n]?.typed()
+            case .year(let n): return files.years[n]?.typed()
             }
         }
 
@@ -496,28 +526,10 @@ extension OpenMeteoFileTree {
             switch key {
             case .master: files.master = file?.typed()
             case .rolling: files.rolling = file?.typed()
-            case .seasonalBias: variables["linear_bias_seasonal"] = file?.typed()
-            case .chunk(let n, let name):
-                if files.chunks[n].map({ $0.name != name }) ?? (variables[name] != nil) {
-                    variables[name] = file?.typed()
-                    return
-                }
-                files.chunks[n] = file?.typed()
-                changed = true
-            case .year(let n, let name):
-                if files.years[n].map({ $0.name != name }) ?? (variables[name] != nil) {
-                    variables[name] = file?.typed()
-                    return
-                }
-                files.years[n] = file?.typed()
-                changed = true
+            case .seasonalBias: files.seasonalBias = file?.typed()
+            case .chunk(let n): files.setChunk(file?.typed(), at: n)
+            case .year(let n): files.setYear(file?.typed(), at: n)
             }
-        }
-
-        func finishChanges() {
-            guard changed else { return }
-            files.updateRanges()
-            changed = false
         }
 
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
@@ -525,7 +537,7 @@ extension OpenMeteoFileTree {
             if let rolling = files.rolling { visit(rolling.typed()) }
             for file in files.chunks.values { visit(file.typed()) }
             for file in files.years.values { visit(file.typed()) }
-            eachNamedFile(visit)
+            if let bias = files.seasonalBias { visit(bias.typed()) }
         }
     }
 }

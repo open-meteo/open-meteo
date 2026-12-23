@@ -33,7 +33,6 @@ extension OmFileSystem {
         OmFileSystemMetrics.fileLocalDirectoryUpdatedTotal.add(1, ordering: .relaxed)
         var files = Set<String>()
         var children = Set<String>()
-        defer { node.finishChanges() }
         try fd.scanDirectory { name, inode, isDirectory in
             if isDirectory {
                 guard let child = mappedChild(name, in: node) else { return }
@@ -86,7 +85,6 @@ extension OmFileSystem {
     private func detachLocal(_ node: any OmDirectory) {
         guard node.state.local != nil else { return }
         removeLocal(node, exceptFiles: [], exceptChildren: [])
-        node.finishChanges()
         node.state.local = nil
         node.state.lastScan = nil
         node.state.lastLocalAccess = nil
@@ -117,7 +115,6 @@ extension OmFileSystem {
             guard entry.local?.file.inode != UInt64(info.st_ino) else { return }
             entry.local = (OmLocalFile(name: name, fd: handle, info: info), local)
             node.setFile(entry, for: key)
-            node.finishChanges()
             OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
         } catch {
             // A concurrent rename can race publication. Rediscover it on access.
@@ -137,7 +134,6 @@ extension OmFileSystem {
         let replacement = OmLocalFile(name: stale.name, inode: stale.inode, fd: handle)
         entry.local = (replacement, disk.directory)
         node.setFile(entry, for: key)
-        node.finishChanges()
         return replacement
     }
 
@@ -155,7 +151,6 @@ extension OmFileSystem {
             guard let accessed = node.state.lastLocalAccess else { return }
             if accessed.olderThan(seconds: OmFileSystemIntervals.revalidateBackgroundEjectInterval, now: now) {
                 removeLocal(node, exceptFiles: [], exceptChildren: [])
-                node.finishChanges()
                 node.state.lastLocalAccess = nil
                 node.state.lastScan = nil
                 return
@@ -268,7 +263,6 @@ extension OmFileSystem {
             node.setFile(entry.local == nil ? nil : entry, for: key)
             OmFileSystemMetrics.fileRemoteModifiedTotal.add(1, ordering: .relaxed)
         }
-        node.finishChanges()
         var prune = false
         node.eachChild { child in
             guard child.state.remote != nil, !children.contains(child.state.name) else { return }

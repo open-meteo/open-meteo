@@ -619,7 +619,6 @@ struct LocalFileFallbackTests {
             let key = try #require(node.fileKey(name))
             node.setFile(.init(local: disk, remote: .init(file: remote, context: server)), for: key)
         }
-        node.finishChanges()
         return node.files
     }
 
@@ -649,6 +648,40 @@ struct LocalFileFallbackTests {
         default: result = try await series.rolling?.with(read)
         }
         #expect(result == "remote")
+    }
+
+    @Test func seriesUpdatesSparseRangesAndLocalCutoff() throws {
+        let node = OpenMeteoFileTree.Series<TestPayload>(prefix: "")
+        let directory = OmLocalDirectory(fd: nil, inode: 0) { _ in nil }
+        let server = S3ServerHealth(client: .shared, logger: .init(label: "series-range-test"), servers: [], checksHealth: false)
+        for name in ["chunk_-5.om", "chunk_3.om", "chunk_20.om", "year_2000.om", "year_2025.om"] {
+            let remote = OmRemoteFile(directory: "", objectName: name, contentLength: 5, lastModified: .init(0), eTag: "\"test\"")
+            node.setFile(.init(remote: .init(file: remote, context: server)), for: try #require(node.fileKey(name)))
+        }
+        let original = node.files
+        #expect(original.chunkRange == -5..<21)
+        let key = try #require(node.fileKey("chunk_3.om"))
+        let remoteOnly = try #require(node.getFile(for: key))
+        var both = remoteOnly
+        both.local = (OmLocalFile(name: "chunk_3.om", inode: 1), directory)
+        node.setFile(both, for: key)
+        #expect(node.files.chunkRange == -5..<4)
+        node.setFile(nil, for: try #require(node.fileKey("chunk_-5.om")))
+        #expect(node.files.chunkRange == 3..<4)
+        let newer = try #require(node.fileKey("chunk_20.om"))
+        var newerLocal = try #require(node.getFile(for: newer))
+        newerLocal.local = (OmLocalFile(name: "chunk_20.om", inode: 2), directory)
+        node.setFile(newerLocal, for: newer)
+        #expect(node.files.chunkRange == 3..<21)
+        node.setFile(original.chunk(20)?.typed(), for: newer)
+        #expect(node.files.chunkRange == 3..<4)
+        node.setFile(remoteOnly, for: key)
+        #expect(node.files.chunkRange == 3..<21)
+        node.setFile(nil, for: newer)
+        #expect(node.files.chunkRange == 3..<4)
+        node.setFile(nil, for: try #require(node.fileKey("year_2025.om")))
+        #expect(node.files.yearRange == 2000..<2001)
+        #expect(original.yearRange == 2000..<2026)
     }
 
     @Test func seriesPreservesLocalResultsAndChunkBoundary() async throws {
