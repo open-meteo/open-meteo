@@ -28,6 +28,8 @@ let cFlags = [PackageDescription.CSetting.unsafeFlags(["-O3", "-Wall", "-Werror"
 /// Conditional support for Apache Arrow Parquet files
 let enableParquet = ProcessInfo.processInfo.environment["ENABLE_PARQUET"] == "TRUE"
 
+let enableBenchmarks = ProcessInfo.processInfo.environment["ENABLE_BENCHMARKS"] == "1"
+
 let package = Package(
     name: "OpenMeteoApi",
     platforms: [
@@ -100,7 +102,9 @@ let package = Package(
                 .product(name: "SwiftArrowParquet", package: "SwiftArrowParquet")
             ] : []),
             cSettings: cFlags,
-            swiftSettings: swiftFlags + (enableParquet ? [.define("ENABLE_PARQUET")] : []),
+            swiftSettings: swiftFlags
+                + (enableParquet ? [.define("ENABLE_PARQUET")] : [])
+                + (enableBenchmarks ? [.define("FORECAST_BENCHMARK")] : []),
             plugins: [
                 .plugin(name: "GitVersionPlugin")
             ]
@@ -181,3 +185,14 @@ let package = Package(
         ),
     ]
 )
+
+// Keep the benchmark runner and its instrumentation out of production builds.
+if enableBenchmarks {
+    package.dependencies.append(.package(url: "https://github.com/ordo-one/benchmark.git", exact: "1.44.1"))
+    package.targets.append(.executableTarget(
+        name: "Forecast",
+        dependencies: ["App", .product(name: "Benchmark", package: "benchmark")],
+        path: "Benchmarks/Forecast",
+        plugins: [.plugin(name: "BenchmarkPlugin", package: "benchmark")]
+    ))
+}
