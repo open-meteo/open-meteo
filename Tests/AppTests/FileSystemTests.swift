@@ -43,7 +43,7 @@ import OmTime
         defer { fixture.remove() }
         let line = folder.appendingPathComponent("lat_-1.om")
         try FileManager.default.copyItem(atPath: fixture.path, toPath: line.path)
-        for name in ["lat_-90.om", "lat_0.om", "lat_89.om", "lat_90.om", "lat_-01.om", "HSURF.om"] {
+        for name in ["lat_-90.om", "lat_0.om", "lat_89.om", "lat_90.om", "lat_91.om", "lat_-01.om", "HSURF.om"] {
             try Data().write(to: folder.appendingPathComponent(name))
         }
         let fs = try OmFileSystemManager(paths: ["data": root.path])
@@ -53,7 +53,8 @@ import OmTime
         let path = "data/copernicus_dem90/static/lat_-1.om"
         #expect(try await fs.file(at: path, remote: false)?.local?.file === file)
         let listing = try await fs.getDirectoryContents(path: "data/copernicus_dem90/static/", localOnly: true)
-        #expect(Set(listing.files.keys) == ["lat_-90.om", "lat_-1.om", "lat_0.om", "lat_89.om", "HSURF.om"])
+        #expect(Set(listing.files.keys) == ["lat_-90.om", "lat_-1.om", "lat_0.om", "lat_89.om", "lat_90.om", "HSURF.om"])
+        #expect(try await fs.latitudeLine(90, remote: false)?.name == "lat_90.om")
         try Data().write(to: line, options: .atomic)
         await fs.publishedFile(at: path[...])
         let replacement = try #require(try await fs.latitudeLine(-1, remote: false)?.local?.file)

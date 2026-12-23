@@ -10,7 +10,7 @@ import OmTime
 /// │   ├── meta.json
 /// │   ├── HSURF.om, soil_type.om
 /// │   ├── coordinates.om, nn_weights.om, grid.bin
-/// │   ├── lat_<latitude>.om               copernicus_dem90, integers from -90 to 89
+/// │   ├── lat_<latitude>.om               copernicus_dem90, integers from -90 to 90
 /// │   └── <name>.om                       other model-specific fields
 /// └── <variable>[_previous_day<N>][_member<NN>]/
 ///     ├── chunk_<index>.om
@@ -141,12 +141,12 @@ extension OpenMeteoFileTree {
         var meta: OmFileEntry<ModelUpdateMetaJson>?
         var grid: OmFileEntry<IconNativeGridPayload>?
 
-        /// Each line covers one degree starting at its southern edge. Only
-        /// canonical names map to an integer so distinct S3 keys cannot alias.
+        /// Storage can include lat_90.om even though the DEM writer stops at 89.
+        /// Only canonical names map to an integer so distinct S3 keys cannot alias.
         private static func latitude(_ name: String) -> Int? {
             guard name.hasSuffix(".om") else { return nil }
             let digits = name.dropFirst(4).dropLast(3)
-            guard let latitude = Int(digits), (-90..<90).contains(latitude),
+            guard let latitude = Int(digits), (-90...90).contains(latitude),
                   digits == String(latitude) else { return nil }
             return latitude
         }
