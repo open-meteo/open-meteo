@@ -616,7 +616,8 @@ struct LocalFileFallbackTests {
         for name in remoteNames {
             let remote = OmRemoteFile(directory: "", objectName: name, contentLength: 5, lastModified: .init(0), eTag: "\"test\"")
             let disk = try await fs.file(at: "data/dwd_icon/temperature_2m/" + name, remote: false)?.local
-            node.setFile(.init(local: disk, remote: .init(file: remote, context: server)), named: name)
+            let key = try #require(node.fileKey(name))
+            node.setFile(.init(local: disk, remote: .init(file: remote, context: server)), for: key)
         }
         node.finishChanges()
         return node.files

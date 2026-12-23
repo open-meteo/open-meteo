@@ -50,9 +50,11 @@ package protocol OmDirectory: AnyObject, SendableMetatype {
     func child(_ name: String, create: Bool) -> (any OmDirectory)?
     func eachChild(_ visit: (any OmDirectory) -> Void)
     func prune()
-    func acceptsFile(_ name: String) -> Bool
-    func getFile(_ name: String) -> OmFileEntry<Void>?
-    func setFile(_ file: OmFileEntry<Void>?, named name: String)
+    /// Parse once per lookup. A nil key rejects the name, a nil entry is a valid empty slot.
+    associatedtype FileKey = Never
+    func fileKey(_ name: String) -> FileKey?
+    func getFile(for key: FileKey) -> OmFileEntry<Void>?
+    func setFile(_ file: OmFileEntry<Void>?, for key: FileKey)
     func eachFile(_ visit: (OmFileEntry<Void>) -> Void)
     func finishChanges()
 }
@@ -99,13 +101,18 @@ package extension OmDirectory {
 
     func prune() {}
 
-    func acceptsFile(_ name: String) -> Bool { false }
-
-    func getFile(_ name: String) -> OmFileEntry<Void>? { nil }
-
-    func setFile(_ file: OmFileEntry<Void>?, named name: String) {}
+    func getFile(_ name: String) -> OmFileEntry<Void>? {
+        guard let key = fileKey(name) else { return nil }
+        return getFile(for: key)
+    }
 
     func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {}
 
     func finishChanges() {}
+}
+
+package extension OmDirectory where FileKey == Never {
+    func fileKey(_ name: String) -> Never? { nil }
+    func getFile(for key: Never) -> OmFileEntry<Void>? {}
+    func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
 }

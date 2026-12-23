@@ -18,7 +18,12 @@ package actor OmFileSystem<Root: OmDirectory> {
     let logger = Logger(label: "OmFileSystemManager")
     private var mounts: [String: FileHandle]
     /// Share warnings across local and S3 scans, even after directory eviction.
-    var warnedUnmappedPaths = Set<String>()
+    var warnedUnmappedNames = [String: Set<UnmappedName>]()
+
+    struct UnmappedName: Hashable {
+        let name: String
+        let isDirectory: Bool
+    }
     package private(set) lazy var root: Root = makeRoot()
 
     package init(paths: [String: String], server: S3ServerHealth? = nil) throws {

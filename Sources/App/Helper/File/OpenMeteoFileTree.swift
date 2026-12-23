@@ -151,41 +151,41 @@ extension OpenMeteoFileTree {
             return latitude
         }
 
-        func acceptsFile(_ name: String) -> Bool {
-            if isDem90 && name.hasPrefix("lat_") { return Self.latitude(name) != nil }
-            return name == "meta.json" || name == "grid.bin" || isNamedOmFile(name)
+        enum FileKey {
+            case meta, grid, latitude(Int), field(StaticOmFile), named(String)
         }
 
-        func getFile(_ name: String) -> OmFileEntry<Void>? {
-            if name == "meta.json" { return meta?.typed() }
-            if name == "grid.bin" { return grid?.typed() }
-            if isDem90 && name.hasPrefix("lat_") {
-                guard let latitude = Self.latitude(name) else { return nil }
-                return latitudeLines[latitude]?.typed()
-            }
-            switch StaticOmFile(rawValue: name) {
-            case .elevation: return elevation?.typed()
-            case .soilType: return soilType?.typed()
-            case .coordinates: return coordinates?.typed()
-            case .weights: return weights?.typed()
-            case nil: return getNamedOmFile(name)
+        func fileKey(_ name: String) -> FileKey? {
+            if name == "meta.json" { return .meta }
+            if name == "grid.bin" { return .grid }
+            if isDem90 && name.hasPrefix("lat_") { return Self.latitude(name).map(FileKey.latitude) }
+            if let field = StaticOmFile(rawValue: name) { return .field(field) }
+            return Self.variableName(name).map(FileKey.named)
+        }
+
+        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
+            switch key {
+            case .meta: return meta?.typed()
+            case .grid: return grid?.typed()
+            case .latitude(let latitude): return latitudeLines[latitude]?.typed()
+            case .field(.elevation): return elevation?.typed()
+            case .field(.soilType): return soilType?.typed()
+            case .field(.coordinates): return coordinates?.typed()
+            case .field(.weights): return weights?.typed()
+            case .named(let name): return variables[name]?.typed()
             }
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
-            if name == "meta.json" { meta = file?.typed() }
-            else if name == "grid.bin" { grid = file?.typed() }
-            else if isDem90 && name.hasPrefix("lat_") {
-                guard let latitude = Self.latitude(name) else { return }
-                latitudeLines[latitude] = file?.typed()
-            } else {
-                switch StaticOmFile(rawValue: name) {
-                case .elevation: elevation = file?.typed()
-                case .soilType: soilType = file?.typed()
-                case .coordinates: coordinates = file?.typed()
-                case .weights: weights = file?.typed()
-                case nil: setNamedOmFile(file, named: name)
-                }
+        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
+            switch key {
+            case .meta: meta = file?.typed()
+            case .grid: grid = file?.typed()
+            case .latitude(let latitude): latitudeLines[latitude] = file?.typed()
+            case .field(.elevation): elevation = file?.typed()
+            case .field(.soilType): soilType = file?.typed()
+            case .field(.coordinates): coordinates = file?.typed()
+            case .field(.weights): weights = file?.typed()
+            case .named(let name): variables[name] = file?.typed()
             }
         }
 
@@ -246,17 +246,21 @@ extension OpenMeteoFileTree {
         typealias Key = YearKey
         var children = [Int: Year<RunFiles>]()
         var latest: OmFileEntry<FullRunMetaJson>?
-        func acceptsFile(_ name: String) -> Bool {
-            name == "latest.json"
+
+        enum FileKey { case latest }
+
+        func fileKey(_ name: String) -> FileKey? {
+            name == "latest.json" ? .latest : nil
         }
 
-        func getFile(_ name: String) -> OmFileEntry<Void>? {
-            name == "latest.json" ? latest?.typed() : nil
+        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
+            latest?.typed()
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
-            if name == "latest.json" { latest = file?.typed() }
+        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
+            latest = file?.typed()
         }
+
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             if let latest { visit(latest.typed()) }
         }
@@ -268,17 +272,26 @@ extension OpenMeteoFileTree {
 
         var variables = [String: OmFileEntry<OmFileLocalRemoteOmReader>]()
         var meta: OmFileEntry<FullRunMetaJson>?
-        func acceptsFile(_ name: String) -> Bool {
-            name == "meta.json" || isNamedOmFile(name)
+
+        enum FileKey { case meta, variable(String) }
+
+        func fileKey(_ name: String) -> FileKey? {
+            if name == "meta.json" { return .meta }
+            return Self.variableName(name).map(FileKey.variable)
         }
 
-        func getFile(_ name: String) -> OmFileEntry<Void>? {
-            name == "meta.json" ? meta?.typed() : getNamedOmFile(name)
+        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
+            switch key {
+            case .meta: return meta?.typed()
+            case .variable(let name): return variables[name]?.typed()
+            }
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
-            if name == "meta.json" { meta = file?.typed() }
-            else { setNamedOmFile(file, named: name) }
+        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
+            switch key {
+            case .meta: meta = file?.typed()
+            case .variable(let name): variables[name] = file?.typed()
+            }
         }
 
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
@@ -287,8 +300,8 @@ extension OpenMeteoFileTree {
         }
     }
 
-    private static func isMetadata(_ name: String, stem: String) -> Bool {
-        guard name.hasSuffix(".json"), name.hasPrefix(stem) else { return false }
+    private static func matchesMetadataStem(_ name: String, stem: String) -> Bool {
+        guard name.hasPrefix(stem) else { return false }
         let suffix = name.dropFirst(stem.count).dropLast(5)
         return suffix.isEmpty || (suffix.first == "_" && suffix.count > 1)
     }
@@ -300,17 +313,24 @@ extension OpenMeteoFileTree {
         typealias Key = YearKey
         var children = [Int: Year<SpatialFiles>]()
         var metadata = [String: OmFileEntry<DataSpatialJson>]()
-        func acceptsFile(_ name: String) -> Bool {
-            OpenMeteoFileTree.isMetadata(name, stem: "latest") || OpenMeteoFileTree.isMetadata(name, stem: "in-progress")
+
+        typealias FileKey = String
+
+        func fileKey(_ name: String) -> FileKey? {
+            guard name.hasSuffix(".json"),
+                  OpenMeteoFileTree.matchesMetadataStem(name, stem: "latest") ||
+                  OpenMeteoFileTree.matchesMetadataStem(name, stem: "in-progress") else { return nil }
+            return name
         }
 
-        func getFile(_ name: String) -> OmFileEntry<Void>? {
-            name.hasSuffix(".json") ? metadata[name]?.typed() : nil
+        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
+            metadata[key]?.typed()
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
-            if name.hasSuffix(".json") { metadata[name] = file?.typed() }
+        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
+            metadata[key] = file?.typed()
         }
+
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             for file in metadata.values { visit(file.typed()) }
         }
@@ -324,19 +344,26 @@ extension OpenMeteoFileTree {
         var metadata = [String: OmFileEntry<DataSpatialJson>]()
         var timesteps = [Timestep: OmFileEntry<SpatialPayload>]()
 
-        func acceptsFile(_ name: String) -> Bool {
-            OpenMeteoFileTree.isMetadata(name, stem: "meta") || Timestep(name) != nil
+        enum FileKey { case meta(String), timestep(Timestep) }
+
+        func fileKey(_ name: String) -> FileKey? {
+            if let time = Timestep(name) { return .timestep(time) }
+            guard name.hasSuffix(".json"), OpenMeteoFileTree.matchesMetadataStem(name, stem: "meta") else { return nil }
+            return .meta(name)
         }
 
-        func getFile(_ name: String) -> OmFileEntry<Void>? {
-            if name.hasSuffix(".json") { return metadata[name]?.typed() }
-            if let key = Timestep(name) { return timesteps[key]?.typed() }
-            return nil
+        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
+            switch key {
+            case .meta(let name): return metadata[name]?.typed()
+            case .timestep(let time): return timesteps[time]?.typed()
+            }
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
-            if name.hasSuffix(".json") { metadata[name] = file?.typed() }
-            else if let key = Timestep(name) { timesteps[key] = file?.typed() }
+        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
+            switch key {
+            case .meta(let name): metadata[name] = file?.typed()
+            case .timestep(let time): timesteps[time] = file?.typed()
+            }
         }
 
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
@@ -427,35 +454,64 @@ extension OpenMeteoFileTree {
         var files = VariableFiles<Payload>()
         private var changed = false
 
-        func acceptsFile(_ name: String) -> Bool {
-            name == "master_0.om" || name == "rolling.om" || name == "linear_bias_seasonal.om" ||
-                Self.number(name, "chunk_") != nil || Self.number(name, "year_") != nil
+        enum FileKey {
+            case master, rolling, seasonalBias
+            // Keep the spelling so e.g. chunk_1.om and chunk_01.om remain distinct.
+            case chunk(Int, String), year(Int, String)
         }
 
-        func getFile(_ name: String) -> OmFileEntry<Void>? {
-            if name == "master_0.om" { return files.master?.typed() }
-            if name == "rolling.om" { return files.rolling?.typed() }
-            if let n = Self.number(name, "chunk_"), let file = files.chunks[n], file.name == name { return file.typed() }
-            if let n = Self.number(name, "year_"), let file = files.years[n], file.name == name { return file.typed() }
-            return getNamedOmFile(name)
+        func fileKey(_ name: String) -> FileKey? {
+            guard name.hasSuffix(".om") else { return nil }
+            if name.hasPrefix("chunk_") {
+                guard let n = Int(name.dropFirst("chunk_".count).dropLast(3)), n < Int.max else { return nil }
+                return .chunk(n, name)
+            }
+            if name.hasPrefix("year_") {
+                guard let n = Int(name.dropFirst("year_".count).dropLast(3)), n < Int.max else { return nil }
+                return .year(n, name)
+            }
+            switch name {
+            case "master_0.om": return .master
+            case "rolling.om": return .rolling
+            case "linear_bias_seasonal.om": return .seasonalBias
+            default: return nil
+            }
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
-            if name == "master_0.om" { files.master = file?.typed() }
-            else if name == "rolling.om" { files.rolling = file?.typed() }
-            else if let n = Self.number(name, "chunk_"), files.chunks[n].map({ $0.name == name }) ?? true {
+        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
+            switch key {
+            case .master: return files.master?.typed()
+            case .rolling: return files.rolling?.typed()
+            case .seasonalBias: return variables["linear_bias_seasonal"]?.typed()
+            case .chunk(let n, let name):
+                guard let file = files.chunks[n], file.name == name else { return variables[name]?.typed() }
+                return file.typed()
+            case .year(let n, let name):
+                guard let file = files.years[n], file.name == name else { return variables[name]?.typed() }
+                return file.typed()
+            }
+        }
+
+        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
+            switch key {
+            case .master: files.master = file?.typed()
+            case .rolling: files.rolling = file?.typed()
+            case .seasonalBias: variables["linear_bias_seasonal"] = file?.typed()
+            case .chunk(let n, let name):
+                if files.chunks[n].map({ $0.name != name }) ?? (variables[name] != nil) {
+                    variables[name] = file?.typed()
+                    return
+                }
                 files.chunks[n] = file?.typed()
                 changed = true
-            } else if let n = Self.number(name, "year_"), files.years[n].map({ $0.name == name }) ?? true {
+            case .year(let n, let name):
+                if files.years[n].map({ $0.name != name }) ?? (variables[name] != nil) {
+                    variables[name] = file?.typed()
+                    return
+                }
                 files.years[n] = file?.typed()
                 changed = true
-            } else { setNamedOmFile(file, named: name) }
-        }
-
-        private static func number(_ name: String, _ prefix: String) -> Int? {
-            guard name.hasPrefix(prefix), name.hasSuffix(".om"),
-                  let n = Int(name.dropFirst(prefix.count).dropLast(3)), n < Int.max else { return nil }
-            return n
+            }
         }
 
         func finishChanges() {
@@ -514,17 +570,9 @@ extension OpenMeteoFileTree.Branch {
 }
 
 extension OpenMeteoFileTree.NamedOmFiles {
-    func isNamedOmFile(_ name: String) -> Bool {
-        name.utf8.count > 3 && name.hasSuffix(".om")
-    }
-
-    func getNamedOmFile(_ name: String) -> OmFileEntry<Void>? {
-        if name.hasSuffix(".om") { return variables[String(name.dropLast(3))]?.typed() }
-        return nil
-    }
-
-    func setNamedOmFile(_ file: OmFileEntry<Void>?, named name: String) {
-        if name.hasSuffix(".om") { variables[String(name.dropLast(3))] = file?.typed() }
+    static func variableName(_ name: String) -> String? {
+        guard name.utf8.count > 3, name.hasSuffix(".om") else { return nil }
+        return String(name.dropLast(3))
     }
 
     func eachNamedFile(_ visit: (OmFileEntry<Void>) -> Void) {

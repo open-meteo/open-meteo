@@ -6,29 +6,29 @@ import OmTime
 extension OmFileSystem {
     private func mappedChild(_ name: String, in node: any OmDirectory) -> (any OmDirectory)? {
         guard let child = node.child(name, create: true) else {
-            let path = node.state.prefix + name + "/"
-            if warnedUnmappedPaths.insert(path).inserted {
-                logger.warning("Ignoring unmapped directory \(path)")
+            let prefix = node.state.prefix
+            if warnedUnmappedNames[prefix, default: []].insert(.init(name: name, isDirectory: true)).inserted {
+                logger.warning("Ignoring unmapped directory \(prefix)\(name)/")
             }
             return nil
         }
         return child
     }
 
-    private func acceptsFile(_ name: String, in node: any OmDirectory) -> Bool {
-        guard node.acceptsFile(name) else {
-            let path = node.state.prefix + name
-            if warnedUnmappedPaths.insert(path).inserted {
-                logger.warning("Ignoring unmapped file \(path)")
+    private func lookup<D: OmDirectory>(_ name: String, in node: D) -> (key: D.FileKey, entry: OmFileEntry<Void>?)? {
+        guard let key = node.fileKey(name) else {
+            let prefix = node.state.prefix
+            if warnedUnmappedNames[prefix, default: []].insert(.init(name: name, isDirectory: false)).inserted {
+                logger.warning("Ignoring unmapped file \(prefix)\(name)")
             }
-            return false
+            return nil
         }
-        return true
+        return (key, node.getFile(for: key))
     }
 
     /// A scan replaces only the local half of each entry. Reuse unchanged actors
     /// so their open descriptors and decoded payloads survive revalidation.
-    func scan(_ node: any OmDirectory, now: Timestamp) throws {
+    func scan(_ node: some OmDirectory, now: Timestamp) throws {
         guard let local = node.state.local, let fd = local.fd else { return }
         OmFileSystemMetrics.fileLocalDirectoryUpdatedTotal.add(1, ordering: .relaxed)
         var files = Set<String>()
@@ -49,13 +49,12 @@ extension OmFileSystem {
                     logger.warning("Cannot open \(node.state.prefix)\(name): \(error)")
                 }
             } else {
-                let existing = node.getFile(name)
-                guard existing != nil || acceptsFile(name, in: node) else { return }
+                guard let (key, existing) = lookup(name, in: node) else { return }
                 files.insert(name)
                 var entry = existing ?? OmFileEntry<Void>()
                 if entry.local?.file.inode == inode { return }
                 entry.local = (OmLocalFile(name: name, inode: inode), local)
-                node.setFile(entry, named: name)
+                node.setFile(entry, for: key)
                 OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
             }
         }
@@ -63,15 +62,15 @@ extension OmFileSystem {
         node.state.lastScan = now
     }
 
-    private func removeLocal(_ node: any OmDirectory, exceptFiles files: Set<String>, exceptChildren children: Set<String>) {
+    private func removeLocal(_ node: some OmDirectory, exceptFiles files: Set<String>, exceptChildren children: Set<String>) {
         var removed = [String]()
         node.eachFile { file in
             if file.local != nil && !files.contains(file.name) { removed.append(file.name) }
         }
         for name in removed {
-            guard var entry = node.getFile(name) else { continue }
+            guard let key = node.fileKey(name), var entry = node.getFile(for: key) else { continue }
             entry.local = nil
-            node.setFile(entry.remote == nil ? nil : entry, named: name)
+            node.setFile(entry.remote == nil ? nil : entry, for: key)
             OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
         }
         var prune = false
@@ -105,15 +104,19 @@ extension OmFileSystem {
             node = child
             remaining = remaining[remaining.index(after: slash)...]
         }
-        let name = String(remaining)
-        guard node.state.lastScan != nil, let local = node.state.local, let fd = local.fd, FileHandle.isCacheableName(name), acceptsFile(name, in: node) else { return }
+        publish(String(remaining), in: node)
+    }
+
+    private func publish(_ name: String, in node: some OmDirectory) {
+        guard node.state.lastScan != nil, let local = node.state.local, let fd = local.fd,
+              FileHandle.isCacheableName(name), let (key, existing) = lookup(name, in: node) else { return }
         do {
             let handle = try fd.openRelative(path: name, mode: .fileReadOnly)
             let info = try handle.fileStats()
-            var entry = node.getFile(name) ?? OmFileEntry<Void>()
+            var entry = existing ?? OmFileEntry<Void>()
             guard entry.local?.file.inode != UInt64(info.st_ino) else { return }
             entry.local = (OmLocalFile(name: name, fd: handle, info: info), local)
-            node.setFile(entry, named: name)
+            node.setFile(entry, for: key)
             node.finishChanges()
             OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
         } catch {
@@ -123,13 +126,17 @@ extension OmFileSystem {
     }
 
     func reopen(_ stale: OmLocalFile, prefix: String) async throws -> OmLocalFile? {
-        guard let node = try await directory(prefix[...], remote: false, refresh: false),
-              var entry = node.getFile(stale.name), let disk = entry.local else { return nil }
+        guard let node = try await directory(prefix[...], remote: false, refresh: false) else { return nil }
+        return try reopen(stale, in: node)
+    }
+
+    private func reopen(_ stale: OmLocalFile, in node: some OmDirectory) throws -> OmLocalFile? {
+        guard let key = node.fileKey(stale.name), var entry = node.getFile(for: key), let disk = entry.local else { return nil }
         guard disk.file === stale else { return disk.file }
         guard let handle = try disk.directory.fd?.openRelative(path: stale.name, mode: .fileReadOnly) else { return nil }
         let replacement = OmLocalFile(name: stale.name, inode: stale.inode, fd: handle)
         entry.local = (replacement, disk.directory)
-        node.setFile(entry, named: stale.name)
+        node.setFile(entry, for: key)
         node.finishChanges()
         return replacement
     }
@@ -176,7 +183,7 @@ extension OmFileSystem {
 
     /// Serialize listings for one prefix. Retiring a prefix severs its state before
     /// awaiting file retirement, so a late response cannot resurrect removed files.
-    func updateRemote(_ node: any OmDirectory) async throws {
+    func updateRemote<D: OmDirectory>(_ node: D) async throws {
         guard let server, let state = node.state.remote else { return }
         if state.waiters != nil {
             OmFileSystemMetrics.fileRemoteDirectoryUpdateWaiting.add(1, ordering: .relaxed)
@@ -204,13 +211,13 @@ extension OmFileSystem {
             var files = Set<String>(minimumCapacity: listing.files.count)
             var children = Set<String>(minimumCapacity: listing.directories.count)
             // Keep the previous membership and ranges consistent across actor hops.
-            var additions = [(String, OmRemoteFile)]()
+            let prefixLength = prefix.count
+            var additions = [(D.FileKey, OmRemoteFile)]()
             for object in listing.files {
                 guard object.name.hasPrefix(prefix) else { continue }
-                let name = String(object.name.dropFirst(prefix.count))
+                let name = String(object.name.dropFirst(prefixLength))
                 guard !name.isEmpty, !name.contains("/") else { continue }
-                let entry = node.getFile(name)
-                guard entry != nil || acceptsFile(name, in: node) else { continue }
+                guard let (key, entry) = lookup(name, in: node) else { continue }
                 files.insert(name)
                 if let existing = entry?.remote {
                     await existing.file.updateFromDirectoryListing(context: server, contentLength: object.fileSize,
@@ -219,18 +226,19 @@ extension OmFileSystem {
                 } else {
                     let file = OmRemoteFile(directory: prefix, objectName: name, contentLength: object.fileSize,
                                             lastModified: object.modificationTime, eTag: object.eTag)
-                    additions.append((name, file))
+                    additions.append((key, file))
                 }
             }
-            for (name, file) in additions {
-                var entry = node.getFile(name) ?? OmFileEntry<Void>()
+            // Local entries may have changed while updating existing remote files.
+            for (key, file) in additions {
+                var entry = node.getFile(for: key) ?? OmFileEntry<Void>()
                 entry.remote = OmRemoteFileWithContext(file: file, context: server)
-                node.setFile(entry, named: name)
+                node.setFile(entry, for: key)
                 OmFileSystemMetrics.fileRemoteModifiedTotal.add(1, ordering: .relaxed)
             }
             for path in listing.directories {
                 guard path.hasPrefix(prefix), path.hasSuffix("/") else { continue }
-                let name = String(path.dropFirst(prefix.count).dropLast())
+                let name = String(path.dropFirst(prefixLength).dropLast())
                 guard !name.isEmpty, !name.contains("/"), let child = mappedChild(name, in: node) else { continue }
                 children.insert(name)
                 if child.state.remote == nil {
@@ -248,16 +256,16 @@ extension OmFileSystem {
         }
     }
 
-    private func removeRemote(_ node: any OmDirectory, exceptFiles files: Set<String>, exceptChildren children: Set<String>, retired: inout [OmRemoteFile]) {
+    private func removeRemote(_ node: some OmDirectory, exceptFiles files: Set<String>, exceptChildren children: Set<String>, retired: inout [OmRemoteFile]) {
         var removed = [String]()
         node.eachFile { file in
             if file.remote != nil && !files.contains(file.name) { removed.append(file.name) }
         }
         for name in removed {
-            guard var entry = node.getFile(name), let cloud = entry.remote else { continue }
+            guard let key = node.fileKey(name), var entry = node.getFile(for: key), let cloud = entry.remote else { continue }
             retired.append(cloud.file)
             entry.remote = nil
-            node.setFile(entry.local == nil ? nil : entry, named: name)
+            node.setFile(entry.local == nil ? nil : entry, for: key)
             OmFileSystemMetrics.fileRemoteModifiedTotal.add(1, ordering: .relaxed)
         }
         node.finishChanges()
