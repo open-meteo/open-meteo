@@ -78,13 +78,23 @@ jobs:
       - name: Publish comparison
         id: compare
         run: |
-          swift package benchmark baseline compare base candidate --target Forecast --no-progress --quiet --format markdown >> "$GITHUB_STEP_SUMMARY"
-          if ! grep -q '^| *Instructions' "$GITHUB_STEP_SUMMARY"; then
+          report=$(mktemp)
+          swift package benchmark baseline compare base candidate --target Forecast --no-progress --quiet --format markdown > "$report"
+          if ! grep -q '^| *Instructions' "$report"; then
             echo "::warning::No instruction counts to compare. The instruction regression threshold was not evaluated."
           fi
+          summary=$(awk -f .github/benchmark-summary.awk "$report")
+          {
+            echo '## Benchmark overview'
+            echo
+            echo 'Median change from base to candidate. Negative values mean lower cost. A dash means the metric was unavailable.'
+            echo
+            printf '%s\n\n' "$summary"
+            cat "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
           {
             echo 'summary<<END_REPORT'
-            awk -f .github/benchmark-summary.awk "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' "$summary"
             echo 'END_REPORT'
           } >> "$GITHUB_OUTPUT"
       - name: Check regression thresholds
