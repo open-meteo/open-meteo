@@ -15,6 +15,9 @@ package struct ForecastBenchmarkQuery: Sendable {
         case dni15min = "Forecast.dni15min"
         case sameChunk = "Reader.concurrentSameChunk"
         case splitter = "OmFileSplitter.read"
+        case cachedLookup = "Filesystem.cachedLookup"
+        case concurrentLookup = "Filesystem.concurrentLookup"
+        case directoryContents = "Filesystem.directoryContents"
     }
 
     private enum Failure: Error {
@@ -40,6 +43,11 @@ package struct ForecastBenchmarkQuery: Sendable {
     private let gridpoint: Int
     private let variables: [ForecastVariable]
     private let locations: [Point]
+
+    private static let lookupVariables = (0..<32).map {
+        OmFileSystemManager.Variable(name: "benchmark_variable_\($0)", ensembleMember: 0, previousDay: 0)
+    }
+    private static let history = "ecmwf_ifs025/benchmark_history/"
 
     private static let distributed: [Point] = (0..<100).map { i in
         let latitude = Float(i / 10) * 15 - 65
@@ -79,6 +87,22 @@ package struct ForecastBenchmarkQuery: Sendable {
         }
 
         switch workload {
+        case .cachedLookup:
+            try await cachedLookup()
+            return
+        case .concurrentLookup:
+            try await concurrentLookup()
+            return
+        case .directoryContents:
+            let source = directory + "ecmwf_ifs025/temperature_2m/chunk_1500.om"
+            for index in 0..<1000 {
+                try FileManager.default.linkItem(atPath: source, toPath: directory + Self.history + "chunk_\(index).om")
+            }
+            let files = try await directoryContents()
+            guard files.count == 1000, files.values.allSatisfy({ $0.size > 0 }) else {
+                throw Failure.missingData(Self.history)
+            }
+            return
         case .dni15min:
             let forecast = try await read()
             guard let dni = forecast.first, dni.count == 96, dni.allSatisfy({ $0.isFinite && $0 >= 0 }),
@@ -176,6 +200,33 @@ package struct ForecastBenchmarkQuery: Sendable {
             // The 104 native steps span exactly 13 daily cycles.
             try FileManager.default.copyItem(atPath: path + "/chunk_\(firstChunk).om", toPath: path + "/chunk_\(firstChunk + 1).om")
         }
+        // Standalone runs can cache the model directory before the filesystem cases run.
+        // Create every variable directory before the first lookup, sharing one real OM file.
+        try FileManager.default.createDirectory(atPath: directory + history, withIntermediateDirectories: true)
+        for variable in lookupVariables {
+            let path = directory + "ecmwf_ifs025/" + variable.name
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            try FileManager.default.linkItem(atPath: directory + "ecmwf_ifs025/temperature_2m/chunk_1500.om", toPath: path + "/chunk_1500.om")
+        }
+    }
+
+    private static func lookup(_ variable: OmFileSystemManager.Variable) async throws {
+        let manager = OmFileSystemManager.instance
+        let files = try await manager.files(domain: .ecmwf_ifs025, variable: variable, remote: false)
+        let dimensions = try await manager.with(files?.chunk(1500)) { $0.reader.getDimensionsCount() }
+        guard dimensions == 3 else { throw Failure.missingData(variable.name) }
+    }
+
+    package func cachedLookup() async throws {
+        try await Self.lookup(Self.lookupVariables[0])
+    }
+
+    package func concurrentLookup() async throws {
+        try await Self.lookupVariables.foreachConcurrent(nConcurrent: 32) { try await Self.lookup($0) }
+    }
+
+    package func directoryContents() async throws -> [String: (lastModified: Timestamp, size: Int64)] {
+        try await OmFileSystemManager.instance.getDirectoryContents(path: "data/" + Self.history, localOnly: true).files
     }
 
     package func readChunks() async throws -> [Float] {

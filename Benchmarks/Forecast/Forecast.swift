@@ -74,6 +74,9 @@ let benchmarks: @Sendable () -> Void = {
             case .daily: blackHole(try await query.readDaily())
             case .sameChunk: blackHole(try await query.readConcurrentSameChunk())
             case .splitter: blackHole(try await query.readChunks())
+            case .cachedLookup: try await query.cachedLookup()
+            case .concurrentLookup: try await query.concurrentLookup()
+            case .directoryContents: blackHole(try await query.directoryContents())
             }
             #if os(macOS)
             let end = try processCycles()
