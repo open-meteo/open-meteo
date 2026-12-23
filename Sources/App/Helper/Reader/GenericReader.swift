@@ -36,10 +36,14 @@ protocol GenericReaderOptionalProtocol<VariableOpt>: GenericReaderBaseProtocol {
 
     /// Free data cached by this reader. Later reads load it again
     func releaseCache()
+
+    /// False if no time series of this reader's domain is stored. Reads of variables that `requiresStoredData` then return nil or only missing values.
+    var hasStoredData: Bool { get }
 }
 
 extension GenericReaderOptionalProtocol {
     func releaseCache() {}
+    var hasStoredData: Bool { true }
 }
 
 extension GenericReaderProtocol {

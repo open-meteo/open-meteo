@@ -1146,6 +1146,10 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
                 switch self {
                 case .domain(let domain, let variable):
                     guard let reader = try await domain.makeDerivedHourly(variableType: variable, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else { return nil }
+                    // Seamless models list domains that a server may not synchronise. Runs are read from other directories.
+                    if options.run == nil, await !OmFileSystemManager.instance.storesSeries(domain: domain.domainRegistry) {
+                        return (ReaderWithoutStoredData(reader: reader), reader.resolvedTargetElevation)
+                    }
                     return (reader, reader.resolvedTargetElevation)
                 case .mixedBeforeDerivation(let group):
                     return try await group.makeReader(selection: .point(lat: lat, lon: lon, mode: mode), elevation: elevation, options: options)
