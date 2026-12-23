@@ -25,13 +25,24 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    container: ghcr.io/open-meteo/docker-container-build-noble:0.1.0@sha256:cf767f50d6034eccfcc499b06e46bc296d60560e36cc2cb0b86e7259bbf6ed30
+    container:
+      image: ghcr.io/open-meteo/docker-container-build-noble:0.1.0@sha256:cf767f50d6034eccfcc499b06e46bc296d60560e36cc2cb0b86e7259bbf6ed30
+      # Linux instruction counters use perf_event_open.
+      options: --cap-add=PERFMON
     outputs:
       summary: ${{ steps.compare.outputs.summary }}
     env:
       MARCH_SKYLAKE: "TRUE"
       ENABLE_BENCHMARKS: "1"
     steps:
+      - name: Check Linux performance counter support
+        run: |
+          grep '^CapEff:' /proc/self/status
+          echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid || echo unavailable)"
+          ls /sys/bus/event_source/devices/ || true
+          if [ ! -d /sys/bus/event_source/devices/cpu ] && [ ! -d /sys/bus/event_source/devices/cpu_core ]; then
+            echo "::warning::Runner exposes no CPU performance monitoring unit. PERFMON alone cannot provide instruction counts."
+          fi
       - name: Check out base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,6 +79,9 @@ jobs:
         id: compare
         run: |
           swift package benchmark baseline compare base candidate --target Forecast --no-progress --quiet --format markdown >> "$GITHUB_STEP_SUMMARY"
+          if ! grep -q '^| *Instructions' "$GITHUB_STEP_SUMMARY"; then
+            echo "::warning::No instruction counts to compare. The instruction regression threshold was not evaluated."
+          fi
           {
             echo 'summary<<END_REPORT'
             awk -f .github/benchmark-summary.awk "$GITHUB_STEP_SUMMARY"
