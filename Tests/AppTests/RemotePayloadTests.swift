@@ -395,6 +395,18 @@ struct RemotePayloadTests {
         #expect(try await file.resolvePayload(ofType: TestRemotePayload.self, context: context) == nil)
     }
 
+    @Test func relistedVersionRecoversAfterNotFound() async throws {
+        let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
+        let file = OmRemoteFile(directory: "", objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
+        let remote = OmRemoteFileWithContext(file: file, context: context)
+        let missing: Int? = try await remote.with { (_: TestRemotePayload) in throw CurlError.fileNotFound }
+        #expect(missing == nil)
+        #expect(try await file.resolvePayload(ofType: TestRemotePayload.self, context: context) == nil)
+        await file.updateFromDirectoryListing(context: context, contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
+        let restored = try await remote.with { (payload: TestRemotePayload) in payload.version }
+        #expect(restored == "\"old\"")
+    }
+
     @Test func inventoryRemovalNotifiesPayload() async throws {
         let app = try await Application.make(.testing)
         let deleted = Mutex(false)

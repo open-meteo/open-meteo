@@ -189,7 +189,10 @@ package actor OmRemoteFile {
             } catch {
                 finishLoading(.failure(error), context: context)
             }
-        case .none(let version), .error(_, _, let version), .deleted(let version):
+        case .deleted:
+            // A replica may have returned a transient 404 for the same revision.
+            payload = .none(listedVersion)
+        case .none(let version), .error(_, _, let version):
             guard version != listedVersion else { return }
             OmFileSystemMetrics.fileRemoteModifiedTotal.add(1, ordering: .relaxed)
             payload = .none(listedVersion)

@@ -444,6 +444,100 @@ struct LocalFileFallbackTests {
         #expect(missing == nil)
     }
 
+    @Test func fileReadsListS3OnlyAfterLocalMiss() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let data = root.appendingPathComponent("data")
+        let folder = data.appendingPathComponent("dwd_icon/temperature_2m")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chunk = try await makeElevationFile([1, 2, 3, 4])
+        defer { chunk.remove() }
+        for index in [0, 1, 3] {
+            try FileManager.default.copyItem(atPath: chunk.path, toPath: folder.appendingPathComponent("chunk_\(index).om").path)
+        }
+        let runs = root.appendingPathComponent("data_run")
+        let run = runs.appendingPathComponent("dwd_icon/2026/08/30/1200Z")
+        let terrain = data.appendingPathComponent("dwd_icon/static")
+        let dem = data.appendingPathComponent("copernicus_dem90/static")
+        for directory in [run, terrain, dem] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        for file in [run.appendingPathComponent("temperature_2m.om"), terrain.appendingPathComponent("HSURF.om"),
+                     terrain.appendingPathComponent("soil_type.om"), dem.appendingPathComponent("lat_-1.om")] {
+            try FileManager.default.copyItem(atPath: chunk.path, toPath: file.path)
+        }
+        let json = Data("""
+        {"reference_time":"2026-08-30T12:00:00Z","created_at":"2026-08-30T13:30:00Z","variables":["temperature_2m"],"valid_times":[],"temporal_resolution_seconds":3600}
+        """.utf8)
+        try json.write(to: runs.appendingPathComponent("dwd_icon/latest.json"))
+        try await withApp { app in
+            app.lifecycle.use(ShutdownServer())
+            let requests = Mutex(0)
+            app.get { _ -> String in
+                requests.withLock { $0 += 1 }
+                return "<ListBucketResult/>"
+            }
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try #require(app.http.server.shared.localAddress?.port)
+            let server = S3ServerHealth(client: app.http1Client, logger: app.logger,
+                                        servers: [.init(rawEndpoint: "http://127.0.0.1:\(port)/", profile: nil)], checksHealth: false)
+            let fs = try OmFileSystemManager(paths: ["data": data.path, "data_run": runs.path], server: server)
+            #expect(try await Dem90.read(lat: -1, lon: -180, fileSystem: fs) == 1)
+            for variable in [ReaderStaticVariable.elevation, .soilType] {
+                let file = try await fs.getStaticFile(domain: .dwd_icon, variable: variable)
+                #expect(try await file?.reader.read() == [1, 2, 3, 4])
+            }
+            let latest = try await fs.get(file: FullRunMetaFile.latest(.dwd_icon))
+            #expect(latest?.variables == ["temperature_2m"])
+            let runValues = try await fs.withRun(domain: .dwd_icon, run: Timestamp(2026, 8, 30, 12).toIsoDateTime(), variable: "temperature_2m") {
+                try await $0.reader.read()
+            }
+            #expect(runValues == [1, 2, 3, 4])
+            let splitter = OmFileSplitter(domain: .dwd_icon, nMembers: 1, nx: 1, ny: 1, nTimePerFile: 4, masterTimeRange: nil)
+            let time = TimerangeDt(start: Timestamp(7200), nTime: 6, dtSeconds: 3600).toSettings()
+            let temperature = IconSurfaceVariable.temperature_2m
+            try await splitter.willNeed(variable: "temperature_2m", location: 0..<1, level: 0, time: time, fileSystem: fs)
+            let values = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: time, fileSystem: fs)
+            #expect(values == [3, 4, 1, 2, 3, 4])
+            #expect(requests.withLock { $0 } == 0)
+
+            let extended = TimerangeDt(start: Timestamp(7200), nTime: 12, dtSeconds: 3600).toSettings()
+            let partial = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: extended, fileSystem: fs)
+            #expect(requests.withLock { $0 } == 1)
+            #expect(partial.prefix(6) == [3, 4, 1, 2, 3, 4])
+            #expect(partial[6..<10].allSatisfy { $0.isNaN })
+            #expect(partial.suffix(2) == [1, 2])
+        }
+    }
+
+    @Test func splitterPropagatesListingFailureOnlyForMissingData() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("dwd_icon/temperature_2m")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chunk = try await makeElevationFile([1, 2, 3, 4])
+        defer { chunk.remove() }
+        try FileManager.default.copyItem(atPath: chunk.path, toPath: folder.appendingPathComponent("chunk_0.om").path)
+        try FileManager.default.copyItem(atPath: chunk.path, toPath: folder.appendingPathComponent("chunk_2.om").path)
+        let server = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
+        let fs = try OmFileSystemManager(paths: ["data": root.path], server: server)
+        let splitter = OmFileSplitter(domain: .dwd_icon, nMembers: 1, nx: 1, ny: 1, nTimePerFile: 4, masterTimeRange: nil)
+        let time = TimerangeDt(start: Timestamp(3600), nTime: 3, dtSeconds: 3600).toSettings()
+        let temperature = IconSurfaceVariable.temperature_2m
+        try await splitter.willNeed(variable: "temperature_2m", location: 0..<1, level: 0, time: time, fileSystem: fs)
+        let values = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: time, fileSystem: fs)
+        #expect(values == [2, 3, 4])
+        // A hole inside the known range also needs a successful listing.
+        let gap = TimerangeDt(start: Timestamp(0), nTime: 12, dtSeconds: 3600).toSettings()
+        await #expect(throws: S3ServerHealthError.allEndpointsUnavailable) {
+            try await splitter.willNeed(variable: "temperature_2m", location: 0..<1, level: 0, time: gap, fileSystem: fs)
+        }
+        let missing = TimerangeDt(start: Timestamp(-3600 * 4), nTime: 8, dtSeconds: 3600).toSettings()
+        await #expect(throws: S3ServerHealthError.allEndpointsUnavailable) {
+            try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: missing, fileSystem: fs)
+        }
+    }
+
     @Test func splitterRefreshesPublishedChunksAndReplacedDirectories() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = url.appendingPathComponent("dwd_icon")
@@ -573,10 +667,10 @@ struct LocalFileFallbackTests {
                                         servers: [.init(rawEndpoint: "http://127.0.0.1:\(port)/", profile: nil)], checksHealth: false)
             let fs = try OmFileSystemManager(paths: ["data": url.path], server: server)
             let variable = OmFileSystemManager.Variable(name: "temperature_2m", ensembleMember: 0, previousDay: 0)
-            #expect(try await fs.files(domain: .dwd_icon, variable: variable)?.chunkRange == 1..<2)
+            #expect(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunkRange == 1..<2)
             chunk.withLock { $0 = 2 }
             await fs.backgroundTaskRemote(now: Timestamp.now().add(121))
-            #expect(try await fs.files(domain: .dwd_icon, variable: variable)?.chunkRange == 2..<3)
+            #expect(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunkRange == 2..<3)
 
             let folder = url.appendingPathComponent("dwd_icon/temperature_2m")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -584,27 +678,27 @@ struct LocalFileFallbackTests {
             try Data().write(to: localChunk)
             try Data().write(to: folder.appendingPathComponent("chunk_3.om"))
             await fs.publishedFile(at: "data/dwd_icon/temperature_2m/chunk_3.om")
-            #expect(try await fs.files(domain: .dwd_icon, variable: variable)?.chunkRange == 2..<4)
+            #expect(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunkRange == 2..<4)
 
             let raw = try #require(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_2.om", remote: true))
             let local = try #require(raw.local)
             let remote = try #require(raw.remote?.file)
-            let typed = try #require(try await fs.files(domain: .dwd_icon, variable: variable)?.chunk(2))
+            let typed = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunk(2))
             #expect(typed.local === local)
             #expect(typed.remote?.file === remote)
 
             chunk.withLock { $0 = 1 }
             await fs.backgroundTaskRemote(now: Timestamp.now().add(121))
-            let localOnly = try #require(try await fs.files(domain: .dwd_icon, variable: variable)?.chunk(2))
+            let localOnly = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunk(2))
             #expect(localOnly.local === local)
             #expect(localOnly.remote == nil)
 
             chunk.withLock { $0 = 2 }
             await fs.backgroundTaskRemote(now: Timestamp.now().add(121))
-            let restored = try #require(try await fs.files(domain: .dwd_icon, variable: variable)?.chunk(2)?.remote?.file)
+            let restored = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunk(2)?.remote?.file)
             try FileManager.default.removeItem(at: localChunk)
             await fs.backgroundTaskLocal(now: Timestamp.now().add(6))
-            let remoteOnly = try #require(try await fs.files(domain: .dwd_icon, variable: variable)?.chunk(2))
+            let remoteOnly = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunk(2))
             #expect(remoteOnly.local == nil)
             #expect(remoteOnly.remote?.file === restored)
         }

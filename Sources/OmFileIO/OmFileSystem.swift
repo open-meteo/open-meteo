@@ -70,7 +70,7 @@ package actor OmFileSystem<Root: OmDirectory> {
         node.state.local = OmLocalDirectory(fd: fd, inode: inode, prefix: node.state.prefix)
     }
 
-    package func ready(_ node: some OmDirectory, _ now: Timestamp, _ includeRemote: Bool = true) -> Bool {
+    package func ready(_ node: some OmDirectory, _ now: Timestamp, remote includeRemote: Bool) -> Bool {
         if node.state.local != nil {
             node.state.lastLocalAccess = now
             guard let scan = node.state.lastScan, !scan.olderThan(seconds: OmFileSystemIntervals.revalidateOnAccessInterval, now: now) else { return false }
@@ -82,7 +82,7 @@ package actor OmFileSystem<Root: OmDirectory> {
         return true
     }
 
-    package func refresh(_ node: any OmDirectory, _ now: Timestamp, _ includeRemote: Bool = true) async throws {
+    package func refresh(_ node: any OmDirectory, _ now: Timestamp, remote includeRemote: Bool) async throws {
         if node.state.local != nil {
             node.state.lastLocalAccess = now
             if node.state.lastScan?.olderThan(seconds: OmFileSystemIntervals.revalidateOnAccessInterval, now: now) != false {
@@ -102,12 +102,12 @@ package actor OmFileSystem<Root: OmDirectory> {
         let now = Timestamp.now()
         var node: any OmDirectory = root
         var path = prefix
-        if refresh { try await self.refresh(node, now, remote) }
+        if refresh { try await self.refresh(node, now, remote: remote) }
         while !path.isEmpty {
             guard let slash = path.firstIndex(of: "/"), slash != path.startIndex,
                   let child = node.child(String(path[..<slash])), child.state.present else { return nil }
             node = child
-            if refresh { try await self.refresh(node, now, remote) }
+            if refresh { try await self.refresh(node, now, remote: remote) }
             path = path[path.index(after: slash)...]
         }
         return node
@@ -136,15 +136,21 @@ package actor OmFileSystem<Root: OmDirectory> {
         }
     }
 
-    package nonisolated func withLocal<Payload: OmFilePayload, R>(_ entry: OmFileEntry<Payload>?, _ fn: (Payload) async throws -> R) async throws -> R? {
-        try await withRetry(entry?.local) { file in
+    package nonisolated func with<Payload: OmFilePayload, R>(_ entry: OmFileEntry<Payload>?, localOnly: Bool = false, _ fn: (Payload) async throws -> R) async throws -> R? {
+        if let result = try await withRetry(entry?.local, { file in
             try await fn(file.getPayload(ofType: Payload.self))
-        }
+        }) { return result }
+        guard !localOnly else { return nil }
+        return try await entry?.remote?.with(fn: fn)
     }
 
-    package nonisolated func with<Payload: OmFilePayload, R>(_ entry: OmFileEntry<Payload>?, _ fn: (Payload) async throws -> R) async throws -> R? {
-        if let result = try await withLocal(entry, fn) { return result }
-        return try await entry?.remote?.with(fn: fn)
+    /// A local lookup can contain cached S3 entries. Resolve them only after a
+    /// local miss and a second lookup that validates the remote listing.
+    package nonisolated func withFile<Payload: OmFilePayload, R>(lookup: (_ remote: Bool) async throws -> OmFileEntry<Payload>?,
+                                                               _ fn: (Payload) async throws -> R) async throws -> R? {
+        if let result = try await with(lookup(false), localOnly: true, fn) { return result }
+        guard server != nil else { return nil }
+        return try await lookup(true)?.remote?.with(fn: fn)
     }
 
     /// Only fall back to S3 after a local miss. Optional nil from a successful
@@ -190,11 +196,10 @@ package actor OmFileSystem<Root: OmDirectory> {
     }
 
     package nonisolated func with<R, Key: OmFileManagable>(file: Key, fn: (Key.Payload) async throws -> R) async throws -> R? {
-        try await withFile(at: file.getRelativeFilePathWithData()) { file in
-            try await fn(file.getPayload(ofType: Key.Payload.self))
-        } remote: { file in
-            try await file.with(fn: fn)
-        }
+        let path = file.getRelativeFilePathWithData()
+        return try await withFile(lookup: { remote in
+            try await self.file(at: path, remote: remote)?.typed()
+        }, fn)
     }
 
     package nonisolated func get<Key: OmFileManagable>(file: Key) async throws -> Key.Payload? {

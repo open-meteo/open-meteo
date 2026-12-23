@@ -79,8 +79,6 @@ struct OmFileSplitter {
         // TODO: maybe we can keep the file handles better in scope
         let indexTime = time.time.toIndexTime()
         let nTime = indexTime.count
-        /// If yearly files are present, the start parameter is moved to read fewer files later
-        var start = indexTime.lowerBound
         
         /// Read individual runs from dedicated database
         if let run {
@@ -103,70 +101,10 @@ struct OmFileSplitter {
             return
         }
 
-
-        guard let directory = try await fileSystem.files(domain: domain, variable: .init(name: variable, ensembleMember: time.ensembleMember, previousDay: time.previousDay)) else {
-            return
-        }
-
-        if let masterTimeRange {
-            let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
-            if let offsets = indexTime.intersect(fileTime: fileTime) {
-                try await fileSystem.with(directory.master) { omFile in
-                    try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
-                    start = fileTime.upperBound
-                }
-            }
-        }
-        if start >= indexTime.upperBound {
-            return
-        }
-
-        if !directory.yearRange.isEmpty {
-            let startYear = time.range.lowerBound.toComponents().year
-            /// end year is included in itteration range
-            let endYear = time.range.upperBound.add(-1 * time.dtSeconds).toComponents().year
-            for year in (startYear..<endYear + 1).clamped(to: directory.yearRange) {
-                let yeartime = TimerangeDt(start: Timestamp(year, 1, 1), to: Timestamp(year + 1, 1, 1), dtSeconds: time.dtSeconds)
-                /// as index
-                let fileTime = yeartime.toIndexTime()
-                guard let offsets = indexTime.intersect(fileTime: fileTime) else {
-                    continue
-                }
-                try await fileSystem.with(directory.year(year)) { omFile in
-                    try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
-                    start = fileTime.upperBound
-                }
-            }
-        }
-        if start >= indexTime.upperBound {
-            return
-        }
-        
-        // Rolling files for ensemble data
-        if nMembers > 1 {
-            if try await fileSystem.with(directory.rolling, { omFile -> Bool in
-                guard let fileTime = omFile.timeRangeDt else {
-                    return true
-                }
-                guard let offsets = indexTime.intersect(fileTime: fileTime.toIndexTime()) else {
-                    return true
-                }
-                try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
-                return true
-            }) == true {
-                return
-            }
-        }
-        
-        let subring = start ..< indexTime.upperBound
-        for timeChunk in subring.divideRoundedUp(divisor: nTimePerFile).clamped(to: directory.chunkRange) {
-            let fileTime = timeChunk * nTimePerFile ..< (timeChunk + 1) * nTimePerFile
-            guard let offsets = subring.intersect(fileTime: fileTime) else {
-                continue
-            }
-            try await fileSystem.with(directory.chunk(timeChunk)) { omFile in
-                try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
-            }
+        let key = OmFileSystemManager.Variable(name: variable, ensembleMember: time.ensembleMember, previousDay: time.previousDay)
+        try await fileSystem.withChunks(domain: domain, variable: key, time: time.time, chunkLength: nTimePerFile,
+                                        masterTimeRange: masterTimeRange, rolling: nMembers > 1) { omFile, offsets in
+            try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
         }
     }
 
@@ -178,10 +116,8 @@ struct OmFileSplitter {
     func read<Variable: GenericVariable>(variable: Variable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil, fileSystem: OmFileSystemManager = .instance) async throws -> [Float] {
         let indexTime = time.time.toIndexTime()
         let nTime = indexTime.count
-        var start = indexTime.lowerBound
         OmMetrics.memoryReadAllocated.wrappingAdd(nTime * location.count * MemoryLayout<Float>.stride, ordering: .relaxed)
         
-        /// If yearly files are present, the start parameter is moved to read fewer files later
         var out = [Float](repeating: .nan, count: nTime * location.count)
         
         /// Read individual runs from dedicated database
@@ -234,67 +170,10 @@ struct OmFileSplitter {
             return out
         }
 
-        guard let directory = try await fileSystem.files(domain: domain, variable: .init(name: variable.omFileName.file, ensembleMember: time.ensembleMember, previousDay: time.previousDay)) else {
-            return out
-        }
-
-        if let masterTimeRange {
-            let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
-            if let offsets = indexTime.intersect(fileTime: fileTime) {
-                try await fileSystem.with(directory.master) { omFile in
-                    try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
-                    start = fileTime.upperBound
-                }
-            }
-        }
-
-        if !directory.yearRange.isEmpty {
-            let startYear = time.range.lowerBound.toComponents().year
-            /// end year is included in itteration range
-            let endYear = time.range.upperBound.add(-1 * time.dtSeconds).toComponents().year
-            for year in (startYear..<endYear + 1).clamped(to: directory.yearRange) {
-                let yeartime = TimerangeDt(start: Timestamp(year, 1, 1), to: Timestamp(year + 1, 1, 1), dtSeconds: time.dtSeconds)
-                /// as index
-                let fileTime = yeartime.toIndexTime()
-                guard let offsets = indexTime.intersect(fileTime: fileTime) else {
-                    continue
-                }
-                try await fileSystem.with(directory.year(year)) { omFile in
-                    try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
-                    start = fileTime.upperBound
-                }
-            }
-        }
-        let delta = start - indexTime.lowerBound
-        if start >= indexTime.upperBound {
-            return out
-        }
-        
-        // Rolling files for ensemble data
-        if nMembers > 1 {
-            if try await fileSystem.with(directory.rolling, { omFile in
-                guard let fileTime = omFile.timeRangeDt else {
-                    return true
-                }
-                guard let offsets = indexTime.intersect(fileTime: fileTime.toIndexTime()) else {
-                    return true
-                }
-                try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
-                return true
-            }) == true {
-                return out
-            }
-        }
-        
-        let subring = start ..< indexTime.upperBound
-        for timeChunk in subring.divideRoundedUp(divisor: nTimePerFile).clamped(to: directory.chunkRange) {
-            let fileTime = timeChunk * nTimePerFile ..< (timeChunk + 1) * nTimePerFile
-            guard let offsets = subring.intersect(fileTime: fileTime) else {
-                continue
-            }
-            try await fileSystem.with(directory.chunk(timeChunk)) { omFile in
-                try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: (offsets.file, offsets.array.add(delta)))
-            }
+        let key = OmFileSystemManager.Variable(name: variable.omFileName.file, ensembleMember: time.ensembleMember, previousDay: time.previousDay)
+        try await fileSystem.withChunks(domain: domain, variable: key, time: time.time, chunkLength: nTimePerFile,
+                                        masterTimeRange: masterTimeRange, rolling: nMembers > 1) { omFile, offsets in
+            try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
         }
         return out
     }
