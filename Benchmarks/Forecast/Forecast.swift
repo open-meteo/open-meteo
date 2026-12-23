@@ -68,9 +68,11 @@ let benchmarks: @Sendable () -> Void = {
             let start = try processCycles()
             #endif
             switch workload {
-            case .berlin, .derived: blackHole(try await query.read())
+            case .berlin, .derived, .dni15min: blackHole(try await query.read())
             case .distributed, .nearby: blackHole(try await query.readLocations())
             case .concurrent: blackHole(try await query.readConcurrent())
+            case .daily: blackHole(try await query.readDaily())
+            case .sameChunk: blackHole(try await query.readConcurrentSameChunk())
             case .splitter: blackHole(try await query.readChunks())
             }
             #if os(macOS)
@@ -84,8 +86,9 @@ let benchmarks: @Sendable () -> Void = {
         }
     }
 
-    for inPlace in [false, true] {
-        Benchmark(inPlace ? "Solar.inPlace" : "Solar.interpolate", configuration: configuration) { (benchmark: Benchmark, solar: SolarBenchmark) in
+    for workload in SolarBenchmark.Workload.allCases {
+        Benchmark(workload.rawValue, configuration: configuration) { (benchmark: Benchmark, solar: SolarBenchmark) in
+            let inPlace = workload != .interpolate
             // Restore all missing quarter-hours before timing so no iteration can take the no-gaps fast path.
             var values = inPlace ? solar.gapped() : []
             benchmark.startMeasurement()
@@ -106,7 +109,7 @@ let benchmarks: @Sendable () -> Void = {
             #endif
             benchmark.stopMeasurement()
         } setup: {
-            try SolarBenchmark()
+            try SolarBenchmark(workload: workload)
         }
     }
 }

@@ -23,15 +23,23 @@ The plugin builds in release mode by default. The benchmark needs no server, syn
 | `Forecast.nearby100` | 100 neighbouring IFS cells near Berlin, read sequentially |
 | `Forecast.concurrent32` | 32 independent reader tasks for the first 32 distributed locations |
 | `Forecast.derived` | Berlin plus wind speed, wind direction, apparent temperature, wet-bulb temperature and vapour pressure deficit |
+| `Forecast.daily` | Seven UTC days of Berlin temperature minima, maxima and means plus daily precipitation totals |
+| `Forecast.dni15min` | 96 quarter-hourly values of direct normal irradiance (DNI) for Berlin from three-hourly IFS 0.25° shortwave radiation |
+| `Reader.concurrentSameChunk` | 32 tasks reading the same eight three-hour temperature values from one Berlin chunk with one `GenericReader` per task |
 | `OmFileSplitter.read` | One Berlin temperature series across two files at the native three-hour resolution, without prefetch or derivation |
 | `Solar.interpolate` | Interpolate 24 hourly shortwave radiation averages into 96 quarter-hour values |
 | `Solar.inPlace` | Fill 72 missing quarter-hours in a fresh 96-value buffer using the same 24 hourly averages |
+| `Solar.inPlace1024` | Interpolate 1,024 grid cells in a single call, filling 73,728 missing quarter-hours |
 
-The forecast fixtures use the global IFS grid, OM compression and two files per variable. Only the spatial chunks touched by the queries have payloads. The ten temporary files together take about 123 KiB with the current encoder. Temperature, humidity, both wind components and shortwave radiation follow fixed daily cycles. Setup checks all requested series for finite values and verifies the midnight temperature, humidity and derived dew point. Each forecast creates fresh readers while the file system and OS caches stay warm. HTTP, parameter parsing, DEM elevation lookup and response formatting are excluded.
+The forecast fixtures use the global IFS grid, OM compression and two files per variable and date range (about 147 KiB total). Only the spatial chunks touched by the queries have payloads. The 18 temporary files contain fixed daily cycles of temperature, interval extrema, precipitation, humidity, wind components and shortwave radiation. Setup checks all requested series for finite values and verifies the midnight temperature, humidity and derived dew point. Each forecast creates fresh readers while the file system and OS caches stay warm. HTTP, parameter parsing, DEM elevation lookup and response formatting are excluded.
 
-The solar benchmarks hardcode the 24 hourly shortwave means from `ZensunTests.berlinShortwaveRadiationRoundTrip` for 26 June 2026. Setup checks nighttime and noon values and daily energy before timing. The in-place benchmark restores gaps before timing each iteration. Neither solar benchmark needs files.
+Daily setup verifies each day against 9 °C minimum, 24 °C maximum, 16.25 °C mean and 3 mm precipitation. The same-chunk case checks all 32 results against the native input series. It bypasses the per-request forecast cache so each task reaches the OM reader.
 
-Each case runs ten warm-ups and then up to 10,000 measured iterations or three seconds of sampling. Metrics cover the entire iteration, including all locations in a batch. To run only the two solar cases, append `--filter 'Solar.*'` to the command above.
+`Forecast.dni15min` reads the IFS grid point at 52.5° N, 13.5° E for 26 June 2026 UTC. Its input comes from the Berlin shortwave test reference, aggregated into backward three-hour averages ending at 00, 03, …, 21 UTC. Rounded to IFS storage precision, the values are 0, 0, 151, 567, 831, 725, 340 and 24 W/m². The cycle repeats for interpolation padding. The reader interpolates to 15 minutes and derives direct horizontal radiation and DNI. Each output covers the 15 minutes ending at its timestamp. This case includes OM reads and uses synthetic IFS files.
+
+The solar benchmarks hardcode the 24 hourly shortwave means from `ZensunTests.berlinShortwaveRadiationRoundTrip` for 26 June 2026. Setup checks nighttime and noon values and daily energy before timing. The in-place benchmark restores gaps before timing each iteration. The 32 × 32 tile uses the same hardcoded radiation at each point with 0.01° grid spacing. Setup validates each cell. All solar cases run without files.
+
+Each case runs ten warm-ups and then up to 10,000 measured iterations or three seconds of sampling. Metrics cover the entire iteration, including all locations in a batch. To run only the solar cases, append `--filter 'Solar.*'` to the command above.
 
 Compare median CPU cycles on macOS, instructions where available, CPU time and allocated bytes per iteration. Process counters include other threads. Peak resident memory covers the whole process and can include setup. Use the same hardware and toolchain for comparisons.
 
