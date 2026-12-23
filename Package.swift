@@ -128,7 +128,7 @@ let package = Package(
                 "OmFileIOC",
                 "OmTime"
             ],
-            swiftSettings: cmoFlags
+            swiftSettings: cmoFlags + (enableBenchmarks ? [.define("FORECAST_BENCHMARK")] : [])
         ),
         .target(name: "OmTime", swiftSettings: cmoFlags),
         .target(name: "OmFileIOC"),

@@ -17,6 +17,8 @@ package struct ForecastBenchmarkQuery: Sendable {
         case sameChunk = "Reader.concurrentSameChunk"
         case splitter = "OmFileSplitter.read"
         case cachedLookup = "Filesystem.cachedLookup"
+        case uncachedLookup = "Filesystem.uncachedLookup"
+        case remoteUncachedLookup = "Filesystem.remoteUncachedLookup"
         case remoteCachedLookup = "Filesystem.remoteCachedLookup"
         case concurrentLookup = "Filesystem.concurrentLookup"
         case directoryContents = "Filesystem.directoryContents"
@@ -89,13 +91,15 @@ package struct ForecastBenchmarkQuery: Sendable {
             try Self.writeFixtures(directory: directory, splitter: splitter)
         }
 
-        remote = workload == .remoteCachedLookup ? try await Self.prepareRemote(directory: directory) : nil
-        switch workload {
-        case .remoteCachedLookup:
-            try await remoteCachedLookup()
+        if workload == .remoteCachedLookup || workload == .remoteUncachedLookup {
+            remote = try await Self.prepareRemote(directory: directory)
+            try await remoteLookup()
             return
-        case .cachedLookup:
-            try await cachedLookup()
+        }
+        remote = nil
+        switch workload {
+        case .cachedLookup, .uncachedLookup:
+            try await localLookup()
             return
         case .concurrentLookup:
             try await concurrentLookup()
@@ -227,8 +231,17 @@ package struct ForecastBenchmarkQuery: Sendable {
         guard dimensions == 3 else { throw Failure.missingData(variable.name) }
     }
 
-    package func cachedLookup() async throws {
+    package func localLookup() async throws {
         try await Self.lookup(Self.lookupVariables[0])
+    }
+
+    package func evictReader() async throws {
+        if let remote {
+            guard await remote.file.evictForBenchmark() else { throw Failure.missingReader }
+        } else {
+            let files = try await OmFileSystemManager.instance.files(domain: .ecmwf_ifs025, variable: Self.lookupVariables[0], remote: false)
+            guard let local = files?.chunk(1500)?.local, await local.evictForBenchmark() else { throw Failure.missingReader }
+        }
     }
 
     private static func prepareRemote(directory: String) async throws -> OmRemoteFileWithContext {
@@ -248,7 +261,7 @@ package struct ForecastBenchmarkQuery: Sendable {
         return OmRemoteFileWithContext(file: file, context: context)
     }
 
-    package func remoteCachedLookup() async throws {
+    package func remoteLookup() async throws {
         let dimensions = try await remote?.with { (payload: OmFileLocalRemoteOmReader) in
             payload.reader.getDimensionsCount()
         }

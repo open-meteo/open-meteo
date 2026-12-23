@@ -257,6 +257,15 @@ package actor OmRemoteFile {
         waiters.removeAll()
     }
 
+    #if FORECAST_BENCHMARK
+    /// Drop only the reader. Retiring the file would also invalidate its cached blocks.
+    package func evictForBenchmark() -> Bool {
+        guard case .ready(let revision) = payload else { return false }
+        payload = .none(revision.version)
+        return true
+    }
+    #endif
+
     package func retire() async {
         await retire(failedVersion: nil)
     }

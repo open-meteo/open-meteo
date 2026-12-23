@@ -131,6 +131,14 @@ package actor OmLocalFile {
         cache.withLock { $0.isIdle(at: now) }
     }
 
+    #if FORECAST_BENCHMARK
+    package func evictForBenchmark() -> Bool {
+        guard fd != nil else { return false }
+        releaseIfIdle(now: Timestamp.now().add(OmFileSystemIntervals.releaseIdleFileInterval))
+        return fd == nil
+    }
+    #endif
+
     func releaseIfIdle(now: Timestamp) {
         guard waiters == nil else { return }
         // A read may have arrived since the directory scan. Detach the payload

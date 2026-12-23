@@ -87,6 +87,11 @@ let benchmarks: @Sendable () -> Void = {
             // The smallest Swift Benchmark batch above one is 1,000 operations.
             let batch = workload == .cachedLookup || workload == .remoteCachedLookup || workload == .splitter
             Benchmark(workload.rawValue + pass.suffix, configuration: pass.configuration(batch: batch)) { (benchmark: Benchmark, query: ForecastBenchmarkQuery) in
+                // Unbatched samples reopen one reader. Exclude eviction from both passes.
+                if workload == .uncachedLookup || workload == .remoteUncachedLookup {
+                    try await query.evictReader()
+                    benchmark.startMeasurement()
+                }
                 #if os(macOS)
                 let start = pass == .timing ? try processCycles() : 0
                 #endif
@@ -98,8 +103,8 @@ let benchmarks: @Sendable () -> Void = {
                     case .daily: blackHole(try await query.readDaily())
                     case .sameChunk: blackHole(try await query.readConcurrentSameChunk())
                     case .splitter: blackHole(try await query.readChunks())
-                    case .cachedLookup: try await query.cachedLookup()
-                    case .remoteCachedLookup: try await query.remoteCachedLookup()
+                    case .cachedLookup, .uncachedLookup: try await query.localLookup()
+                    case .remoteCachedLookup, .remoteUncachedLookup: try await query.remoteLookup()
                     case .concurrentLookup: try await query.concurrentLookup()
                     case .directoryContents: blackHole(try await query.directoryContents())
                     }
