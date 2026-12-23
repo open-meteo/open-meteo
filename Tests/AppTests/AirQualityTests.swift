@@ -52,6 +52,14 @@ import Testing
         
         #expect(UnitedStatesAirQuality.indexSo2(so2: 305, so2_24h_mean: 0) == 200)
         #expect(UnitedStatesAirQuality.indexSo2(so2: 355, so2_24h_mean: 0) == 200)
+        // The 24h mean only defines the index from 305 PPB, below that the hourly value is used
+        #expect(UnitedStatesAirQuality.indexSo2(so2: 130, so2_24h_mean: 300) == 125)
+        #expect(UnitedStatesAirQuality.indexSo2(so2: 0, so2_24h_mean: 455) == 250)
+        #expect(UnitedStatesAirQuality.indexSo2(so2: 355, so2_24h_mean: 455) == 250)
+        #expect(UnitedStatesAirQuality.indexSo2(so2: 130, so2_24h_mean: 605) == 300)
+        #expect(UnitedStatesAirQuality.indexSo2(so2: 130, so2_24h_mean: .nan) == 125)
+        #expect(UnitedStatesAirQuality.indexSo2(so2: .nan, so2_24h_mean: 455) == 250)
+        #expect(UnitedStatesAirQuality.indexSo2(so2: .nan, so2_24h_mean: .nan).isNaN)
         
         #expect(UnitedStatesAirQuality.indexPm10(pm10_24h_mean: 40).isApproximatelyEqual(to: 36.363636, absoluteTolerance: 0.001))
         #expect(UnitedStatesAirQuality.indexPm10(pm10_24h_mean: 100).isApproximatelyEqual(to: 72.5, absoluteTolerance: 0.001))
