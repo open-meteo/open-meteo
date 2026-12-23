@@ -134,16 +134,6 @@ extension OpenMeteoFileTree {
         var meta: OmFileEntry<ModelUpdateMetaJson>?
         var grid: OmFileEntry<IconNativeGridPayload>?
 
-        /// Storage can include lat_90.om even though the DEM writer stops at 89.
-        /// Only canonical names map to an integer so distinct S3 keys cannot alias.
-        private static func latitude(_ name: String) -> Int? {
-            guard name.hasSuffix(".om") else { return nil }
-            let digits = name.dropFirst(4).dropLast(3)
-            guard let latitude = Int(digits), (-90...90).contains(latitude),
-                  digits == String(latitude) else { return nil }
-            return latitude
-        }
-
         enum FileKey {
             case meta, grid, latitude(Int), field(StaticOmFile), named(String)
         }
@@ -151,9 +141,15 @@ extension OpenMeteoFileTree {
         func fileKey(_ name: String) -> FileKey? {
             if name == "meta.json" { return .meta }
             if name == "grid.bin" { return .grid }
-            if isDem90 && name.hasPrefix("lat_") { return Self.latitude(name).map(FileKey.latitude) }
-            if let field = StaticOmFile(rawValue: name) { return .field(field) }
             guard name.utf8.count > 3, name.hasSuffix(".om") else { return nil }
+            if isDem90 && name.hasPrefix("lat_") {
+                // Storage can include lat_90.om even though the DEM writer stops at 89.
+                let digits = name.dropFirst(4).dropLast(3)
+                guard let latitude = Int(digits), (-90...90).contains(latitude),
+                      digits == String(latitude) else { return nil }
+                return .latitude(latitude)
+            }
+            if let field = StaticOmFile(rawValue: name) { return .field(field) }
             return .named(String(name.dropLast(3)))
         }
 
@@ -295,12 +291,6 @@ extension OpenMeteoFileTree {
         }
     }
 
-    private static func matchesMetadataStem(_ name: String, stem: String) -> Bool {
-        guard name.hasPrefix(stem) else { return false }
-        let suffix = name.dropFirst(stem.count).dropLast(5)
-        return suffix.isEmpty || (suffix.first == "_" && suffix.count > 1)
-    }
-
     final class SpatialTree: Branch {
         var state: OmDirectoryState
         init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
@@ -312,10 +302,12 @@ extension OpenMeteoFileTree {
         typealias FileKey = String
 
         func fileKey(_ name: String) -> FileKey? {
-            guard name.hasSuffix(".json"),
-                  OpenMeteoFileTree.matchesMetadataStem(name, stem: "latest") ||
-                  OpenMeteoFileTree.matchesMetadataStem(name, stem: "in-progress") else { return nil }
-            return name
+            guard name.hasSuffix(".json") else { return nil }
+            let stem = name.dropLast(5)
+            if stem == "latest" || stem == "in-progress" { return name }
+            if stem.hasPrefix("latest_") && stem.count > "latest_".count { return name }
+            if stem.hasPrefix("in-progress_") && stem.count > "in-progress_".count { return name }
+            return nil
         }
 
         func getFile(for key: FileKey) -> OmFileEntry<Void>? {
@@ -343,7 +335,9 @@ extension OpenMeteoFileTree {
 
         func fileKey(_ name: String) -> FileKey? {
             if let time = Timestep(name) { return .timestep(time) }
-            guard name.hasSuffix(".json"), OpenMeteoFileTree.matchesMetadataStem(name, stem: "meta") else { return nil }
+            guard name.hasSuffix(".json") else { return nil }
+            let stem = name.dropLast(5)
+            guard stem == "meta" || (stem.hasPrefix("meta_") && stem.count > "meta_".count) else { return nil }
             return .meta(name)
         }
 
