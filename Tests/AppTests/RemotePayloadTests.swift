@@ -9,6 +9,12 @@ private enum MetadataTestError: Error { case failed }
 
 private actor PreloadGate {
     private var metadata: (gate: PreloadGate, fails: Bool)?
+    private(set) var cachedOnlyAttempts = 0
+
+    func buildCachedView(missFirst: Bool) throws {
+        cachedOnlyAttempts += 1
+        if missFirst && cachedOnlyAttempts == 1 { throw OmReaderCacheError.cacheMiss }
+    }
 
     func holdMetadata(on gate: PreloadGate, fails: Bool = false) {
         metadata = (gate, fails)
@@ -80,6 +86,7 @@ private struct TestRemotePayload: OmRemotePayload {
     }
 
     func cachedOnly() async throws -> Self {
+        try await gate.buildCachedView(missFirst: version == "\"miss-first\"")
         var copy = self
         copy.cacheOnly = true
         return copy
@@ -103,28 +110,43 @@ private extension OmRemoteFile {
     func hasVersion(eTag: String, contentLength: Int? = nil) -> Bool {
         let version: FileVersion
         switch payload {
-        case .loading(let load):
-            version = load.version
-        case .none(let current), .deleted(let current), .error(_, _, let current):
+        case .loading(let current, _), .none(let current), .deleted(let current), .error(_, _, let current):
             version = current
-        case .ready(let revision), .updatingPreloadBackground(_, let revision):
+        case .ready(let revision), .updatingPreloadBackground(_, let revision, _):
             version = revision.version
         }
         return version.eTag == eTag && (contentLength == nil || version.contentLength == contentLength)
     }
 
-    var waitingReaders: Int {
-        guard case .loading(let load) = payload else { return 0 }
-        return load.waiters.count
-    }
-
     func preloadingPayload() -> ResolvedPayload<TestRemotePayload>? {
-        guard case .updatingPreloadBackground(_, let new) = payload else { return nil }
-        return new.typed(TestRemotePayload.self)
+        guard case .updatingPreloadBackground(_, let new, _) = payload else { return nil }
+        return ResolvedPayload(revision: new)
     }
 }
 
 struct RemotePayloadTests {
+    @Test(arguments: [false, true])
+    func concurrentReadersShareCachedView(missFirst: Bool) async throws {
+        let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
+        let file = OmRemoteFile(directory: "", objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
+        let remote = OmRemoteFileWithContext(file: file, context: context)
+        _ = try await file.resolvePayload(ofType: TestRemotePayload.self, context: context)
+        let version = missFirst ? "\"miss-first\"" : "\"new\""
+        await file.updateFromDirectoryListing(context: context, contentLength: 2, lastModified: Timestamp(1), eTag: version)
+        let new = try #require(await file.preloadingPayload()?.value)
+        await new.gate.waitUntilStarted()
+        if missFirst {
+            let fallback = try await remote.with { (value: TestRemotePayload) in value.version }
+            #expect(fallback == "\"old\"")
+        }
+        try await (0..<16).foreachConcurrent(nConcurrent: 16) { _ in
+            let result = try await remote.with { (value: TestRemotePayload) in value.cacheOnly && value.version == version }
+            #expect(result == true)
+        }
+        #expect(await new.gate.cachedOnlyAttempts == (missFirst ? 2 : 1))
+        await new.gate.finish()
+    }
+
     @Test(arguments: ["hit", "miss", "bothMiss"])
     func triesCachedReplacementBeforeOldPayload(scenario: String) async throws {
         let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
@@ -212,7 +234,7 @@ struct RemotePayloadTests {
         await inFlight.finish()
         #expect(try await read.value == nil)
         #expect(new.value.gate.deletions == 0)
-        #expect(try await file.resolvePayload(ofType: TestRemotePayload.self, context: context, request: .retryInitialization)?.version == new.version)
+        #expect(try await file.resolvePayload(ofType: TestRemotePayload.self, context: context, request: .retryInitialization)?.revision === new.revision)
         await new.value.gate.finish()
     }
 
@@ -229,7 +251,7 @@ struct RemotePayloadTests {
         await file.updateFromDirectoryListing(context: context, contentLength: 2, lastModified: Timestamp(1), eTag: "\"a\"")
         let latest = try #require(await file.preloadingPayload())
         await latest.value.gate.waitUntilStarted()
-        #expect(first.version == latest.version)
+        #expect(first.revision.version == latest.revision.version)
         #expect(first.value.gate !== latest.value.gate)
 
         // A -> B -> A has equal versions but distinct preload owners.
@@ -286,7 +308,7 @@ struct RemotePayloadTests {
         // The superseded preload must not publish while the next metadata build is suspended.
         await first.value.gate.finish()
         let readers = (0..<8).map { _ in
-            Task { try await file.resolvePayload(ofType: TestRemotePayload.self, context: context, request: .retryVersion(first.version)) }
+            Task { try await file.resolvePayload(ofType: TestRemotePayload.self, context: context, request: .retryRevision(first.revision)) }
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while await file.waitingReaders < readers.count {
@@ -381,7 +403,7 @@ struct RemotePayloadTests {
 
         // Cached requests keep using the old version while retries can use the new metadata.
         #expect(try await file.resolvePayload(ofType: TestRemotePayload.self, context: context)?.value.version == "\"old\"")
-        #expect(try await file.resolvePayload(ofType: TestRemotePayload.self, context: context, request: .retryVersion(old.version))?.value.version == version)
+        #expect(try await file.resolvePayload(ofType: TestRemotePayload.self, context: context, request: .retryRevision(old.revision))?.value.version == version)
         await new.gate.finish()
 
         // Failed optional preload must also publish the new payload for on-demand reads.
@@ -420,12 +442,14 @@ struct RemotePayloadTests {
         let context = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
         let file = OmRemoteFile(directory: "", objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
         let remote = OmRemoteFileWithContext(file: file, context: context)
+        let original = try #require(try await remote.with { (payload: TestRemotePayload) in payload.gate })
         let missing: Int? = try await remote.with { (_: TestRemotePayload) in throw CurlError.fileNotFound }
         #expect(missing == nil)
-        #expect(try await file.resolvePayload(ofType: TestRemotePayload.self, context: context) == nil)
+        #expect(try await remote.with { (payload: TestRemotePayload) in payload.version } == nil)
         await file.updateFromDirectoryListing(context: context, contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
-        let restored = try await remote.with { (payload: TestRemotePayload) in payload.version }
-        #expect(restored == "\"old\"")
+        let restored = try #require(try await remote.with { (payload: TestRemotePayload) in payload })
+        #expect(restored.version == "\"old\"")
+        #expect(restored.gate !== original)
     }
 
     @Test func inventoryRemovalNotifiesPayload() async throws {
@@ -539,7 +563,7 @@ struct RemotePayloadTests {
             let file = OmRemoteFile(directory: "", objectName: "test.om", contentLength: 1, lastModified: Timestamp(0), eTag: "\"old\"")
             let old = try #require(await file.resolvePayload(ofType: TestRemotePayload.self, context: context))
             let refreshing = Task {
-                try await file.resolvePayload(ofType: TestRemotePayload.self, context: context, request: .retryVersion(old.version))
+                try await file.resolvePayload(ofType: TestRemotePayload.self, context: context, request: .retryRevision(old.revision))
             }
             await head.waitUntilStarted()
             await file.updateFromDirectoryListing(context: context, contentLength: 3, lastModified: Timestamp(2), eTag: "\"latest\"")
@@ -554,7 +578,7 @@ struct RemotePayloadTests {
             let latest = try #require(await file.preloadingPayload())
             #expect(latest.value.version == "\"latest\"")
             #expect(await file.hasVersion(eTag: "\"latest\""))
-            #expect(latest.version.contentLength == 3)
+            #expect(latest.revision.version.contentLength == 3)
             await latest.value.gate.waitUntilStarted()
             await latest.value.gate.finish()
         } catch {

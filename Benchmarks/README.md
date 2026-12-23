@@ -28,6 +28,7 @@ The plugin builds in release mode by default. The benchmark needs no server, syn
 | `Reader.concurrentSameChunk` | 32 tasks reading the same eight three-hour temperature values from one Berlin chunk with one `GenericReader` per task |
 | `OmFileSplitter.read` | One Berlin temperature series across two files at the native three-hour resolution, without prefetch or derivation |
 | `Filesystem.cachedLookup` | Resolve one cached OM reader for chunk 1500 and check its dimension count |
+| `Filesystem.remoteCachedLookup` | Resolve a ready remote payload and check the OM reader's dimension count |
 | `Filesystem.concurrentLookup` | Run 32 tasks, each resolving a cached reader in a different variable directory |
 | `Filesystem.directoryContents` | List 1,000 local chunk files with cached sizes and modification times |
 | `Solar.interpolate` | Interpolate 24 hourly shortwave radiation averages into 96 quarter-hour values |
@@ -36,7 +37,7 @@ The plugin builds in release mode by default. The benchmark needs no server, syn
 
 The forecast fixtures use the global IFS grid, OM compression and two files per variable and date range (about 147 KiB total). Only the spatial chunks touched by the queries have payloads. The 18 temporary files contain fixed daily cycles of temperature, interval extrema, precipitation, humidity, wind components and shortwave radiation. Setup checks all requested series for finite values and verifies the midnight temperature, humidity and derived dew point. Each forecast creates fresh readers while the file system and OS caches stay warm. HTTP, parameter parsing, DEM elevation lookup and response formatting are excluded.
 
-The filesystem fixtures use hard links to a single temperature file. Each path has its own cache entry. Setup opens the readers or warms the directory metadata before timing. Both lookup cases use the typed variable tree and skip weather data decompression.
+The local filesystem fixtures use hard links to a single temperature file. Each path has its own cache entry. Setup opens the readers or warms the directory metadata before timing. The remote case seeds a temporary 4 MiB block cache with the same file, verifies its contents and opens the remote reader with no endpoints configured. It measures payload resolution alone, excluding directory listings, network access and background preload. All lookup cases skip weather data decompression.
 
 Daily setup verifies each day against 9 °C minimum, 24 °C maximum, 16.25 °C mean and 3 mm precipitation. The same-chunk case checks all 32 results against the native input series. It bypasses the per-request forecast cache so each task reaches the OM reader.
 

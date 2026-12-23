@@ -28,6 +28,9 @@ private let fixturePath: String = {
     unsetenv("DATA_SPATIAL_DIRECTORY")
     unsetenv("REMOTE_DATA_DIRECTORY")
     unsetenv("DATA_READ_BACKEND")
+    setenv("CACHE_FILE", path + "cache.bin", 1)
+    setenv("CACHE_SIZE", "4MB", 1)
+    setenv("BLOCK_SIZE", "64KB", 1)
     atexit {
         do {
             try FileManager.default.removeItem(at: directory)
@@ -82,7 +85,7 @@ let benchmarks: @Sendable () -> Void = {
     for pass in Pass.allCases {
         for workload in ForecastBenchmarkQuery.Workload.allCases {
             // The smallest Swift Benchmark batch above one is 1,000 operations.
-            let batch = workload == .cachedLookup || workload == .splitter
+            let batch = workload == .cachedLookup || workload == .remoteCachedLookup || workload == .splitter
             Benchmark(workload.rawValue + pass.suffix, configuration: pass.configuration(batch: batch)) { (benchmark: Benchmark, query: ForecastBenchmarkQuery) in
                 #if os(macOS)
                 let start = pass == .timing ? try processCycles() : 0
@@ -96,6 +99,7 @@ let benchmarks: @Sendable () -> Void = {
                     case .sameChunk: blackHole(try await query.readConcurrentSameChunk())
                     case .splitter: blackHole(try await query.readChunks())
                     case .cachedLookup: try await query.cachedLookup()
+                    case .remoteCachedLookup: try await query.remoteCachedLookup()
                     case .concurrentLookup: try await query.concurrentLookup()
                     case .directoryContents: blackHole(try await query.directoryContents())
                     }

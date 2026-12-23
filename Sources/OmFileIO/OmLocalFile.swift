@@ -33,23 +33,22 @@ package actor OmLocalFile {
         package var modificationTimestamp: Timestamp { metadata.modificationTimestamp }
     }
 
-    /// Reference to the open-meteo file or json file
-    private var payload: PayloadState = .none
-    // A cache hit updates only the timestamp, avoiding a new existential box for the payload.
-    private var lastRead: UInt32 = 0
+    // Readers retain the payload and refresh its idle deadline in the same critical section.
+    // Only the actor opens descriptors, publishes results and clears the cache.
+    private struct Cache {
+        var result: Result<any OmLocalPayload, Error>?
+        var lastRead: UInt32? // nil when the descriptor is closed
 
-    /// Only allocated on contention. The file actor owns all queue mutations.
-    private final class Waiters {
-        var queue = [CheckedContinuation<OmLocalPayload, Error>]()
+        func isIdle(at now: Timestamp) -> Bool {
+            guard let lastRead else { return false }
+            return Int(lastRead) <= now.timeIntervalSince1970 - OmFileSystemIntervals.releaseIdleFileInterval
+        }
     }
+    private nonisolated let cache: Mutex<Cache>
+    private nonisolated var nowSeconds: UInt32 { UInt32(clamping: Timestamp.now().timeIntervalSince1970) }
 
-    private enum PayloadState {
-        case none
-        case initialising(Waiters?)
-        case ready(OmLocalPayload)
-        case error(Error)
-    }
-    private var nowSeconds: UInt32 { UInt32(clamping: Timestamp.now().timeIntervalSince1970) }
+    /// Non-nil only while one caller is loading. An empty array needs no allocation.
+    private var waiters: [CheckedContinuation<any OmLocalPayload, Error>]?
 
     init(directory: OmLocalDirectory, name: String, inode: UInt64, fd: FileHandle? = nil, metadata: Metadata? = nil) {
         self.directory = directory
@@ -60,6 +59,7 @@ package actor OmLocalFile {
         self.inode = inode
         self.fd = fd
         self.cachedMetadata = Atomic(metadata)
+        self.cache = Mutex(Cache(lastRead: fd == nil ? nil : 0))
     }
 
     /// Retry the operation once on a freshly opened file after ESTALE/EIO. Missing files
@@ -107,13 +107,14 @@ package actor OmLocalFile {
     /// Open the current file by name without a stat call. The listing's inode is only a
     /// cache invalidation hint: a replacement before the first read is read directly.
     func open() throws -> FileHandle {
-        lastRead = nowSeconds
         if let fd {
+            cache.withLock { $0.lastRead = nowSeconds }
             return fd
         }
         let opened = try directory.fd.openRelative(path: name, mode: .fileReadOnly)
         OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
         fd = opened
+        cache.withLock { $0.lastRead = nowSeconds }
         // An earlier metadata-only lookup may describe a file replaced before this open.
         cachedMetadata.store(nil, ordering: .relaxed)
         return opened
@@ -126,61 +127,68 @@ package actor OmLocalFile {
         return OpenedFile(fd: fd, metadata: try getMetadata())
     }
 
-    /// Drop the descriptor and payload of a file not read for `releaseIdleFileInterval`. Requests still reading keep the payload, and with it the descriptor
+    nonisolated func isIdle(at now: Timestamp) -> Bool {
+        cache.withLock { $0.isIdle(at: now) }
+    }
+
     func releaseIfIdle(now: Timestamp) {
-        guard fd != nil, Int(lastRead) <= now.timeIntervalSince1970 - OmFileSystemIntervals.releaseIdleFileInterval else { return }
-        if case .initialising = payload { return }
-        payload = .none
+        guard waiters == nil else { return }
+        // A read may have arrived since the directory scan. Detach the payload
+        // under the lock but let its resources go after unlocking.
+        var retired = Cache()
+        cache.withLock { state in
+            if state.isIdle(at: now) { swap(&state, &retired) }
+        }
+        guard retired.lastRead != nil else { return }
         OmFileSystemMetrics.fileLocalOpen.add(-1, ordering: .relaxed)
         fd = nil
     }
 
-    func getPayload<T: OmLocalPayload>(ofType: T.Type) async throws -> T {
-        switch payload {
-        case .none:
-            // A failed open is not kept as the payload's error, so the next read opens again
-            let opened = try open()
-            self.payload = .initialising(nil)
-            do {
-                let payload = try await T(fd: opened)
-                guard case .initialising(let queued) = self.payload else {
-                    fatalError("State was not .initialising()")
-                }
-                lastRead = nowSeconds
-                self.payload = .ready(payload)
-                queued?.queue.forEach { $0.resume(returning: payload) }
-                return payload
-            } catch {
-                guard case .initialising(let queued) = self.payload else {
-                    fatalError("State was not .initialising()")
-                }
-                lastRead = nowSeconds
-                // Do not cache the cancellation as terminal error.
-                if error is CancellationError {
-                    self.payload = .none
-                } else {
-                    self.payload = .error(error)
-                }
-                queued?.queue.forEach { $0.resume(throwing: error) }
-                throw error
-            }
-        case .initialising(let pending):
-            let waiters = pending ?? Waiters()
-            if pending == nil { payload = .initialising(waiters) }
-            let payload = try await withCheckedThrowingContinuation { waiters.queue.append($0) }
-            guard let payload = payload as? T else {
-                fatalError("Payload was not of correct type \(T.self)")
-            }
+    private nonisolated func cachedPayload() throws -> (any OmLocalPayload)? {
+        try cache.withLock { state in
+            guard let result = state.result else { return nil }
+            let payload = try result.get()
+            state.lastRead = nowSeconds
             return payload
-        case .ready(let payload):
-            guard let payload = payload as? T else {
-                fatalError("Payload was not of correct type \(T.self)")
-            }
-            lastRead = nowSeconds
-            return payload
-        case .error(let error):
-            throw error
         }
+    }
+
+    nonisolated func getPayload<T: OmLocalPayload>(ofType: T.Type) async throws -> T {
+        let value: any OmLocalPayload
+        if let cached = try cachedPayload() {
+            value = cached
+        } else {
+            value = try await loadPayload(ofType: T.self)
+        }
+        guard let payload = value as? T else {
+            fatalError("Payload was not of correct type \(T.self)")
+        }
+        return payload
+    }
+
+    private func loadPayload<T: OmLocalPayload>(ofType: T.Type) async throws -> any OmLocalPayload {
+        // Another caller may have finished while we waited for the actor.
+        if let cached = try cachedPayload() { return cached }
+        if waiters != nil {
+            return try await withCheckedThrowingContinuation { waiters?.append($0) }
+        }
+        // Open failures are transient. Leave the cache empty so the next read retries.
+        let opened = try open()
+        waiters = []
+        let result: Result<any OmLocalPayload, Error>
+        do {
+            result = .success(try await T(fd: opened))
+        } catch {
+            result = .failure(error)
+        }
+        cache.withLock { state in
+            state.lastRead = nowSeconds
+            if case .failure(let error) = result, error is CancellationError { return }
+            state.result = result
+        }
+        waiters?.forEach { $0.resume(with: result) }
+        waiters = nil
+        return try result.get()
     }
 }
 

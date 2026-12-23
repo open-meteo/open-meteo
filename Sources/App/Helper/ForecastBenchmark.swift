@@ -1,4 +1,5 @@
 #if FORECAST_BENCHMARK
+import AsyncHTTPClient
 import Foundation
 import OmFileFormat
 import OmFileIO
@@ -16,6 +17,7 @@ package struct ForecastBenchmarkQuery: Sendable {
         case sameChunk = "Reader.concurrentSameChunk"
         case splitter = "OmFileSplitter.read"
         case cachedLookup = "Filesystem.cachedLookup"
+        case remoteCachedLookup = "Filesystem.remoteCachedLookup"
         case concurrentLookup = "Filesystem.concurrentLookup"
         case directoryContents = "Filesystem.directoryContents"
     }
@@ -43,6 +45,7 @@ package struct ForecastBenchmarkQuery: Sendable {
     private let gridpoint: Int
     private let variables: [ForecastVariable]
     private let locations: [Point]
+    private let remote: OmRemoteFileWithContext?
 
     private static let lookupVariables = (0..<32).map {
         OmFileSystemManager.Variable(name: "benchmark_variable_\($0)", ensembleMember: 0, previousDay: 0)
@@ -86,7 +89,11 @@ package struct ForecastBenchmarkQuery: Sendable {
             try Self.writeFixtures(directory: directory, splitter: splitter)
         }
 
+        remote = workload == .remoteCachedLookup ? try await Self.prepareRemote(directory: directory) : nil
         switch workload {
+        case .remoteCachedLookup:
+            try await remoteCachedLookup()
+            return
         case .cachedLookup:
             try await cachedLookup()
             return
@@ -222,6 +229,30 @@ package struct ForecastBenchmarkQuery: Sendable {
 
     package func cachedLookup() async throws {
         try await Self.lookup(Self.lookupVariables[0])
+    }
+
+    private static func prepareRemote(directory: String) async throws -> OmRemoteFileWithContext {
+        let prefix = "ecmwf_ifs025/temperature_2m/"
+        let name = "chunk_1500.om"
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: directory + prefix + name))
+        // No endpoints or health checks. Populate the real block cache from the local fixture.
+        let context = S3ServerHealth(client: .shared, logger: .init(label: "benchmark"), servers: [], checksHealth: false)
+        let file = OmRemoteFile(directory: "data/" + prefix, objectName: name, contentLength: bytes.count,
+                                lastModified: start, eTag: #""0123456789abcdef0123456789abcdef""#)
+        let backend = await file.makeCachedClient(context: context)
+        let seed = OmReaderBlockCache(backend: DataAsClass(data: bytes), cache: OpenMeteo.dataBlockCache, cacheKey: backend.cacheKey)
+        _ = try await seed.getData(offset: 0, count: bytes.count)
+        guard try seed.cachedOnly().getData(offset: 0, count: bytes.count) == bytes else {
+            throw Failure.missingData(name)
+        }
+        return OmRemoteFileWithContext(file: file, context: context)
+    }
+
+    package func remoteCachedLookup() async throws {
+        let dimensions = try await remote?.with { (payload: OmFileLocalRemoteOmReader) in
+            payload.reader.getDimensionsCount()
+        }
+        guard dimensions == 3 else { throw Failure.missingReader }
     }
 
     package func concurrentLookup() async throws {

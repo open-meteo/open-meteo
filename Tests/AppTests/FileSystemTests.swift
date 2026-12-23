@@ -326,9 +326,12 @@ import OmTime
     }
 
     @Test func openOnFirstReadAndReleaseWhenIdle() async throws {
-        struct Contents: OmLocalPayload {
+        final class Contents: OmLocalPayload {
             let data: Data?
-            init(fd: FileHandle) async throws { data = try fd.readToEnd() }
+            init(fd: FileHandle) async throws {
+                await Task.yield()
+                data = try fd.readToEnd()
+            }
         }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let directoryUrl = root.appendingPathComponent("dwd_icon/static")
@@ -339,14 +342,54 @@ import OmTime
         let file = try #require(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false)?.local)
         #expect(file.metadata == nil)
         #expect(await file.fd == nil)
-        #expect(try await file.getPayload(ofType: Contents.self).data == Data("data".utf8))
+        let idleTime = Timestamp.now().add(OmFileSystemIntervals.releaseIdleFileInterval + 61)
+        #expect(!file.isIdle(at: idleTime))
+        let readers = try await (0..<16).mapConcurrent(nConcurrent: 16) { _ in
+            try await file.getPayload(ofType: Contents.self)
+        }
+        let first = try #require(readers.first)
+        #expect(readers.allSatisfy { $0 === first })
+        #expect(first.data == Data("data".utf8))
         #expect(file.metadata == nil)
         #expect(await file.fd != nil)
         await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.releaseIdleFileInterval - 30))
         #expect(await file.fd != nil)
-        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.releaseIdleFileInterval + 61))
+        #expect(file.isIdle(at: idleTime))
+        await fs.backgroundTaskLocal(now: idleTime)
         #expect(await file.fd == nil)
+        #expect(!file.isIdle(at: idleTime))
         #expect(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false, refresh: false)?.local === file)
+        let reopened = try await file.getPayload(ofType: Contents.self)
+        #expect(reopened !== first)
+        #expect(reopened.data == first.data)
+    }
+
+    @Test func cancelledPayloadRetriesButReadErrorsStayCachedUntilEviction() async throws {
+        enum ReadError: Error { case invalid }
+        struct Contents: OmLocalPayload {
+            init(fd: FileHandle) async throws {
+                switch try fd.read(upToCount: 1)?.first {
+                case 1: throw CancellationError()
+                case 2: throw ReadError.invalid
+                default: break
+                }
+            }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("dwd_icon/static")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = folder.appendingPathComponent("file.om")
+        try Data([1, 2, 3]).write(to: url)
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let file = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
+        await #expect(throws: CancellationError.self) { try await file.getPayload(ofType: Contents.self) }
+        for _ in 0..<2 {
+            await #expect(throws: ReadError.invalid) { try await file.getPayload(ofType: Contents.self) }
+        }
+        await file.releaseIfIdle(now: Timestamp.now().add(OmFileSystemIntervals.releaseIdleFileInterval + 1))
+        try Data([3]).write(to: url)
+        _ = try await file.getPayload(ofType: Contents.self)
     }
 
     @Test func metadataIsLoadedOnlyWhenRequested() async throws {

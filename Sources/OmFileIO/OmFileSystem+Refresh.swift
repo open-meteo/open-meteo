@@ -149,7 +149,9 @@ extension OmFileSystem {
             if checkIdleFiles {
                 node.state.lastRelease = now
                 var candidates = [OmLocalFile]()
-                node.eachFile { if let disk = $0.local { candidates.append(disk) } }
+                node.eachFile { entry in
+                    if let disk = entry.local, disk.isIdle(at: now) { candidates.append(disk) }
+                }
                 for file in candidates { await file.releaseIfIdle(now: now) }
             }
             guard node.state.local === local else { return }
