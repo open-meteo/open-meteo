@@ -75,7 +75,7 @@ import OmTime
             } catch FileHandleError.cannotStatFile(let code, _) {
                 #expect(code == EBADF)
             }
-            #expect(await file.metadata == nil)
+            #expect(file.metadata == nil)
         }
     }
 
@@ -184,7 +184,7 @@ import OmTime
 
         let file = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
         #expect(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local === file)
-        #expect(await file.metadata == nil)
+        #expect(file.metadata == nil)
         #expect(try await file.getMetadata().size == 5)
         #expect(await file.fd == nil)
     }
@@ -227,6 +227,7 @@ import OmTime
         try Data("replacement".utf8).write(to: chunk, options: .atomic)
         await fs.publishedFile(at: "data/dwd_icon/temperature_2m/chunk_1.om")
         let published = try #require(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_1.om", remote: false, refresh: false)?.local)
+        #expect(published.metadata?.size == 11)
         let publishedHandle = try #require(await published.fd)
         #expect(try oldHandle.readToEnd() == Data("old".utf8))
         #expect(try publishedHandle.readToEnd() == Data("replacement".utf8))
@@ -268,7 +269,7 @@ import OmTime
         try FileManager.default.moveFileOverwrite(from: replacementUrl.path, to: fileUrl.path)
 
         let reopened = try #require(try await fs.reopen(old))
-        #expect(await reopened.metadata == nil)
+        #expect(reopened.metadata == nil)
         #expect(try await reopened.fd?.readToEnd() == Data("replacement".utf8))
         #expect(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false)?.local === reopened)
     }
@@ -330,10 +331,10 @@ import OmTime
         try Data("data".utf8).write(to: directoryUrl.appendingPathComponent("chunk_1.om"))
         let fs = try OmFileSystemManager(paths: ["data": root.path])
         let file = try #require(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false)?.local)
-        #expect(await file.metadata == nil)
+        #expect(file.metadata == nil)
         #expect(await file.fd == nil)
         #expect(try await file.getPayload(ofType: Contents.self).data == Data("data".utf8))
-        #expect(await file.metadata == nil)
+        #expect(file.metadata == nil)
         #expect(await file.fd != nil)
         await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.releaseIdleFileInterval - 30))
         #expect(await file.fd != nil)
@@ -351,7 +352,7 @@ import OmTime
         try Data("old".utf8).write(to: fileUrl)
         let fs = try OmFileSystemManager(paths: ["data": root.path])
         let file = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
-        #expect(await file.metadata == nil)
+        #expect(file.metadata == nil)
 
         // Change the same inode after listing: metadata must come from the later lookup.
         try Data("updated contents".utf8).write(to: fileUrl)
@@ -361,6 +362,10 @@ import OmTime
         #expect(metadata.size == 16)
         #expect(metadata.modificationTimestamp == Timestamp(1_700_000_000))
         #expect(await file.fd == nil)
+
+        let listing = try await fs.getDirectoryContents(path: "data/dwd_icon/static/", localOnly: true)
+        #expect(listing.files["file.om"]?.size == 16)
+        #expect(listing.files["file.om"]?.lastModified == Timestamp(1_700_000_000))
 
         // Cached metadata remains available without another path lookup.
         try FileManager.default.removeItem(at: fileUrl)
@@ -378,6 +383,7 @@ import OmTime
         let fs = try OmFileSystemManager(paths: ["data": root.path])
         _ = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
         let unchanged = try #require(try await fs.file(at: "data/dwd_icon/static/unchanged.om", remote: false, refresh: false)?.local)
+        _ = try await unchanged.getMetadata()
         try FileManager.default.removeItem(at: url.appendingPathComponent("removed.om"))
         try Data("replacement".utf8).write(to: url.appendingPathComponent("replaced.om"), options: .atomic)
         let files = try await fs.getDirectoryContents(path: "data/dwd_icon/static/", localOnly: true).files
@@ -403,7 +409,7 @@ import OmTime
         #expect(opened.size == 3)
         #expect(try opened.fd.readToEnd() == Data("old".utf8))
         let replacement = try await file.open()
-        #expect(await file.metadata == nil)
+        #expect(file.metadata == nil)
         #expect(try replacement.readToEnd() == Data("replacement".utf8))
         #expect(try await file.getMetadata().size == 11)
     }

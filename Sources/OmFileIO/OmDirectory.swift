@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import OmTime
 
 /// All mutable directory nodes are confined to the file system actor. A handle pins the
@@ -73,6 +74,59 @@ final class OmRemoteListing {
 
     init() { OmFileSystemMetrics.fileRemoteDirectoriesOpen.add(1, ordering: .relaxed) }
     deinit { OmFileSystemMetrics.fileRemoteDirectoriesOpen.add(-1, ordering: .relaxed) }
+}
+
+extension OmDirectory {
+    nonisolated(nonsending) func contents(localOnly: Bool, logger: Logger) async -> (directories: Set<String>, files: [String: (lastModified: Timestamp, size: Int64)]) {
+        var directories = Set<String>()
+        eachChild { child in
+            if child.state.local != nil || (!localOnly && child.state.remote != nil) {
+                directories.insert(child.state.name)
+            }
+        }
+        var files = [String: (lastModified: Timestamp, size: Int64)]()
+        // Only entries that need an actor call must survive a suspension.
+        var pending = [OmFileEntry<Void>]()
+        eachFile { entry in
+            if let disk = entry.local, let metadata = disk.metadata {
+                files[disk.name] = (metadata.modificationTimestamp, metadata.size)
+            } else if entry.local != nil || (!localOnly && entry.remote != nil) {
+                pending.append(entry)
+            }
+        }
+        files.reserveCapacity(files.count + pending.count)
+        for entry in pending {
+            if let disk = entry.local {
+                do {
+                    if let metadata = try await withRetry(disk, { try await $0.getMetadata() }) {
+                        files[entry.name] = (metadata.modificationTimestamp, metadata.size)
+                        continue
+                    }
+                } catch {
+                    logger.warning("Could not stat \(state.prefix)\(entry.name): \(error)")
+                }
+            }
+            if !localOnly, let cloud = entry.remote {
+                files[entry.name] = await cloud.file.listingMetadata
+            }
+        }
+        return (directories, files)
+    }
+
+    /// A listing already holds its directory. Recheck the current entry here
+    /// after a stale read without walking the tree from the root.
+    nonisolated(nonsending) func withRetry<R>(_ file: OmLocalFile, _ fn: (OmLocalFile) async throws -> R) async throws -> R? {
+        try await file.withRetry(reopen: { try self.reopen(file) }, fn)
+    }
+
+    func reopen(_ stale: OmLocalFile) throws -> OmLocalFile? {
+        guard let key = fileKey(stale.name), var entry = getFile(for: key), let disk = entry.local else { return nil }
+        guard disk === stale else { return disk }
+        let handle = try stale.directory.fd.openRelative(path: stale.name, mode: .fileReadOnly)
+        entry.local = OmLocalFile(directory: stale.directory, name: stale.name, inode: stale.inode, fd: handle)
+        setFile(entry, for: key)
+        return entry.local
+    }
 }
 
 package extension OmDirectory {

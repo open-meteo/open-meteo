@@ -124,16 +124,7 @@ extension OmFileSystem {
 
     func reopen(_ stale: OmLocalFile) async throws -> OmLocalFile? {
         guard let node = try await directory(stale.directory.prefix[...], remote: false, refresh: false) else { return nil }
-        return try reopen(stale, in: node)
-    }
-
-    private func reopen(_ stale: OmLocalFile, in node: some OmDirectory) throws -> OmLocalFile? {
-        guard let key = node.fileKey(stale.name), var entry = node.getFile(for: key), let disk = entry.local else { return nil }
-        guard disk === stale else { return disk }
-        let handle = try stale.directory.fd.openRelative(path: stale.name, mode: .fileReadOnly)
-        entry.local = OmLocalFile(directory: stale.directory, name: stale.name, inode: stale.inode, fd: handle)
-        node.setFile(entry, for: key)
-        return entry.local
+        return try node.reopen(stale)
     }
 
     package func backgroundTaskLocal(now: Timestamp = .now()) async {

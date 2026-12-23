@@ -21,14 +21,14 @@ import Testing
                 try await $0.reader.read()
             }
             #expect(values == [1, 2, 3, 4])
-            #expect(await entry.metadata == nil)
+            #expect(entry.metadata == nil)
         }
         let reopened = try #require(try await fs.reopen(entry))
         let values = try await fs.with(OmFileEntry<OmFileLocalRemoteOmReader>(local: reopened, remote: nil)) {
             try await $0.reader.read()
         }
         #expect(values == [1, 2, 3, 4])
-        #expect(await reopened.metadata == nil)
+        #expect(reopened.metadata == nil)
     }
 
     @Test func boundingBoxUsesCanonicalIDs() throws {

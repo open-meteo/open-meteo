@@ -1,6 +1,7 @@
 import Foundation
 import OmFileFormat
 import OmTime
+import Synchronization
 
 /// File needs to be in sync with size and modification timestamp.
 package actor OmLocalFile {
@@ -11,16 +12,17 @@ package actor OmLocalFile {
     /// The open descriptor. A listed file holds none until it is first read
     private(set) var fd: FileHandle?
     nonisolated let inode: UInt64 // Last directory-entry inode, used to invalidate the cache during scans
-    private(set) var metadata: Metadata?
+
+    /// The actor writes both values together. Listings need only this snapshot,
+    /// so a relaxed load never has to synchronize access to the descriptor.
+    private nonisolated let cachedMetadata: Atomic<Metadata?>
+    nonisolated var metadata: Metadata? {
+        cachedMetadata.load(ordering: .relaxed)
+    }
 
     struct Metadata: Sendable {
         let size: Int64
         let modificationTimestamp: Timestamp
-
-        init(info: stat) {
-            size = Int64(info.st_size)
-            modificationTimestamp = info.modificationTimestamp
-        }
     }
 
     /// Retains the descriptor and the metadata of that same opened file.
@@ -56,27 +58,43 @@ package actor OmLocalFile {
         }
         self.inode = inode
         self.fd = fd
-        self.metadata = metadata
+        self.cachedMetadata = Atomic(metadata)
         payload = .none(lastRead: 0)
+    }
+
+    /// Retry the operation once on a freshly opened file after ESTALE/EIO. Missing files
+    /// return nil so the caller can try remote storage; other errors propagate.
+    /// The callback may run twice. Use it to prepare a stream, never to write its body.
+    nonisolated(nonsending) func withRetry<R>(reopen: () async throws -> OmLocalFile?, _ fn: (OmLocalFile) async throws -> R) async throws -> R? {
+        do {
+            do {
+                return try await fn(self)
+            } catch where error.isStaleFileRead {
+                guard let fresh = try await reopen() else { return nil }
+                return try await fn(fresh)
+            }
+        } catch FileSystemCacheError.cannotOpenFile(_, ENOENT, _) {
+            return nil
+        }
     }
 
     /// Metadata-only lookups do not open or retain a file descriptor.
     func getMetadata() throws -> Metadata {
         if let metadata { return metadata }
+        let metadata: Metadata
         if let fd {
-            let metadata = Metadata(info: try fd.fileStats())
-            self.metadata = metadata
-            return metadata
+            metadata = Metadata(info: try fd.fileStats())
+        } else {
+            guard let info = directory.fd.fileStats(at: name) else {
+                let code = errno
+                throw FileSystemCacheError.cannotOpenFile(name: name, errno: code, error: String(cString: strerror(code)))
+            }
+            guard UInt64(info.st_ino) == inode else {
+                throw OmFileFormatSwiftError.cannotReadFile(errno: ESTALE, error: "\(name) was replaced after it was listed")
+            }
+            metadata = Metadata(info: info)
         }
-        guard let info = directory.fd.fileStats(at: name) else {
-            let code = errno
-            throw FileSystemCacheError.cannotOpenFile(name: name, errno: code, error: String(cString: strerror(code)))
-        }
-        guard UInt64(info.st_ino) == inode else {
-            throw OmFileFormatSwiftError.cannotReadFile(errno: ESTALE, error: "\(name) was replaced after it was listed")
-        }
-        let metadata = Metadata(info: info)
-        self.metadata = metadata
+        cachedMetadata.store(metadata, ordering: .relaxed)
         return metadata
     }
 
@@ -102,7 +120,7 @@ package actor OmLocalFile {
         OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
         fd = opened
         // An earlier metadata-only lookup may describe a file replaced before this open.
-        metadata = nil
+        cachedMetadata.store(nil, ordering: .relaxed)
         return opened
     }
 
@@ -173,5 +191,32 @@ package actor OmLocalFile {
         case .error(let error, _):
             throw error
         }
+    }
+}
+
+extension OmLocalFile.Metadata: AtomicOptionalRepresentable {
+    init(info: stat) {
+        size = Int64(info.st_size)
+        modificationTimestamp = info.modificationTimestamp
+    }
+
+    static func encodeAtomicRepresentation(_ value: consuming Self) -> WordPair.AtomicRepresentation {
+        WordPair.encodeAtomicRepresentation(WordPair(first: UInt(bitPattern: Int(value.size)),
+                                                     second: UInt(bitPattern: value.modificationTimestamp.timeIntervalSince1970)))
+    }
+
+    static func decodeAtomicRepresentation(_ storage: consuming WordPair.AtomicRepresentation) -> Self {
+        let words = WordPair.decodeAtomicRepresentation(storage)
+        return Self(size: Int64(Int(bitPattern: words.first)), modificationTimestamp: Timestamp(Int(bitPattern: words.second)))
+    }
+
+    // Regular file sizes are nonnegative, so -1 can represent an empty cache.
+    static func encodeAtomicOptionalRepresentation(_ value: consuming Self?) -> WordPair.AtomicRepresentation {
+        encodeAtomicRepresentation(value ?? Self(size: -1, modificationTimestamp: Timestamp(0)))
+    }
+
+    static func decodeAtomicOptionalRepresentation(_ storage: consuming WordPair.AtomicRepresentation) -> Self? {
+        let value = decodeAtomicRepresentation(storage)
+        return value.size == -1 ? nil : value
     }
 }

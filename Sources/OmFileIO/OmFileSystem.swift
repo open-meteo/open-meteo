@@ -119,21 +119,9 @@ package actor OmFileSystem<Root: OmDirectory> {
         return try await directory(path[..<start], remote: remote, refresh: refresh)?.getFile(String(path[start...]))
     }
 
-    /// Retry the operation once on a freshly opened file after ESTALE/EIO. Missing files
-    /// return nil so the caller can try remote storage; other errors propagate.
-    /// The callback may run twice. Use it to prepare a stream, never to write its body.
     nonisolated(nonsending) func withRetry<R>(_ file: OmLocalFile?, _ fn: (OmLocalFile) async throws -> R) async throws -> R? {
         guard let file else { return nil }
-        do {
-            do {
-                return try await fn(file)
-            } catch where error.isStaleFileRead {
-                guard let fresh = try await reopen(file) else { return nil }
-                return try await fn(fresh)
-            }
-        } catch FileSystemCacheError.cannotOpenFile(_, ENOENT, _) {
-            return nil
-        }
+        return try await file.withRetry(reopen: { try await self.reopen(file) }, fn)
     }
 
     package nonisolated func with<Payload: OmFilePayload, R>(_ entry: OmFileEntry<Payload>?, localOnly: Bool = false, _ fn: (Payload) async throws -> R) async throws -> R? {
@@ -167,32 +155,7 @@ package actor OmFileSystem<Root: OmDirectory> {
 
     package func getDirectoryContents(path: String, localOnly: Bool) async throws -> (directories: Set<String>, files: [String: (lastModified: Timestamp, size: Int64)]) {
         guard let node = try await directory(path[...], remote: !localOnly) else { return ([], [:]) }
-        var directories = Set<String>()
-        node.eachChild { child in
-            if child.state.local != nil || (!localOnly && child.state.remote != nil) {
-                directories.insert(child.state.name)
-            }
-        }
-        // Pin only this response's candidates while metadata reads suspend.
-        var entries = [OmFileEntry<Void>]()
-        node.eachFile { entries.append($0) }
-        var files = [String: (lastModified: Timestamp, size: Int64)](minimumCapacity: entries.count)
-        for entry in entries {
-            if let disk = entry.local {
-                do {
-                    if let metadata = try await withRetry(disk, { try await $0.getMetadata() }) {
-                        files[entry.name] = (metadata.modificationTimestamp, metadata.size)
-                        continue
-                    }
-                } catch {
-                    logger.warning("Could not stat \(path)\(entry.name): \(error)")
-                }
-            }
-            if !localOnly, let cloud = entry.remote {
-                files[entry.name] = await cloud.file.listingMetadata
-            }
-        }
-        return (directories, files)
+        return await node.contents(localOnly: localOnly, logger: logger)
     }
 
     package nonisolated func with<R, Key: OmFileManagable>(file: Key, fn: (Key.Payload) async throws -> R) async throws -> R? {
