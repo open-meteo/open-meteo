@@ -65,6 +65,8 @@ package actor OmLocalFile {
     /// Retry the operation once on a freshly opened file after ESTALE/EIO. Missing files
     /// return nil so the caller can try remote storage; other errors propagate.
     /// The callback may run twice. Use it to prepare a stream, never to write its body.
+    // Let the caller invoke the read callback directly on the common success path.
+    @inline(__always)
     nonisolated(nonsending) func withRetry<R>(reopen: () async throws -> OmLocalFile?, _ fn: (OmLocalFile) async throws -> R) async throws -> R? {
         do {
             do {
@@ -107,14 +109,16 @@ package actor OmLocalFile {
     /// Open the current file by name without a stat call. The listing's inode is only a
     /// cache invalidation hint: a replacement before the first read is read directly.
     func open() throws -> FileHandle {
-        if let fd {
-            cache.withLock { $0.lastRead = nowSeconds }
-            return fd
-        }
+        let opened = try openDescriptor()
+        cache.withLock { $0.lastRead = nowSeconds }
+        return opened
+    }
+
+    private func openDescriptor() throws -> FileHandle {
+        if let fd { return fd }
         let opened = try directory.fd.openRelative(path: name, mode: .fileReadOnly)
         OmFileSystemMetrics.fileLocalOpen.add(1, ordering: .relaxed)
         fd = opened
-        cache.withLock { $0.lastRead = nowSeconds }
         // An earlier metadata-only lookup may describe a file replaced before this open.
         cachedMetadata.store(nil, ordering: .relaxed)
         return opened
@@ -161,6 +165,8 @@ package actor OmLocalFile {
         }
     }
 
+    // Inline the synchronous cache hit into the retry callback. Only misses enter the actor.
+    @inline(__always)
     nonisolated func getPayload<T: OmLocalPayload>(ofType: T.Type) async throws -> T {
         let value: any OmLocalPayload
         if let cached = try cachedPayload() {
@@ -181,7 +187,8 @@ package actor OmLocalFile {
             return try await withCheckedThrowingContinuation { waiters?.append($0) }
         }
         // Open failures are transient. Leave the cache empty so the next read retries.
-        let opened = try open()
+        // Waiters prevent eviction until the result and its idle deadline are published together.
+        let opened = try openDescriptor()
         waiters = []
         let result: Result<any OmLocalPayload, Error>
         do {

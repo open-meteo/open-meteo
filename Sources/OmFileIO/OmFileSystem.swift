@@ -107,6 +107,8 @@ package actor OmFileSystem<Root: OmDirectory> {
         return try await directory(path[..<start], remote: remote, refresh: refresh)?.getFile(String(path[start...]))
     }
 
+    // Avoid a forwarding async frame on every local read.
+    @inline(__always)
     nonisolated(nonsending) func withRetry<R>(_ file: OmLocalFile?, _ fn: (OmLocalFile) async throws -> R) async throws -> R? {
         guard let file else { return nil }
         return try await file.withRetry(reopen: { try await self.reopen(file) }, fn)
