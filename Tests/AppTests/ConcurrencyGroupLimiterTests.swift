@@ -10,19 +10,25 @@ import Synchronization
         // Fill up to the soft limit
         try await limiter.wait(slot: 7, maxConcurrent: 1, maxConcurrentHard: 3)
 
-        // This request should queue because count (1) >= maxConcurrent (1)
-        let waiterTask = Task<Void, any Error> {
+        let resumed = Mutex([Int]())
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let waiterTask = Task {
             try await limiter.wait(slot: 7, maxConcurrent: 1, maxConcurrentHard: 3)
+            resumed.withLock { $0.append(1) }
         }
-        
-        // This request should queue because count (1) >= maxConcurrent (1)
-        let waiterTask2 = Task<Void, any Error> {
+        while await limiter.stats().queued_requests < 1 {
+            try #require(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+        let waiterTask2 = Task {
             try await limiter.wait(slot: 7, maxConcurrent: 1, maxConcurrentHard: 3)
+            resumed.withLock { $0.append(2) }
         }
-        
-        // Give the waiter task time to enqueue
-        try await Task.sleep(nanoseconds: 10_000_000)
-        
+        while await limiter.stats().queued_requests < 2 {
+            try #require(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+
         await #expect(throws: RateLimitError.tooManyConcurrentRequests) {
             try await limiter.wait(slot: 7, maxConcurrent: 1, maxConcurrentHard: 3)
         }
@@ -31,10 +37,13 @@ import Synchronization
         #expect(s.total_running == 3)
         #expect(s.queued_requests == 2)
 
-        // Releasing the first slot should unblock the waiter;
-        // awaiting the task proves it actually ran.
         await limiter.release(slot: 7)
-        
+        while resumed.withLock({ $0.isEmpty }) {
+            try #require(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+        #expect(resumed.withLock { $0 } == [1])
+
         let s2 = await limiter.stats()
         #expect(s2.queued_requests == 1)
         #expect(s2.total_running == 2)

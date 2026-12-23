@@ -103,12 +103,19 @@ private extension OmRemoteFile {
     func hasVersion(eTag: String, contentLength: Int? = nil) -> Bool {
         let version: FileVersion
         switch payload {
-        case .none(let current), .loading(let current, _, _), .deleted(let current), .error(_, _, let current):
+        case .loading(let load):
+            version = load.version
+        case .none(let current), .deleted(let current), .error(_, _, let current):
             version = current
         case .ready(let revision), .updatingPreloadBackground(_, let revision):
             version = revision.version
         }
         return version.eTag == eTag && (contentLength == nil || version.contentLength == contentLength)
+    }
+
+    var waitingReaders: Int {
+        guard case .loading(let load) = payload else { return 0 }
+        return load.waiters.count
     }
 
     func preloadingPayload() -> ResolvedPayload<TestRemotePayload>? {
@@ -278,16 +285,30 @@ struct RemotePayloadTests {
         await metadata.waitUntilStarted()
         // The superseded preload must not publish while the next metadata build is suspended.
         await first.value.gate.finish()
-        let reader = Task {
-            try await file.resolvePayload(ofType: TestRemotePayload.self, context: context, request: .retryVersion(first.version))
+        let readers = (0..<8).map { _ in
+            Task { try await file.resolvePayload(ofType: TestRemotePayload.self, context: context, request: .retryVersion(first.version)) }
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while await file.waitingReaders < readers.count {
+            try #require(ContinuousClock.now < deadline)
+            await Task.yield()
         }
         await file.updateFromDirectoryListing(context: context, contentLength: 4, lastModified: Timestamp(3), eTag: "\"latest\"")
         #expect(await file.hasVersion(eTag: "\"second\""))
         await metadata.finish()
         await updating.value
-        if let loaded = try? await reader.value {
-            await loaded.value.gate.waitUntilStarted()
-            await loaded.value.gate.finish()
+        for reader in readers {
+            do {
+                let loaded = try await reader.value
+                #expect(!metadataFails)
+                #expect(loaded?.value.version == "\"second\"")
+            } catch MetadataTestError.failed {
+                #expect(metadataFails)
+            }
+        }
+        if let replacement = await file.preloadingPayload() {
+            await replacement.value.gate.waitUntilStarted()
+            await replacement.value.gate.finish()
         }
         #expect(await file.hasVersion(eTag: "\"second\""))
         await file.updateFromDirectoryListing(context: context, contentLength: 4, lastModified: Timestamp(3), eTag: "\"latest\"")

@@ -79,6 +79,7 @@ let package = Package(
                 .product(name: "SwiftZarr", package: "swift-zarr"),
                 .product(name: "Vapor", package: "vapor"),
                 .product(name: "Atomics", package: "swift-atomics"),
+                .product(name: "Collections", package: "swift-collections"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "OpenMeteoSdk", package: "sdk"),
                 .product(name: "SwiftNetCDF", package: "SwiftNetCDF"),

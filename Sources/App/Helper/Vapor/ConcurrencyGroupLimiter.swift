@@ -1,3 +1,5 @@
+import Collections
+
 /**
  Limit concurrency in different slots
  */
@@ -6,7 +8,7 @@ actor ConcurrencyGroupLimiter {
     
     /// Number of running per slot
     private var counts: [Int: Int] = [:]
-    private var waiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    private var waiters: [Int: Deque<CheckedContinuation<Void, Never>>] = [:]
     
     func stats() -> (monitored_ips: Int, total_running: Int, queued_requests: Int) {
         (counts.count, counts.reduce(0, { $0 + $1.value }), waiters.reduce(0, { $0 + $1.value.count }))
@@ -47,7 +49,7 @@ actor ConcurrencyGroupLimiter {
             return
         }
         counts[slot] = count - 1
-        guard let cont = waiters[slot]?.removeFirst() else {
+        guard let cont = waiters[slot]?.popFirst() else {
             return // no other requests are queued
         }
         if waiters[slot]?.isEmpty == true {

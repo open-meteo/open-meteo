@@ -34,10 +34,15 @@ package actor OmLocalFile {
     /// Reference to the open-meteo file or json file
     private var payload: PayloadState
 
+    /// Only allocated on contention. The file actor owns all queue mutations.
+    private final class Waiters {
+        var queue = [CheckedContinuation<OmLocalPayload, Error>]()
+    }
+
     private enum PayloadState {
         /// `lastRead` is in seconds since 1970, kept in the payload's spare bytes, for releasing idle files
         case none(lastRead: UInt32)
-        case initialising([CheckedContinuation<OmLocalPayload, any Error>])
+        case initialising(Waiters?)
         case ready(OmLocalPayload, lastRead: UInt32)
         case error(Error, lastRead: UInt32)
     }
@@ -129,16 +134,14 @@ package actor OmLocalFile {
         case .none:
             // A failed open is not kept as the payload's error, so the next read opens again
             let opened = try open()
-            self.payload = .initialising([])
+            self.payload = .initialising(nil)
             do {
                 let payload = try await T(fd: opened)
                 guard case .initialising(let queued) = self.payload else {
                     fatalError("State was not .initialising()")
                 }
                 self.payload = .ready(payload, lastRead: nowSeconds)
-                queued.forEach {
-                    $0.resume(with: .success(payload))
-                }
+                queued?.queue.forEach { $0.resume(returning: payload) }
                 return payload
             } catch {
                 guard case .initialising(let queued) = self.payload else {
@@ -150,15 +153,13 @@ package actor OmLocalFile {
                 } else {
                     self.payload = .error(error, lastRead: nowSeconds)
                 }
-                queued.forEach({
-                    $0.resume(throwing: error)
-                })
+                queued?.queue.forEach { $0.resume(throwing: error) }
                 throw error
             }
-        case .initialising(let queue):
-            let payload = try await withCheckedThrowingContinuation { continuation in
-                self.payload = .initialising(queue + [continuation])
-            }
+        case .initialising(let pending):
+            let waiters = pending ?? Waiters()
+            if pending == nil { payload = .initialising(waiters) }
+            let payload = try await withCheckedThrowingContinuation { waiters.queue.append($0) }
             guard let payload = payload as? T else {
                 fatalError("Payload was not of correct type \(T.self)")
             }

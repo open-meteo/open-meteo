@@ -42,8 +42,13 @@ extension IconNativeDomain {
 }
 
 actor IconNativeDomainCache {
+    /// The cache actor appends in place while the shared grid loads.
+    private final class Waiters {
+        var queue = [CheckedContinuation<IconNativeDomain, Error>]()
+    }
+
     private enum State {
-        case loading([CheckedContinuation<IconNativeDomain, any Error>])
+        case loading(Waiters)
         case loaded(IconNativeDomain)
         case error(any Error)
     }
@@ -55,37 +60,29 @@ actor IconNativeDomainCache {
         switch cache[resourceDefinition] {
         case .loaded(let domain):
             return IconNativeDomain(definition: definition, nativeGrid: domain.nativeGrid)
-        case .loading(var continuations):
-            let domain = try await withCheckedThrowingContinuation { continuation in
-                continuations.append(continuation)
-                cache[resourceDefinition] = .loading(continuations)
-            }
+        case .loading(let waiters):
+            let domain = try await withCheckedThrowingContinuation { waiters.queue.append($0) }
             return IconNativeDomain(definition: definition, nativeGrid: domain.nativeGrid)
         case .error(let error):
             throw error
         case nil:
-            cache[resourceDefinition] = .loading([])
+            break
         }
+
+        let waiters = Waiters()
+        cache[resourceDefinition] = .loading(waiters)
         do {
             let domain = try await IconNativeDomain(definition: resourceDefinition)
-            guard case .loading(let continuations) = cache.removeValue(forKey: resourceDefinition) else {
-                fatalError("Expected loading state")
-            }
-
             cache[resourceDefinition] = .loaded(domain)
-           
-            for continuation in continuations {
+            for continuation in waiters.queue {
                 continuation.resume(returning: domain)
             }
             return IconNativeDomain(definition: definition, nativeGrid: domain.nativeGrid)
         } catch {
-            guard case .loading(let continuations) = cache.removeValue(forKey: resourceDefinition) else {
-                fatalError("Expected loading state")
-            }
-            for continuation in continuations {
+            cache[resourceDefinition] = .error(error)
+            for continuation in waiters.queue {
                 continuation.resume(throwing: error)
             }
-            cache[resourceDefinition] = .error(error)
             throw error
         }
     }
