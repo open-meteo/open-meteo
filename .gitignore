@@ -1,5 +1,6 @@
 Packages
 .build
+.benchmarkBaselines/
 xcuserdata
 *.xcodeproj
 DerivedData/

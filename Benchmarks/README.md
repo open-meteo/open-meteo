@@ -56,6 +56,8 @@ Add the `benchmark` label to a pull request to run **Forecast benchmark**. Subse
 
 The job measures the base and candidate sequentially on the same Linux runner. The Actions job summary shows the comparison. Baselines last only for that job.
 
+For pull requests from this repository, CI updates one benchmark comment with the median percentage changes and a link to the full report, even when a regression fails the check. Negative percentages indicate lower cost. A dash means the metric was unavailable. Fork PRs, Dependabot runs and manual runs use the Actions summary only.
+
 | Median per iteration | Allowed increase |
 |---|---:|
 | Instructions, when available | 3% |
