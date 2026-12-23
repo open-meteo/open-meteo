@@ -474,7 +474,7 @@ struct LocalFileFallbackTests {
         try FileManager.default.moveItem(at: variable, to: model.appendingPathComponent("old"))
         try FileManager.default.createDirectory(at: variable, withIntermediateDirectories: false)
         try FileManager.default.copyItem(atPath: first.path, toPath: chunk.path)
-        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemManager.revalidateBackgroundInterval + 1))
+        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1))
         let replaced = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: time, fileSystem: fs)
         #expect(replaced.prefix(4) == [1, 2, 3, 4])
     }
@@ -610,9 +610,9 @@ struct LocalFileFallbackTests {
         }
     }
 
-    private func makeSeries(fs: OmFileSystemManager, remoteNames: [String]) async throws -> OmFileSystemManager.VariableFiles<TestPayload> {
+    private func makeSeries(fs: OmFileSystemManager, remoteNames: [String]) async throws -> OpenMeteoFileTree.VariableFiles<TestPayload> {
         let server = S3ServerHealth(client: .shared, logger: .init(label: "series-fallback-test"), servers: [], checksHealth: false)
-        let node = OmFileSystemManager.Series<TestPayload>(prefix: "")
+        let node = OpenMeteoFileTree.Series<TestPayload>(prefix: "")
         for name in remoteNames {
             let remote = OmRemoteFile(directory: "", objectName: name, contentLength: 5, lastModified: .init(0), eTag: "\"test\"")
             let disk = try await fs.file(at: "data/dwd_icon/temperature_2m/" + name, remote: false)?.local

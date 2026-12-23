@@ -2,92 +2,72 @@ import Foundation
 import OmFileIO
 import OmTime
 
-extension OmFileSystemManager {
-    /// All mutable directory nodes are confined to this actor. A handle pins the
-    /// original descriptor for in-flight reads without retaining the inventory.
-    final class LocalDirectory: Sendable {
-        let fd: FileHandle?
-        let inode: UInt64
-        let reopenFile: @Sendable (LocalFile) async throws -> LocalFile?
+/// Local and S3 files share the Open-Meteo hierarchy. Available files vary by model and upload settings.
+///
+/// ```text
+/// data/<model>/
+/// ├── static/
+/// │   ├── meta.json
+/// │   ├── HSURF.om, soil_type.om
+/// │   ├── coordinates.om, nn_weights.om, grid.bin
+/// │   ├── lat_<latitude>.om               copernicus_dem90, integers from -90 to 89
+/// │   └── <name>.om                       other model-specific fields
+/// └── <variable>[_previous_day<N>][_member<NN>]/
+///     ├── chunk_<index>.om
+///     ├── year_<year>.om
+///     ├── master_0.om
+///     ├── rolling.om
+///     └── linear_bias_seasonal.om
+///
+/// data_run/<model>/
+/// ├── latest.json
+/// └── YYYY/MM/DD/HHmmZ/
+///     ├── meta.json
+///     └── <variable>.om                   one variable across the forecast horizon
+///
+/// data_spatial/<model>/
+/// ├── latest<suffix>.json
+/// ├── in-progress<suffix>.json
+/// └── YYYY/MM/DD/HHmmZ/
+///     ├── meta<suffix>.json
+///     └── <validTime><suffix>.om          multiple variables at one valid time
+/// ```
+///
+/// In `data/`, brackets mark optional directory suffixes. Zero values are omitted.
+/// For example, `temperature_2m_previous_day1_member05/` selects day 1 and member 5.
+///
+/// The dated directories identify the UTC run, e.g. `2026/08/30/1200Z/`. Spatial filenames
+/// use `YYYY-MM-DDTHHmm` for the valid time. The suffix is empty or `_<realm>` for both
+/// OM and JSON files. For example, `2026-08-30T1300.om` and `2026-08-30T1300_model-levels.om`
+/// share the same run directory alongside `meta.json` and `meta_model-levels.json`.
+///
+/// TODO:
+/// - Variables should be mapped to an enum with a combination of `ForecastSurfaceVariable`, `ForecastVariableWeekly` and `ForecastVariableMonthly`. However, first the API middleware needs to be rebuild and additional cases for files like `river_discharge_member05.om` added (or glofas needs to be rewritten).
+final class OpenMeteoFileTree: OmDirectory {
+    var state: OmDirectoryState
+    init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
-        init(fd: FileHandle?, inode: UInt64, reopen: @escaping @Sendable (LocalFile) async throws -> LocalFile?) {
-            self.fd = fd
-            self.inode = inode
-            self.reopenFile = reopen
-            if fd != nil { OmFileSystemMetrics.fileLocalDirectoriesOpen.add(1, ordering: .relaxed) }
-        }
+    let data = KeyedDirectory<DomainRegistry, DataTree>(prefix: "data/")
+    let dataRun = KeyedDirectory<DomainRegistry, RunTree>(prefix: "data_run/")
+    let dataSpatial = KeyedDirectory<DomainRegistry, SpatialTree>(prefix: "data_spatial/")
 
-        deinit {
-            if fd != nil { OmFileSystemMetrics.fileLocalDirectoriesOpen.add(-1, ordering: .relaxed) }
+    func child(_ name: String, create: Bool) -> (any OmDirectory)? {
+        switch name {
+        case "data": return data
+        case "data_run": return dataRun
+        case "data_spatial": return dataSpatial
+        default: return nil
         }
     }
 
-    /// A payload type describes the contents. Listing a directory does not load them.
-    struct File<Payload>: Sendable {
-        var local: (file: LocalFile, directory: LocalDirectory)?
-        var remote: OmRemoteFileWithContext?
-
-        var name: String { local?.file.name ?? remote?.file.objectName ?? "" }
-
-        func typed<T>() -> File<T> { File<T>(local: local, remote: remote) }
-
-        func withLocal<R>(_ fn: (Payload) async throws -> R) async throws -> R? where Payload: OmFilePayload {
-            guard let local else { return nil }
-            return try await local.file.withRetry(in: local.directory) { file in
-                try await fn(file.getPayload(ofType: Payload.self, in: local.directory))
-            }
-        }
-
-        func with<R>(_ fn: (Payload) async throws -> R) async throws -> R? where Payload: OmFilePayload {
-            if let result = try await withLocal(fn) { return result }
-            return try await remote?.with(fn: fn)
-        }
+    func eachChild(_ visit: (any OmDirectory) -> Void) {
+        if data.state.present { visit(data) }
+        if dataRun.state.present { visit(dataRun) }
+        if dataSpatial.state.present { visit(dataSpatial) }
     }
+}
 
-    /// Nodes retain their identity across asynchronous listings. Each layout
-    /// owns its typed entries and shares the same traversal API with path lookups.
-    protocol Directory: AnyObject {
-        init(prefix: String)
-        var state: DirectoryState { get set }
-        func child(_ name: String, create: Bool) -> (any Directory)?
-        func eachChild(_ visit: (any Directory) -> Void)
-        func prune()
-        func acceptsFile(_ name: String) -> Bool
-        func getFile(_ name: String) -> File<Void>?
-        func setFile(_ file: File<Void>?, named name: String)
-        func eachFile(_ visit: (File<Void>) -> Void)
-        func finishChanges()
-    }
-
-    /// Refresh state shared by all typed directory layouts.
-    struct DirectoryState {
-        let prefix: String
-        let name: String
-        var local: LocalDirectory?
-        var lastScan: Timestamp?
-        var lastLocalAccess: Timestamp?
-        var lastRelease = Timestamp(0)
-        var remote: RemoteListing?
-
-        init(prefix: String) {
-            self.prefix = prefix
-            let path = prefix.dropLast()
-            self.name = String(path.suffix(from: path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex))
-        }
-
-        var present: Bool { local != nil || remote != nil }
-    }
-
-    /// Replacing this state detaches an in-flight listing from its old S3 prefix.
-    final class RemoteListing {
-        var lastValidated: Timestamp?
-        var lastAccess: Timestamp?
-        var waiters: [CheckedContinuation<Void, Error>]?
-
-        init() { OmFileSystemMetrics.fileRemoteDirectoriesOpen.add(1, ordering: .relaxed) }
-        deinit { OmFileSystemMetrics.fileRemoteDirectoriesOpen.add(-1, ordering: .relaxed) }
-    }
-
+extension OpenMeteoFileTree {
     /// Parse a child name into its lookup key. Run times also need the date
     /// from the parent prefix. Return nil for names outside this layout.
     protocol DirectoryKey {
@@ -95,58 +75,34 @@ extension OmFileSystemManager {
         static func directoryKey(_ name: String, in prefix: String) -> Value?
     }
 
-    protocol Branch: Directory {
+    protocol Branch: OmDirectory {
         associatedtype Key: DirectoryKey
-        associatedtype Child: Directory
+        associatedtype Child: OmDirectory
         var children: [Key.Value: Child] { get set }
     }
 
-    final class KeyedDirectory<Key: DirectoryKey, Child: Directory>: Branch {
-        var state: DirectoryState
-        init(prefix: String) { state = DirectoryState(prefix: prefix) }
+    final class KeyedDirectory<Key: DirectoryKey, Child: OmDirectory>: Branch {
+        var state: OmDirectoryState
+        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
         var children = [Key.Value: Child]()
     }
 
-    final class Root: Directory {
-        var state: DirectoryState
-        init(prefix: String) { state = DirectoryState(prefix: prefix) }
-
-        let data = KeyedDirectory<DomainRegistry, DataTree>(prefix: "data/")
-        let dataRun = KeyedDirectory<DomainRegistry, RunTree>(prefix: "data_run/")
-        let dataSpatial = KeyedDirectory<DomainRegistry, SpatialTree>(prefix: "data_spatial/")
-
-        func child(_ name: String, create: Bool) -> (any Directory)? {
-            switch name {
-            case "data": return data
-            case "data_run": return dataRun
-            case "data_spatial": return dataSpatial
-            default: return nil
-            }
-        }
-
-        func eachChild(_ visit: (any Directory) -> Void) {
-            if data.state.present { visit(data) }
-            if dataRun.state.present { visit(dataRun) }
-            if dataSpatial.state.present { visit(dataSpatial) }
-        }
-    }
-
     final class DataTree: Branch {
-        var state: DirectoryState
-        init(prefix: String) { state = DirectoryState(prefix: prefix) }
+        var state: OmDirectoryState
+        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
         typealias Key = String
         var children = [String: VariableDirectory]()
         private(set) var staticFiles: StaticFiles?
 
-        func child(_ name: String, create: Bool) -> (any Directory)? {
+        func child(_ name: String, create: Bool) -> (any OmDirectory)? {
             guard name == "static" else { return keyedChild(name, create: create) }
             if create && staticFiles == nil { staticFiles = StaticFiles(prefix: state.prefix + "static/") }
             return staticFiles
         }
 
-        func eachChild(_ visit: (any Directory) -> Void) {
+        func eachChild(_ visit: (any OmDirectory) -> Void) {
             if let staticFiles { visit(staticFiles) }
             eachKeyedChild(visit)
         }
@@ -159,31 +115,31 @@ extension OmFileSystemManager {
 
     /// Named OM files outside the fixed slots, including additional static fields,
     /// run variables and seasonal bias corrections.
-    protocol NamedOmFiles: Directory {
+    protocol NamedOmFiles: OmDirectory {
         associatedtype Payload
-        var variables: [String: File<Payload>] { get set }
+        var variables: [String: OmFileEntry<Payload>] { get set }
     }
 
     // Coordinates store latitude and longitude in separate child arrays.
     enum CoordinatesPayload {}
 
     final class StaticFiles: NamedOmFiles {
-        var state: DirectoryState
+        var state: OmDirectoryState
         private let isDem90: Bool
 
         init(prefix: String) {
-            state = DirectoryState(prefix: prefix)
+            state = OmDirectoryState(prefix: prefix)
             isDem90 = prefix == "data/copernicus_dem90/static/"
         }
 
-        var variables = [String: File<OmFileLocalRemoteOmReader>]()
-        private(set) var elevation: File<OmFileLocalRemoteOmReader>?
-        private(set) var soilType: File<OmFileLocalRemoteOmReader>?
-        private(set) var coordinates: File<CoordinatesPayload>?
-        private(set) var weights: File<[Int]>?
-        private(set) var latitudeLines = [Int: File<OmFileLocalRemoteOmReader>]()
-        var meta: File<ModelUpdateMetaJson>?
-        var grid: File<IconNativeGridPayload>?
+        var variables = [String: OmFileEntry<OmFileLocalRemoteOmReader>]()
+        private(set) var elevation: OmFileEntry<OmFileLocalRemoteOmReader>?
+        private(set) var soilType: OmFileEntry<OmFileLocalRemoteOmReader>?
+        private(set) var coordinates: OmFileEntry<CoordinatesPayload>?
+        private(set) var weights: OmFileEntry<[Int]>?
+        private(set) var latitudeLines = [Int: OmFileEntry<OmFileLocalRemoteOmReader>]()
+        var meta: OmFileEntry<ModelUpdateMetaJson>?
+        var grid: OmFileEntry<IconNativeGridPayload>?
 
         /// Each line covers one degree starting at its southern edge. Only
         /// canonical names map to an integer so distinct S3 keys cannot alias.
@@ -200,7 +156,7 @@ extension OmFileSystemManager {
             return name == "meta.json" || name == "grid.bin" || isNamedOmFile(name)
         }
 
-        func getFile(_ name: String) -> File<Void>? {
+        func getFile(_ name: String) -> OmFileEntry<Void>? {
             if name == "meta.json" { return meta?.typed() }
             if name == "grid.bin" { return grid?.typed() }
             if isDem90 && name.hasPrefix("lat_") {
@@ -216,7 +172,7 @@ extension OmFileSystemManager {
             }
         }
 
-        func setFile(_ file: File<Void>?, named name: String) {
+        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
             if name == "meta.json" { meta = file?.typed() }
             else if name == "grid.bin" { grid = file?.typed() }
             else if isDem90 && name.hasPrefix("lat_") {
@@ -233,7 +189,7 @@ extension OmFileSystemManager {
             }
         }
 
-        func eachFile(_ visit: (File<Void>) -> Void) {
+        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             if let meta { visit(meta.typed()) }
             if let grid { visit(grid.typed()) }
             if let elevation { visit(elevation.typed()) }
@@ -279,53 +235,53 @@ extension OmFileSystemManager {
         }
     }
 
-    typealias Day<Files: Directory> = KeyedDirectory<RunKey, Files>
-    typealias Month<Files: Directory> = KeyedDirectory<DayKey, Day<Files>>
-    typealias Year<Files: Directory> = KeyedDirectory<MonthKey, Month<Files>>
+    typealias Day<Files: OmDirectory> = KeyedDirectory<RunKey, Files>
+    typealias Month<Files: OmDirectory> = KeyedDirectory<DayKey, Day<Files>>
+    typealias Year<Files: OmDirectory> = KeyedDirectory<MonthKey, Month<Files>>
 
     final class RunTree: Branch {
-        var state: DirectoryState
-        init(prefix: String) { state = DirectoryState(prefix: prefix) }
+        var state: OmDirectoryState
+        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
         typealias Key = YearKey
         var children = [Int: Year<RunFiles>]()
-        var latest: File<FullRunMetaJson>?
+        var latest: OmFileEntry<FullRunMetaJson>?
         func acceptsFile(_ name: String) -> Bool {
             name == "latest.json"
         }
 
-        func getFile(_ name: String) -> File<Void>? {
+        func getFile(_ name: String) -> OmFileEntry<Void>? {
             name == "latest.json" ? latest?.typed() : nil
         }
 
-        func setFile(_ file: File<Void>?, named name: String) {
+        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
             if name == "latest.json" { latest = file?.typed() }
         }
-        func eachFile(_ visit: (File<Void>) -> Void) {
+        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             if let latest { visit(latest.typed()) }
         }
     }
 
     final class RunFiles: NamedOmFiles {
-        var state: DirectoryState
-        init(prefix: String) { state = DirectoryState(prefix: prefix) }
+        var state: OmDirectoryState
+        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
-        var variables = [String: File<OmFileLocalRemoteOmReader>]()
-        var meta: File<FullRunMetaJson>?
+        var variables = [String: OmFileEntry<OmFileLocalRemoteOmReader>]()
+        var meta: OmFileEntry<FullRunMetaJson>?
         func acceptsFile(_ name: String) -> Bool {
             name == "meta.json" || isNamedOmFile(name)
         }
 
-        func getFile(_ name: String) -> File<Void>? {
+        func getFile(_ name: String) -> OmFileEntry<Void>? {
             name == "meta.json" ? meta?.typed() : getNamedOmFile(name)
         }
 
-        func setFile(_ file: File<Void>?, named name: String) {
+        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
             if name == "meta.json" { meta = file?.typed() }
             else { setNamedOmFile(file, named: name) }
         }
 
-        func eachFile(_ visit: (File<Void>) -> Void) {
+        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             if let meta { visit(meta.typed()) }
             eachNamedFile(visit)
         }
@@ -338,52 +294,52 @@ extension OmFileSystemManager {
     }
 
     final class SpatialTree: Branch {
-        var state: DirectoryState
-        init(prefix: String) { state = DirectoryState(prefix: prefix) }
+        var state: OmDirectoryState
+        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
         typealias Key = YearKey
         var children = [Int: Year<SpatialFiles>]()
-        var metadata = [String: File<DataSpatialJson>]()
+        var metadata = [String: OmFileEntry<DataSpatialJson>]()
         func acceptsFile(_ name: String) -> Bool {
-            OmFileSystemManager.isMetadata(name, stem: "latest") || OmFileSystemManager.isMetadata(name, stem: "in-progress")
+            OpenMeteoFileTree.isMetadata(name, stem: "latest") || OpenMeteoFileTree.isMetadata(name, stem: "in-progress")
         }
 
-        func getFile(_ name: String) -> File<Void>? {
+        func getFile(_ name: String) -> OmFileEntry<Void>? {
             name.hasSuffix(".json") ? metadata[name]?.typed() : nil
         }
 
-        func setFile(_ file: File<Void>?, named name: String) {
+        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
             if name.hasSuffix(".json") { metadata[name] = file?.typed() }
         }
-        func eachFile(_ visit: (File<Void>) -> Void) {
+        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             for file in metadata.values { visit(file.typed()) }
         }
     }
 
     enum SpatialPayload {}
-    final class SpatialFiles: Directory {
-        var state: DirectoryState
-        init(prefix: String) { state = DirectoryState(prefix: prefix) }
+    final class SpatialFiles: OmDirectory {
+        var state: OmDirectoryState
+        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
-        var metadata = [String: File<DataSpatialJson>]()
-        var timesteps = [Timestep: File<SpatialPayload>]()
+        var metadata = [String: OmFileEntry<DataSpatialJson>]()
+        var timesteps = [Timestep: OmFileEntry<SpatialPayload>]()
 
         func acceptsFile(_ name: String) -> Bool {
-            OmFileSystemManager.isMetadata(name, stem: "meta") || Timestep(name) != nil
+            OpenMeteoFileTree.isMetadata(name, stem: "meta") || Timestep(name) != nil
         }
 
-        func getFile(_ name: String) -> File<Void>? {
+        func getFile(_ name: String) -> OmFileEntry<Void>? {
             if name.hasSuffix(".json") { return metadata[name]?.typed() }
             if let key = Timestep(name) { return timesteps[key]?.typed() }
             return nil
         }
 
-        func setFile(_ file: File<Void>?, named name: String) {
+        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
             if name.hasSuffix(".json") { metadata[name] = file?.typed() }
             else if let key = Timestep(name) { timesteps[key] = file?.typed() }
         }
 
-        func eachFile(_ visit: (File<Void>) -> Void) {
+        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             for file in metadata.values { visit(file.typed()) }
             for file in timesteps.values { visit(file.typed()) }
         }
@@ -394,7 +350,7 @@ extension OmFileSystemManager {
         let suffix: String
 
         init?(_ name: String) {
-            guard name.hasSuffix(".om"), let validTime = OmFileSystemManager.parseTime(name.prefix(15)) else { return nil }
+            guard name.hasSuffix(".om"), let validTime = OpenMeteoFileTree.parseTime(name.prefix(15)) else { return nil }
             let suffix = name.dropLast(3).dropFirst(15)
             guard suffix.isEmpty || (suffix.first == "_" && suffix.count > 1) else { return nil }
             self.validTime = validTime
@@ -427,18 +383,18 @@ extension OmFileSystemManager {
 
     /// Read snapshots share the directory's dictionaries until a listing changes.
     struct VariableFiles<Payload: OmFilePayload>: Sendable {
-        var chunks = [Int: File<Payload>]()
-        var years = [Int: File<Payload>]()
-        var master: File<Payload>?
-        var rolling: File<Payload>?
+        var chunks = [Int: OmFileEntry<Payload>]()
+        var years = [Int: OmFileEntry<Payload>]()
+        var master: OmFileEntry<Payload>?
+        var rolling: OmFileEntry<Payload>?
         var chunkRange = 0..<0
         var yearRange = 0..<0
 
-        func chunk(_ index: Int) -> File<Payload>? {
+        func chunk(_ index: Int) -> OmFileEntry<Payload>? {
             chunkRange.contains(index) ? chunks[index] : nil
         }
 
-        func year(_ year: Int) -> File<Payload>? { years[year] }
+        func year(_ year: Int) -> OmFileEntry<Payload>? { years[year] }
 
         mutating func updateRanges() {
             var first = Int.max
@@ -464,19 +420,19 @@ extension OmFileSystemManager {
     typealias VariableDirectory = Series<OmFileLocalRemoteOmReader>
 
     final class Series<Payload: OmFilePayload>: NamedOmFiles {
-        var state: DirectoryState
-        init(prefix: String) { state = DirectoryState(prefix: prefix) }
+        var state: OmDirectoryState
+        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
-        var variables = [String: File<Payload>]()
+        var variables = [String: OmFileEntry<Payload>]()
         var files = VariableFiles<Payload>()
         private var changed = false
 
         func acceptsFile(_ name: String) -> Bool {
-            name == "rolling.om" || name == "linear_bias_seasonal.om" ||
-                Self.number(name, "chunk_") != nil || Self.number(name, "year_") != nil || Self.number(name, "master_") != nil
+            name == "master_0.om" || name == "rolling.om" || name == "linear_bias_seasonal.om" ||
+                Self.number(name, "chunk_") != nil || Self.number(name, "year_") != nil
         }
 
-        func getFile(_ name: String) -> File<Void>? {
+        func getFile(_ name: String) -> OmFileEntry<Void>? {
             if name == "master_0.om" { return files.master?.typed() }
             if name == "rolling.om" { return files.rolling?.typed() }
             if let n = Self.number(name, "chunk_"), let file = files.chunks[n], file.name == name { return file.typed() }
@@ -484,7 +440,7 @@ extension OmFileSystemManager {
             return getNamedOmFile(name)
         }
 
-        func setFile(_ file: File<Void>?, named name: String) {
+        func setFile(_ file: OmFileEntry<Void>?, named name: String) {
             if name == "master_0.om" { files.master = file?.typed() }
             else if name == "rolling.om" { files.rolling = file?.typed() }
             else if let n = Self.number(name, "chunk_"), files.chunks[n].map({ $0.name == name }) ?? true {
@@ -508,7 +464,7 @@ extension OmFileSystemManager {
             changed = false
         }
 
-        func eachFile(_ visit: (File<Void>) -> Void) {
+        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             if let master = files.master { visit(master.typed()) }
             if let rolling = files.rolling { visit(rolling.typed()) }
             for file in files.chunks.values { visit(file.typed()) }
@@ -518,46 +474,22 @@ extension OmFileSystemManager {
     }
 }
 
-extension DomainRegistry: OmFileSystemManager.DirectoryKey {
+extension DomainRegistry: OpenMeteoFileTree.DirectoryKey {
     static func directoryKey(_ name: String, in prefix: String) -> DomainRegistry? {
         DomainRegistry(rawValue: name)
     }
 }
 
-extension String: OmFileSystemManager.DirectoryKey {
+extension String: OpenMeteoFileTree.DirectoryKey {
     static func directoryKey(_ name: String, in prefix: String) -> String? { name }
 }
 
-extension OmFileSystemManager.Directory {
-    func child(_ name: String) -> (any OmFileSystemManager.Directory)? {
-        child(name, create: false)
-    }
-
-    func child(_ name: String, create: Bool) -> (any OmFileSystemManager.Directory)? {
-        nil
-    }
-
-    func eachChild(_ visit: (any OmFileSystemManager.Directory) -> Void) {}
-
-    func prune() {}
-
-    func acceptsFile(_ name: String) -> Bool { false }
-
-    func getFile(_ name: String) -> OmFileSystemManager.File<Void>? { nil }
-
-    func setFile(_ file: OmFileSystemManager.File<Void>?, named name: String) {}
-
-    func eachFile(_ visit: (OmFileSystemManager.File<Void>) -> Void) {}
-
-    func finishChanges() {}
-}
-
-extension OmFileSystemManager.Branch {
-    func child(_ name: String, create: Bool) -> (any OmFileSystemManager.Directory)? {
+extension OpenMeteoFileTree.Branch {
+    func child(_ name: String, create: Bool) -> (any OmDirectory)? {
         keyedChild(name, create: create)
     }
 
-    func keyedChild(_ name: String, create: Bool) -> (any OmFileSystemManager.Directory)? {
+    func keyedChild(_ name: String, create: Bool) -> (any OmDirectory)? {
         guard let key = Key.directoryKey(name, in: state.prefix) else { return nil }
         if let child = children[key] { return child }
         guard create else { return nil }
@@ -566,11 +498,11 @@ extension OmFileSystemManager.Branch {
         return child
     }
 
-    func eachChild(_ visit: (any OmFileSystemManager.Directory) -> Void) {
+    func eachChild(_ visit: (any OmDirectory) -> Void) {
         eachKeyedChild(visit)
     }
 
-    func eachKeyedChild(_ visit: (any OmFileSystemManager.Directory) -> Void) {
+    func eachKeyedChild(_ visit: (any OmDirectory) -> Void) {
         for child in children.values { visit(child) }
     }
 
@@ -581,21 +513,21 @@ extension OmFileSystemManager.Branch {
     }
 }
 
-extension OmFileSystemManager.NamedOmFiles {
+extension OpenMeteoFileTree.NamedOmFiles {
     func isNamedOmFile(_ name: String) -> Bool {
         name.utf8.count > 3 && name.hasSuffix(".om")
     }
 
-    func getNamedOmFile(_ name: String) -> OmFileSystemManager.File<Void>? {
+    func getNamedOmFile(_ name: String) -> OmFileEntry<Void>? {
         if name.hasSuffix(".om") { return variables[String(name.dropLast(3))]?.typed() }
         return nil
     }
 
-    func setNamedOmFile(_ file: OmFileSystemManager.File<Void>?, named name: String) {
+    func setNamedOmFile(_ file: OmFileEntry<Void>?, named name: String) {
         if name.hasSuffix(".om") { variables[String(name.dropLast(3))] = file?.typed() }
     }
 
-    func eachNamedFile(_ visit: (OmFileSystemManager.File<Void>) -> Void) {
+    func eachNamedFile(_ visit: (OmFileEntry<Void>) -> Void) {
         for file in variables.values { visit(file.typed()) }
     }
 }

@@ -18,14 +18,14 @@ import Testing
         let entry = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
         let (file, directory) = entry
         for _ in 0..<2 {
-            let values = try await OmFileSystemManager.File<OmFileLocalRemoteOmReader>(local: (file, directory), remote: nil).with {
+            let values = try await OmFileEntry<OmFileLocalRemoteOmReader>(local: (file, directory), remote: nil).with {
                 try await $0.reader.read()
             }
             #expect(values == [1, 2, 3, 4])
             #expect(await file.metadata == nil)
         }
         let reopened = try #require(try await directory.reopenFile(file))
-        let values = try await OmFileSystemManager.File<OmFileLocalRemoteOmReader>(local: (reopened, directory), remote: nil).with {
+        let values = try await OmFileEntry<OmFileLocalRemoteOmReader>(local: (reopened, directory), remote: nil).with {
             try await $0.reader.read()
         }
         #expect(values == [1, 2, 3, 4])

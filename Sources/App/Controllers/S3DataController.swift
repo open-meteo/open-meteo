@@ -1019,8 +1019,8 @@ extension Request {
     }
 
     private func localFileStreamResponse(
-        _ file: OmFileSystemManager.LocalFile,
-        directory: OmFileSystemManager.LocalDirectory,
+        _ file: OmLocalFile,
+        directory: OmLocalDirectory,
         chunkSize: Int,
         mediaType: HTTPMediaType,
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> ()
