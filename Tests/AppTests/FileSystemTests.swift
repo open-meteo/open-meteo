@@ -144,6 +144,7 @@ import OmTime
         #expect(listing.directories.isEmpty)
         #expect(Set(listing.files.keys) == ["HSURF.om"])
         await fs.publishedFile(at: "data/dwd_icon/static/notes.txt")
+        await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1))
         #expect(try await fs.file(at: "data/dwd_icon/static/notes.txt", remote: false) == nil)
         #expect(try await fs.localDirectory(at: "data/dwd_icon/static/nested/") == nil)
     }

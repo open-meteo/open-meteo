@@ -6,7 +6,10 @@ import OmTime
 extension OmFileSystem {
     private func mappedChild(_ name: String, in node: any OmDirectory) -> (any OmDirectory)? {
         guard let child = node.child(name, create: true) else {
-            logger.warning("Ignoring unmapped directory \(node.state.prefix)\(name)/")
+            let path = node.state.prefix + name + "/"
+            if warnedUnmappedPaths.insert(path).inserted {
+                logger.warning("Ignoring unmapped directory \(path)")
+            }
             return nil
         }
         return child
@@ -14,7 +17,10 @@ extension OmFileSystem {
 
     private func acceptsFile(_ name: String, in node: any OmDirectory) -> Bool {
         guard node.acceptsFile(name) else {
-            logger.warning("Ignoring unmapped file \(node.state.prefix)\(name)")
+            let path = node.state.prefix + name
+            if warnedUnmappedPaths.insert(path).inserted {
+                logger.warning("Ignoring unmapped file \(path)")
+            }
             return false
         }
         return true
