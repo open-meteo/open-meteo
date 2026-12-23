@@ -113,16 +113,10 @@ extension OpenMeteoFileTree {
         }
     }
 
-    /// Named OM files for additional static fields and run variables.
-    protocol NamedOmFiles: OmDirectory {
-        associatedtype Payload
-        var variables: [String: OmFileEntry<Payload>] { get set }
-    }
-
     // Coordinates store latitude and longitude in separate child arrays.
     enum CoordinatesPayload {}
 
-    final class StaticFiles: NamedOmFiles {
+    final class StaticFiles: OmDirectory {
         var state: OmDirectoryState
         private let isDem90: Bool
 
@@ -159,7 +153,8 @@ extension OpenMeteoFileTree {
             if name == "grid.bin" { return .grid }
             if isDem90 && name.hasPrefix("lat_") { return Self.latitude(name).map(FileKey.latitude) }
             if let field = StaticOmFile(rawValue: name) { return .field(field) }
-            return Self.variableName(name).map(FileKey.named)
+            guard name.utf8.count > 3, name.hasSuffix(".om") else { return nil }
+            return .named(String(name.dropLast(3)))
         }
 
         func getFile(for key: FileKey) -> OmFileEntry<Void>? {
@@ -196,7 +191,7 @@ extension OpenMeteoFileTree {
             if let coordinates { visit(coordinates.typed()) }
             if let weights { visit(weights.typed()) }
             for line in latitudeLines.values { visit(line.typed()) }
-            eachNamedFile(visit)
+            for file in variables.values { visit(file.typed()) }
         }
     }
 
@@ -265,7 +260,7 @@ extension OpenMeteoFileTree {
         }
     }
 
-    final class RunFiles: NamedOmFiles {
+    final class RunFiles: OmDirectory {
         var state: OmDirectoryState
         init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
@@ -276,7 +271,8 @@ extension OpenMeteoFileTree {
 
         func fileKey(_ name: String) -> FileKey? {
             if name == "meta.json" { return .meta }
-            return Self.variableName(name).map(FileKey.variable)
+            guard name.utf8.count > 3, name.hasSuffix(".om") else { return nil }
+            return .variable(String(name.dropLast(3)))
         }
 
         func getFile(for key: FileKey) -> OmFileEntry<Void>? {
@@ -295,7 +291,7 @@ extension OpenMeteoFileTree {
 
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             if let meta { visit(meta.typed()) }
-            eachNamedFile(visit)
+            for file in variables.values { visit(file.typed()) }
         }
     }
 
@@ -578,16 +574,5 @@ extension OpenMeteoFileTree.Branch {
 
     func pruneKeyedChildren() {
         children = children.filter { $0.value.state.present }
-    }
-}
-
-extension OpenMeteoFileTree.NamedOmFiles {
-    static func variableName(_ name: String) -> String? {
-        guard name.utf8.count > 3, name.hasSuffix(".om") else { return nil }
-        return String(name.dropLast(3))
-    }
-
-    func eachNamedFile(_ visit: (OmFileEntry<Void>) -> Void) {
-        for file in variables.values { visit(file.typed()) }
     }
 }
