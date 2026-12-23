@@ -454,14 +454,11 @@ extension OpenMeteoFileTree {
 
         func fileKey(_ name: String) -> FileKey? {
             guard name.hasSuffix(".om") else { return nil }
-            // Int.max has no representable exclusive upper bound.
             if name.hasPrefix("chunk_") {
-                guard let index = Int(name.dropFirst("chunk_".count).dropLast(3)), index < Int.max else { return nil }
-                return .chunk(index)
+                return Self.parseIndex(name.dropFirst("chunk_".count).dropLast(3)).map(FileKey.chunk)
             }
             if name.hasPrefix("year_") {
-                guard let year = Int(name.dropFirst("year_".count).dropLast(3)), year < Int.max else { return nil }
-                return .year(year)
+                return Self.parseIndex(name.dropFirst("year_".count).dropLast(3)).map(FileKey.year)
             }
             switch name {
             case "master_0.om": return .master
@@ -469,6 +466,14 @@ extension OpenMeteoFileTree {
             case "linear_bias_seasonal.om": return .seasonalBias
             default: return nil
             }
+        }
+
+        /// Each index must identify exactly one object. Int.max cannot have an exclusive upper bound.
+        static func parseIndex(_ digits: Substring) -> Int? {
+            if digits.hasPrefix("0") { return digits == "0" ? 0 : nil }
+            guard !digits.hasPrefix("+"), !digits.hasPrefix("-0"),
+                  let index = Int(digits), index < Int.max else { return nil }
+            return index
         }
 
         func getFile(for key: FileKey) -> OmFileEntry<Void>? {

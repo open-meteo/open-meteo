@@ -32,6 +32,21 @@ struct S3ApiServerTests {
         }
     }
 
+    @Test func rejectsPaddedSeriesUploads() async throws {
+        try await withApp { app in
+            let credential = S3DataController.UploadCredential(accessKey: "test", secretKey: "test")
+            let controller = S3DataController(readCredentials: [credential], uploadCredentials: [credential])
+            let body = ByteBuffer(string: "test")
+            for name in ["chunk_01.om", "year_02020.om"] {
+                let request = try makeSignedRequest(app: app, method: .PUT, uri: "/data/dwd_icon/temperature_2m/\(name)",
+                                                    body: body, credential: credential, additionalHeaders: [:])
+                await #expect(throws: S3ApiError.forbidden) {
+                    _ = try await controller.putObject(request)
+                }
+            }
+        }
+    }
+
     @Test func singlePutUpload() async throws {
         try await withApp { app in
             let credential = S3DataController.UploadCredential(accessKey: "AKIAIOSFODNN7EXAMPLE", secretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")

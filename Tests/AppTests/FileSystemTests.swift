@@ -111,7 +111,7 @@ import OmTime
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: url) }
         for name in ["chunk_-2.om", "chunk_0.om", "year_2020.om", "year_2022.om", "master_0.om",
-                     "master_1.om", "rolling.om", "linear_bias_seasonal.om", "chunk_100.om~", "year_invalid.om"] {
+                     "chunk_01.om", "year_02023.om", "master_1.om", "rolling.om", "linear_bias_seasonal.om", "chunk_100.om~", "year_invalid.om"] {
             try Data().write(to: folder.appendingPathComponent(name))
         }
         let fs = try OmFileSystemManager(paths: ["data": url.path])
@@ -121,6 +121,9 @@ import OmTime
         #expect(index.yearRange == 2020..<2023)
         #expect(index.chunk(-2)?.name == "chunk_-2.om")
         #expect(index.chunk(-1) == nil)
+        for name in ["chunk_01.om", "chunk_00.om", "chunk_-0.om", "chunk_+0.om", "chunk_-02.om", "year_02020.om"] {
+            #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/" + name, remote: false) == nil)
+        }
         #expect(index.year(2021) == nil)
         #expect(index.master?.name == "master_0.om")
         #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/master_1.om", remote: false) == nil)
