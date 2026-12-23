@@ -12,7 +12,12 @@ BEGIN {
     name = $0
     sub(/^### /, "", name)
     sub(/ metrics.*/, "", name)
-    workload[++rows] = name
+    # Timing and diagnostics run separately but share a row in the overview.
+    sub(/\.diagnostics$/, "", name)
+    if (!(name in seen)) {
+        seen[name] = 1
+        workload[++rows] = name
+    }
     column = 0
     next
 }
@@ -29,7 +34,7 @@ $5 ~ /^ *p50 *$/ {
 # Benchmark reports positive improvements. Show cost increases as positive instead.
 column && $2 ~ /Improvement %/ && $5 ~ /^ *-?[0-9]+ *$/ {
     available[column] = 1
-    change[rows, column] = $5 == 0 ? "0%" : sprintf("%+d%%", -$5)
+    change[name, column] = $5 == 0 ? "0%" : sprintf("%+d%%", -$5)
 }
 
 END {
@@ -50,7 +55,7 @@ END {
     for (row = 1; row <= rows; row++) {
         printf "| `%s` |", workload[row]
         for (i = 1; i <= count; i++) {
-            value = change[row, columns[i]]
+            value = change[workload[row], columns[i]]
             printf " %s |", (value == "" ? "—" : value)
         }
         print ""

@@ -95,8 +95,11 @@ package struct ForecastBenchmarkQuery: Sendable {
             return
         case .directoryContents:
             let source = directory + "ecmwf_ifs025/temperature_2m/chunk_1500.om"
-            for index in 0..<1000 {
-                try FileManager.default.linkItem(atPath: source, toPath: directory + Self.history + "chunk_\(index).om")
+            // Standalone profiling shares these links across timing and diagnostics.
+            if !FileManager.default.fileExists(atPath: directory + Self.history + "chunk_0.om") {
+                for index in 0..<1000 {
+                    try FileManager.default.linkItem(atPath: source, toPath: directory + Self.history + "chunk_\(index).om")
+                }
             }
             let files = try await directoryContents()
             guard files.count == 1000, files.values.allSatisfy({ $0.size > 0 }) else {
