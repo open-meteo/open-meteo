@@ -37,11 +37,24 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha || inputs.base }}
           persist-credentials: false
+      - name: Restore Swift benchmark build
+        id: build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: noble-${{ runner.arch }}-skylake-release-benchmark-v1-${{ hashFiles('.github/workflows/benchmark.yml', 'Package.swift', 'Package.resolved') }}
       - name: Measure base
         run: |
           swift package --allow-writing-to-directory .benchmarkBaselines/ benchmark baseline update base --target Forecast --no-progress
           # Resolving the optional dependencies can modify the tracked lockfile.
           git -c safe.directory="$PWD" restore Package.resolved
+      # Save the base build before the candidate changes it, even if the later regression check fails.
+      - name: Save Swift benchmark build
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
       - name: Check out candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
