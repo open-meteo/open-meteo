@@ -7,6 +7,8 @@ import OmTime
 package struct ForecastBenchmarkQuery: Sendable {
     package enum Workload: String, CaseIterable, Sendable {
         case berlin = "Berlin.ecmwf_ifs025.hourly"
+        case berlinBestMatch = "Berlin.best_match.construction"
+        case newYorkBestMatch = "NewYork.best_match.construction"
         case distributed = "Forecast.distributed100"
         case nearby = "Forecast.nearby100"
         case concurrent = "Forecast.concurrent32"
@@ -19,6 +21,7 @@ package struct ForecastBenchmarkQuery: Sendable {
 
     private enum Failure: Error {
         case invalidVariable(String)
+        case invalidStaticFile(String)
         case missingReader
         case missingData(String)
         case incompleteForecast(Workload)
@@ -68,6 +71,7 @@ package struct ForecastBenchmarkQuery: Sendable {
             return variable
         }
         switch workload {
+        case .newYorkBestMatch: locations = [(40.7128, -74.0060)]
         case .distributed: locations = Self.distributed
         case .nearby: locations = Self.nearby
         case .concurrent: locations = Array(Self.distributed.prefix(32))
@@ -79,6 +83,14 @@ package struct ForecastBenchmarkQuery: Sendable {
         }
 
         switch workload {
+        case .berlinBestMatch, .newYorkBestMatch:
+            try await Self.prepareBestMatchFiles(directory: directory, workload: workload)
+            let readers = try await constructBestMatch()
+            // Berlin includes the native ICON-D2 RUC reader. New York selects HRRR.
+            guard let mixer = readers.result.hourly as? GenericReaderMultiSameType<ForecastVariable>,
+                  mixer.readersHighestFirst.count == (workload == .berlinBestMatch ? 8 : 6),
+                  readers.result.daily != nil else { throw Failure.incompleteForecast(workload) }
+            return
         case .dni15min:
             let forecast = try await read()
             guard let dni = forecast.first, dni.count == 96, dni.allSatisfy({ $0.isFinite && $0 >= 0 }),
@@ -176,6 +188,70 @@ package struct ForecastBenchmarkQuery: Sendable {
             // The 104 native steps span exactly 13 daily cycles.
             try FileManager.default.copyItem(atPath: path + "/chunk_\(firstChunk).om", toPath: path + "/chunk_\(firstChunk + 1).om")
         }
+    }
+
+    private static func prepareBestMatchFiles(directory: String, workload: Workload) async throws {
+        // Both locations probe ICON-D2 before the US branch. RUC shares its static files.
+        var native: [IconNativeDomains] = [.iconNative, .iconD2Native, .iconEpsNative, .iconEuEpsNative]
+        var elevations: [DomainRegistry] = [
+            .dwd_icon, .dwd_icon_d2, .dwd_icon_eps, .dwd_icon_eu_eps,
+            .ncep_gfs013, .ncep_gfs025, .ncep_gefs025, .ncep_gefs05,
+            .ecmwf_ifs025, .ecmwf_ifs025_ensemble, .ecmwf_ifs
+        ]
+        if workload == .berlinBestMatch {
+            native.append(.iconEuNative)
+            elevations.append(.dwd_icon_eu)
+        } else {
+            elevations.append(contentsOf: [.ncep_hrrr_conus, .ncep_nbm_conus])
+        }
+        for domain in native {
+            let registry = domain.nativeGridFile.registry
+            try await linkStaticFile("\(registry.rawValue)/static/grid.bin", directory: directory)
+            // ICON-EU EPS publishes its native mesh without an elevation file.
+            if domain != .iconEuEpsNative { elevations.append(registry) }
+        }
+        for registry in elevations {
+            let file = OmFileType.staticFile(domain: registry, variable: "HSURF")
+            try await linkStaticFile(file.getRelativeFilePath(), directory: directory)
+            guard try await OmFileSystemManager.instance.get(file: file) != nil else {
+                throw Failure.invalidStaticFile(file.getRelativeFilePath())
+            }
+        }
+        // Fail setup if a mesh is invalid instead of timing a silent legacy fallback.
+        for domain in native { _ = try await domain.load() }
+    }
+
+    private static func linkStaticFile(_ path: String, directory: String) async throws {
+        let files = FileManager.default
+        let link = URL(fileURLWithPath: directory).appendingPathComponent(path)
+        if files.fileExists(atPath: link.path) { return }
+        let cached = URL(fileURLWithPath: ".build/forecast-static").appendingPathComponent(path)
+        if !files.fileExists(atPath: cached.path) {
+            try files.createDirectory(at: cached.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // Limit retries for benchmark setup and use only the persistent fixture cache.
+            let curl = Curl(logger: .init(label: "ForecastBenchmark"), client: .shared, deadLineHours: 3 / 60, retryError4xx: false)
+            try await curl.download(
+                url: "https://openmeteo.s3.amazonaws.com/data/" + path,
+                toFile: cached.path, bzip2Decode: false, minSize: 1, cacheDirectory: nil
+            )
+        }
+        try files.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: link, withDestinationURL: cached)
+        // Earlier setup checks can already have cached the parent directory listing.
+        await OmFileSystemManager.instance.localFileSystem.publishedFile(at: "data/\(path)"[...])
+    }
+
+    package struct BestMatchReaders {
+        fileprivate let result: MultiDomains.ForecastReaderResult
+    }
+
+    package func constructBestMatch() async throws -> BestMatchReaders {
+        let point = locations[0]
+        guard let result = try await MultiDomains.best_match.getReaders(
+            lat: point.latitude, lon: point.longitude, elevation: .nan, mode: .land,
+            options: GenericReaderOptions(), biasCorrection: false, include15Min: false
+        ) else { throw Failure.missingReader }
+        return BestMatchReaders(result: result)
     }
 
     package func readChunks() async throws -> [Float] {

@@ -40,6 +40,18 @@ import Vapor
         #expect(reader == nil)
     }
 
+    @Test func readerPriorityWithinAndAcrossSourceGroups() async throws {
+        let sources: [MultiDomains.DomainReaderMapping.Source] = [Float(44.75), 44.875, 45, 45.125].map { latitude in
+            let grid = RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: -75, dx: 1, dy: 1)
+            return .domain(RunFixtureDomain(grid: grid), GemVariable.self)
+        }
+        let mapping = MultiDomains.DomainReaderMapping(primary: [sources[2], sources[3]], secondary: [sources[0], sources[1]])
+        let result = try await mapping.getReaders(lat: 45, lon: -75, elevation: .nan, mode: .nearest, options: options())
+        let mixer = try #require(result?.hourly as? GenericReaderMultiSameType<ForecastVariable>)
+        #expect(mixer.modelLat == 45.125)
+        #expect(mixer.readersHighestFirst.map(\.modelLat) == [45.125, 45, 44.875, 44.75])
+    }
+
     @Test(arguments: [true, false], [true, false])
     func primaryCoverageFlagControlsSecondaryFallback(localCoverage: Bool, requirePrimaryCoverage: Bool) async throws {
         let mapping = MultiDomains.DomainReaderMapping(
