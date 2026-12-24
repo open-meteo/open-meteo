@@ -789,40 +789,78 @@ struct LocalFileFallbackTests {
         #expect(result == "remote")
     }
 
+    @Test(arguments: [true, false])
+    func sharedDirectorySurvivesRemovalFromOneSource(localFirst: Bool) throws {
+        let parent = OpenMeteoFileTree.DataTree(prefix: "data/dwd_icon/")
+        let series = try #require(parent.child("temperature_2m", create: true) as? OpenMeteoFileTree.VariableDirectory)
+        let directory = OmLocalDirectory(fd: .nullDevice, inode: 0, prefix: series.state.prefix)
+        series.state.local = directory
+        series.state.remote = OmRemoteListing()
+        let server = S3ServerHealth(client: .shared, logger: .init(label: "removal-test"), servers: [], checksHealth: false)
+        let disk = OmLocalFile(directory: directory, name: "chunk_1.om", inode: 1)
+        let cloud = OmRemoteFile(directory: series.state.prefix, objectName: disk.name, contentLength: 5, lastModified: .init(0), eTag: "\"test\"")
+        series.setFile(.init(local: disk, remote: .init(file: cloud, context: server)), for: .chunk(1))
+
+        parent.removeContentsLocal(preserveFiles: [], preserveDirectories: ["temperature_2m"])
+        let kept = parent.removeContentsRemote(preserveFiles: [], preserveDirectories: ["temperature_2m"])
+        #expect(kept.isEmpty)
+        #expect(series.files.chunk(1)?.local === disk)
+        #expect(series.files.chunk(1)?.remote?.file === cloud)
+
+        let retired: [OmRemoteFile]
+        if localFirst {
+            parent.removeContentsLocal(preserveFiles: [], preserveDirectories: [])
+            #expect(parent.children["temperature_2m"] === series)
+            #expect(series.files.chunk(1)?.local == nil)
+            #expect(series.files.chunk(1)?.remote?.file === cloud)
+            retired = parent.removeContentsRemote(preserveFiles: [], preserveDirectories: [])
+        } else {
+            retired = parent.removeContentsRemote(preserveFiles: [], preserveDirectories: [])
+            #expect(parent.children["temperature_2m"] === series)
+            #expect(series.files.chunk(1)?.local === disk)
+            #expect(series.files.chunk(1)?.remote == nil)
+            parent.removeContentsLocal(preserveFiles: [], preserveDirectories: [])
+        }
+        #expect(parent.children.isEmpty)
+        #expect(series.files.chunkRange.isEmpty)
+        #expect(retired.count == 1 && retired.first === cloud)
+    }
+
     @Test func seriesTracksLocalChunksSeparatelyFromSparseRanges() throws {
         let node = OpenMeteoFileTree.Series<TestPayload>(prefix: "")
         let directory = OmLocalDirectory(fd: .nullDevice, inode: 0, prefix: "")
         let server = S3ServerHealth(client: .shared, logger: .init(label: "series-range-test"), servers: [], checksHealth: false)
         for name in ["chunk_-5.om", "chunk_3.om", "chunk_20.om", "year_2000.om", "year_2025.om"] {
             let remote = OmRemoteFile(directory: "", objectName: name, contentLength: 5, lastModified: .init(0), eTag: "\"test\"")
-            node.setFile(.init(remote: .init(file: remote, context: server)), for: try #require(node.fileKey(name)))
+            node.setFile(.init(local: nil, remote: .init(file: remote, context: server)), for: try #require(node.fileKey(name)))
         }
         let original = node.files
         #expect(original.chunkRange == -5..<21)
         let key = try #require(node.fileKey("chunk_3.om"))
-        let remoteOnly = try #require(node.getFile(for: key))
-        var both = remoteOnly
-        both.local = OmLocalFile(directory: directory, name: "chunk_3.om", inode: 1)
-        node.setFile(both, for: key)
+        let disk = OmLocalFile(directory: directory, name: "chunk_3.om", inode: 1)
+        node.setFile(.init(local: disk, remote: original.chunk(3)?.remote), for: key)
         #expect(node.files.chunkRange == -5..<21)
         #expect(node.files.lastLocalChunk == 3)
         node.setFile(nil, for: try #require(node.fileKey("chunk_-5.om")))
         #expect(node.files.chunkRange == 3..<21)
         let newer = try #require(node.fileKey("chunk_20.om"))
-        var newerLocal = try #require(node.getFile(for: newer))
-        newerLocal.local = OmLocalFile(directory: directory, name: "chunk_20.om", inode: 2)
-        node.setFile(newerLocal, for: newer)
+        let newerLocal = OmLocalFile(directory: directory, name: "chunk_20.om", inode: 2)
+        node.setFile(.init(local: newerLocal, remote: original.chunk(20)?.remote), for: newer)
         #expect(node.files.lastLocalChunk == 20)
-        node.setFile(original.chunk(20)?.typed(), for: newer)
+        node.removeContentsLocal(preserveFiles: [.chunk(3)], preserveDirectories: [])
         #expect(node.files.lastLocalChunk == 3)
+        #expect(node.files.chunk(20)?.remote?.file === original.chunk(20)?.remote?.file)
         #expect(node.files.chunkRange == 3..<21)
-        node.setFile(remoteOnly, for: key)
-        #expect(node.files.lastLocalChunk == nil)
-        node.setFile(nil, for: newer)
+        let retired = node.removeContentsRemote(preserveFiles: [.year(2000)], preserveDirectories: [])
+        #expect(Set(retired.map(\.objectName)) == ["chunk_3.om", "chunk_20.om", "year_2025.om"])
+        #expect(node.files.chunk(3)?.local === disk)
+        #expect(node.files.chunk(3)?.remote == nil)
         #expect(node.files.chunkRange == 3..<4)
-        node.setFile(nil, for: try #require(node.fileKey("year_2025.om")))
         #expect(node.files.yearRange == 2000..<2001)
         #expect(original.yearRange == 2000..<2026)
+        node.removeContentsLocal(preserveFiles: [], preserveDirectories: [])
+        #expect(node.files.lastLocalChunk == nil)
+        #expect(node.files.chunkRange.isEmpty)
     }
 
     @Test func seriesPreservesLocalResultsAndExposesAllChunks() async throws {

@@ -38,13 +38,7 @@ package actor OmFileSystem<Root: OmDirectory> {
     package nonisolated let server: S3ServerHealth?
     let logger = Logger(label: "OmFileSystemManager")
     private var mounts: [String: FileHandle]
-    /// Share warnings across local and S3 scans, even after directory eviction.
-    var warnedUnmappedNames = [String: Set<UnmappedName>]()
-
-    struct UnmappedName: Hashable {
-        let name: String
-        let isDirectory: Bool
-    }
+    lazy var warnings = OmDirectoryWarnings(logger: logger)
     package private(set) lazy var root: Root = makeRoot()
 
     package init(paths: [String: String], server: S3ServerHealth? = nil) throws {
@@ -60,21 +54,17 @@ package actor OmFileSystem<Root: OmDirectory> {
                 logger.warning("Ignoring unmapped mount \(name)/")
                 continue
             }
-            attach(fd, inode: 0, to: node)
+            node.attachLocal(fd, inode: 0)
         }
         mounts.removeAll()
         return root
-    }
-
-    func attach(_ fd: FileHandle, inode: UInt64, to node: any OmDirectory) {
-        node.state.local = OmLocalDirectory(fd: fd, inode: inode, prefix: node.state.prefix)
     }
 
     package func refresh(_ node: any OmDirectory, _ now: Timestamp, remote includeRemote: Bool) async throws {
         if node.state.local != nil {
             node.state.lastLocalAccess = now
             if node.state.lastScan?.olderThan(seconds: OmFileSystemIntervals.revalidateOnAccessInterval, now: now) != false {
-                try scan(node, now: now)
+                try node.scan(now: now, warnings: warnings)
             }
         }
         if includeRemote, let remote = node.state.remote {

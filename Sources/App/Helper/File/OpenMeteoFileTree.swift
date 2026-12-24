@@ -48,7 +48,7 @@ final class OpenMeteoFileTree: OmDirectory {
     var state: OmDirectoryState
     init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
-    func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {}
+    func eachFile(_ visit: (Never, OmFileEntry<Void>) -> Void) {}
     func fileKey(_ name: String) -> Never? { nil }
     func getFile(for key: Never) -> OmFileEntry<Void>? {}
     func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
@@ -99,7 +99,7 @@ extension OpenMeteoFileTree {
         var state: OmDirectoryState
         init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
-        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {}
+        func eachFile(_ visit: (Never, OmFileEntry<Void>) -> Void) {}
         func fileKey(_ name: String) -> Never? { nil }
         func getFile(for key: Never) -> OmFileEntry<Void>? {}
         func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
@@ -111,7 +111,7 @@ extension OpenMeteoFileTree {
         var state: OmDirectoryState
         init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
-        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {}
+        func eachFile(_ visit: (Never, OmFileEntry<Void>) -> Void) {}
         func fileKey(_ name: String) -> Never? { nil }
         func getFile(for key: Never) -> OmFileEntry<Void>? {}
         func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
@@ -165,7 +165,7 @@ extension OpenMeteoFileTree {
         var meta: OmFileEntry<ModelUpdateMetaJson>?
         var grid: OmFileEntry<IconNativeGridPayload>?
 
-        enum FileKey {
+        enum FileKey: Hashable {
             case meta, grid, latitude(Int), field(StaticOmFile), named(String)
         }
 
@@ -233,15 +233,15 @@ extension OpenMeteoFileTree {
             return listing.finish()
         }
 
-        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
-            if let meta { visit(meta.typed()) }
-            if let grid { visit(grid.typed()) }
-            if let elevation { visit(elevation.typed()) }
-            if let soilType { visit(soilType.typed()) }
-            if let coordinates { visit(coordinates.typed()) }
-            if let weights { visit(weights.typed()) }
-            for line in latitudeLines.values { visit(line.typed()) }
-            for file in variables.values { visit(file.typed()) }
+        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
+            if let meta { visit(.meta, meta.typed()) }
+            if let grid { visit(.grid, grid.typed()) }
+            if let elevation { visit(.field(.elevation), elevation.typed()) }
+            if let soilType { visit(.field(.soilType), soilType.typed()) }
+            if let coordinates { visit(.field(.coordinates), coordinates.typed()) }
+            if let weights { visit(.field(.weights), weights.typed()) }
+            for (latitude, line) in latitudeLines { visit(.latitude(latitude), line.typed()) }
+            for (name, file) in variables { visit(.named(name), file.typed()) }
         }
     }
 
@@ -291,7 +291,7 @@ extension OpenMeteoFileTree {
         var children = [Int: Year<RunFiles>]()
         var latest: OmFileEntry<FullRunMetaJson>?
 
-        enum FileKey { case latest }
+        enum FileKey: Hashable { case latest }
 
         func fileKey(_ name: String) -> FileKey? {
             name == "latest.json" ? .latest : nil
@@ -313,8 +313,8 @@ extension OpenMeteoFileTree {
             return listing.finish()
         }
 
-        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
-            if let latest { visit(latest.typed()) }
+        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
+            if let latest { visit(.latest, latest.typed()) }
         }
     }
 
@@ -325,7 +325,7 @@ extension OpenMeteoFileTree {
         var variables = [String: OmFileEntry<OmFileLocalRemoteOmReader>]()
         var meta: OmFileEntry<FullRunMetaJson>?
 
-        enum FileKey { case meta, variable(String) }
+        enum FileKey: Hashable { case meta, variable(String) }
 
         func fileKey(_ name: String) -> FileKey? {
             if name == "meta.json" { return .meta }
@@ -355,9 +355,9 @@ extension OpenMeteoFileTree {
             return listing.finish()
         }
 
-        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
-            if let meta { visit(meta.typed()) }
-            for file in variables.values { visit(file.typed()) }
+        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
+            if let meta { visit(.meta, meta.typed()) }
+            for (name, file) in variables { visit(.variable(name), file.typed()) }
         }
     }
 
@@ -396,8 +396,8 @@ extension OpenMeteoFileTree {
             return listing.finish()
         }
 
-        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
-            for file in metadata.values { visit(file.typed()) }
+        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
+            for (name, file) in metadata { visit(name, file.typed()) }
         }
     }
 
@@ -409,7 +409,7 @@ extension OpenMeteoFileTree {
         var metadata = [String: OmFileEntry<DataSpatialJson>]()
         var timesteps = [Timestep: OmFileEntry<SpatialPayload>]()
 
-        enum FileKey { case meta(String), timestep(Timestep) }
+        enum FileKey: Hashable { case meta(String), timestep(Timestep) }
 
         func fileKey(_ name: String) -> FileKey? {
             if let time = Timestep(name) { return .timestep(time) }
@@ -441,9 +441,9 @@ extension OpenMeteoFileTree {
             return listing.finish()
         }
 
-        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
-            for file in metadata.values { visit(file.typed()) }
-            for file in timesteps.values { visit(file.typed()) }
+        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
+            for (name, file) in metadata { visit(.meta(name), file.typed()) }
+            for (time, file) in timesteps { visit(.timestep(time), file.typed()) }
         }
     }
 
@@ -533,7 +533,7 @@ extension OpenMeteoFileTree {
 
         private(set) var files = VariableFiles<Payload>()
 
-        enum FileKey {
+        enum FileKey: Hashable {
             case master, rolling, seasonalBias
             case chunk(Int), year(Int)
         }
@@ -599,12 +599,12 @@ extension OpenMeteoFileTree {
             return listing.finish()
         }
 
-        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
-            if let master = files.master { visit(master.typed()) }
-            if let rolling = files.rolling { visit(rolling.typed()) }
-            for file in files.chunks.values { visit(file.typed()) }
-            for file in files.years.values { visit(file.typed()) }
-            if let bias = files.seasonalBias { visit(bias.typed()) }
+        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
+            if let master = files.master { visit(.master, master.typed()) }
+            if let rolling = files.rolling { visit(.rolling, rolling.typed()) }
+            for (index, file) in files.chunks { visit(.chunk(index), file.typed()) }
+            for (year, file) in files.years { visit(.year(year), file.typed()) }
+            if let bias = files.seasonalBias { visit(.seasonalBias, bias.typed()) }
         }
     }
 }

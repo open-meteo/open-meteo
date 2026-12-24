@@ -23,8 +23,8 @@ final class OmLocalDirectory: Sendable {
 
 /// A payload type describes the contents. Listing a directory does not load them.
 package struct OmFileEntry<Payload>: Sendable {
-    package internal(set) var local: OmLocalFile?
-    package internal(set) var remote: OmRemoteFileWithContext?
+    package let local: OmLocalFile?
+    package let remote: OmRemoteFileWithContext?
 
     package var name: String { local?.name ?? remote?.file.objectName ?? "" }
 
@@ -42,11 +42,11 @@ package protocol OmDirectory: AnyObject, SendableMetatype {
     /// Serialize the current directory without refreshing or resolving its path again.
     nonisolated(nonsending) func listObjectsXML(localOnly: Bool, logger: Logger) async -> String
     /// Parse once per lookup. A nil key rejects the name, a nil entry is a valid empty slot.
-    associatedtype FileKey
+    associatedtype FileKey: Hashable, Sendable
     func fileKey(_ name: String) -> FileKey?
     func getFile(for key: FileKey) -> OmFileEntry<Void>?
     func setFile(_ file: OmFileEntry<Void>?, for key: FileKey)
-    func eachFile(_ visit: (OmFileEntry<Void>) -> Void)
+    func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void)
 }
 
 /// Refresh state shared by all typed directory layouts.
@@ -93,6 +93,13 @@ final class OmRemoteListing {
 }
 
 extension OmDirectory {
+    func attachLocal(_ fd: FileHandle, inode: UInt64) {
+        if state.hasLocal {
+            removeContentsLocal(keepDirectory: false)
+        }
+        state.local = OmLocalDirectory(fd: fd, inode: inode, prefix: state.prefix)
+    }
+
     /// A listing already holds its directory. Recheck the current entry here
     /// after a stale read without walking the tree from the root.
     nonisolated(nonsending) func withRetry<R>(_ file: OmLocalFile, _ fn: (OmLocalFile) async throws -> R) async throws -> R? {
@@ -100,13 +107,14 @@ extension OmDirectory {
     }
 
     func reopen(_ stale: OmLocalFile) throws -> OmLocalFile? {
-        guard let key = fileKey(stale.name), var entry = getFile(for: key), let disk = entry.local else { return nil }
+        guard let key = fileKey(stale.name), let entry = getFile(for: key), let disk = entry.local else { return nil }
         guard disk === stale else { return disk }
         let handle = try stale.directory.fd.openRelative(path: stale.name, mode: .fileReadOnly)
-        entry.local = OmLocalFile(directory: stale.directory, name: stale.name, inode: stale.inode, fd: handle)
-        setFile(entry, for: key)
-        return entry.local
+        let fresh = OmLocalFile(directory: stale.directory, name: stale.name, inode: stale.inode, fd: handle)
+        setFile(.init(local: fresh, remote: entry.remote), for: key)
+        return fresh
     }
+
 }
 
 package extension OmDirectory {

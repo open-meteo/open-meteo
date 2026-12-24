@@ -52,14 +52,7 @@ package actor OmRemoteFile {
     package nonisolated let objectName: String
 
     nonisolated var currentVersion: FileVersion {
-        state.withLock { payload in
-            switch payload {
-            case .loading(let version, _), .none(let version), .deleted(let version), .error(_, _, let version):
-                return version
-            case .ready(let revision), .updatingPreloadBackground(_, let revision, _):
-                return revision.version
-            }
-        }
+        state.withLock { $0.version }
     }
 
     struct FileVersion: Hashable, Sendable {
@@ -149,6 +142,15 @@ package actor OmRemoteFile {
         /// An error occurred while initialising the payload. This could also contains unrecoverable network errors, corrupted file errors, file not found, modified errors and others.
         /// Errors are cleared every minute
         case error(Error, Timestamp, FileVersion)
+
+        var version: FileVersion {
+            switch self {
+            case .loading(let version, _), .none(let version), .deleted(let version), .error(_, _, let version):
+                return version
+            case .ready(let revision), .updatingPreloadBackground(_, let revision, _):
+                return revision.version
+            }
+        }
     }
 
     /// Cancellation and stale remote metadata are not terminal payload
@@ -190,11 +192,21 @@ package actor OmRemoteFile {
         return OmHttpReaderBackend(context: context, directory: directory, objectName: objectName, count: version.contentLength, eTag: version.eTag, lastModified: version.lastModified)
     }
 
-    /// Called from directory listing updates. Most of the times, content length and last modified did not change
-    package func updateFromDirectoryListing(context: S3ServerHealth, contentLength: Int, lastModified: Timestamp, eTag: String) async {
+    /// Stay on the listing caller's executor for unchanged files. A relisted 404 needs recovery even at the same version.
+    package nonisolated(nonsending) func updateFromDirectoryListing(context: S3ServerHealth, contentLength: Int, lastModified: Timestamp, eTag: String) async {
         assert(eTag.hasPrefix("\""))
         assert(eTag.hasSuffix("\""))
         let listedVersion = FileVersion(contentLength: contentLength, lastModified: lastModified, eTag: eTag)
+        let unchanged = state.withLock { payload in
+            if case .deleted = payload { return false }
+            return payload.version == listedVersion
+        }
+        guard !unchanged else { return }
+        await applyListedVersion(listedVersion, context: context)
+    }
+
+    /// Recheck after the actor hop because a reader may have refreshed the file meanwhile.
+    private func applyListedVersion(_ listedVersion: FileVersion, context: S3ServerHealth) async {
         switch payload {
         case .ready(let old), .updatingPreloadBackground(_, let old, _):
             if old.version == listedVersion { return }
