@@ -7,8 +7,6 @@ import OmFileIO
 /// Application environment settings. Remote backend, cache, and prefetch configuration
 /// is documented in `docs/remote-data.md` at the repository root.
 enum OpenMeteo {
-    static let remotePressureLevelsOnly = Environment.get("REMOTE_PRESSURE_LEVELS_ONLY") == "true"
-
     /// HTTP/1 connection limit per remote host, with headroom for metadata and health checks.
     static let remoteDataHTTPConnections: Int = {
         guard let value = Int(Environment.get("REMOTE_DATA_HTTP_CONNECTIONS") ?? "16"), value > 0 else {

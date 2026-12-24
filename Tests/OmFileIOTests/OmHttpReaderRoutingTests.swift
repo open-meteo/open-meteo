@@ -5,6 +5,11 @@ import OmTime
 @testable import OmFileIO
 
 struct OmHttpReaderRoutingTests {
+    @Test func objectPathsKeepStableUTF8Hashes() {
+        #expect("data/model/temperature_2m/".fnv1aHash64.addFnv1aHash("chunk_1500.om") == 0xd9289fd9e90bd79b)
+        #expect("data/météo/".fnv1aHash64.addFnv1aHash("風.om") == 0x35389194df10d5fc)
+    }
+
     @Test(arguments: ["", "data/model/temperature_2m/"])
     func objectReadsUseDirectoryEndpoint(prefix: String) async throws {
         var apps = [Application]()

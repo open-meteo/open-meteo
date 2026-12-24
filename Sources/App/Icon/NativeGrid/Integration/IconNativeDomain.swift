@@ -27,8 +27,8 @@ struct IconNativeDomain: GenericDomain, CustomStringConvertible {
 extension IconNativeDomain {
     init(definition: IconNativeDomains) async throws {
         var grid = try await definition.nativeGridFile.load()
-        let payload = try? await OmFileSystemManager.instance.get(
-            file: OmFileType.staticFile(domain: definition.domainRegistryStatic ?? definition.domainRegistry, variable: "HSURF")
+        let payload = try? await OmFileSystemManager.instance.getStaticFile(
+            domain: definition.domainRegistryStatic ?? definition.domainRegistry, variable: .elevation
         )
         let elevations: ElevationValues?
         if let payload {

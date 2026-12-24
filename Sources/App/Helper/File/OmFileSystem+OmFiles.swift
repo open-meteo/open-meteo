@@ -4,46 +4,47 @@ import AsyncHTTPClient
 import Logging
 import OmFileIO
 
-struct OmFileLocalRemoteOmReader {
+/// Share one immutable reader across cache hits, including its backend and optional run metadata.
+final class OmFileLocalRemoteOmReader {
     let reader: any OmFileReaderArrayProtocol<Float>
     let timestamps: [Timestamp]?
     let timeRangeDt: TimerangeDt?
     
-    init<Backend: OmFileReaderBackend>(remoteFile: Backend) async throws {
-        let readerRaw = try await OmFileReader(fn: remoteFile)
+    init<Backend: OmFileReaderBackend>(backend: Backend) async throws {
+        let readerRaw = try await OmFileReader(fn: backend)
         self.reader = try readerRaw.expectArray(of: Float.self)
-        self.timestamps = try await readerRaw.getChild(name: "time")?.asArray(of: Int.self)?.read().map(Timestamp.init)
-        self.timeRangeDt = try await readerRaw.getTimeRangeDt()
+        // Ordinary chunks have no time metadata.
+        guard readerRaw.numberOfChildren > 0 else {
+            self.timestamps = nil
+            self.timeRangeDt = nil
+            return
+        }
+        let metadata = try await readerRaw.getTimeMetadata()
+        self.timestamps = try await metadata.time?.asArray(of: Int.self)?.read().map(Timestamp.init)
+        self.timeRangeDt = metadata.range
     }
 }
 
 extension OmFileLocalRemoteOmReader: OmFilePayload {
-    init(fd: FileHandle) async throws {
+    convenience init(fd: FileHandle) async throws {
         // On a network file system, a mapped file that another machine replaces raises SIGBUS on the next page fault and ends the process. pread only fails the read
         if OpenMeteo.dataReadBackendPread {
-            try await self.init(localFile: FileHandleWithCount(fd))
+            try await self.init(backend: FileHandleWithCount(fd))
         } else {
-            try await self.init(localFile: MmapFile(fn: fd, advice: .random))
+            try await self.init(backend: MmapFile(fn: fd, advice: .random))
         }
     }
 
-    private init<Backend: OmFileReaderBackend>(localFile: Backend) async throws {
-        let readerRaw = try await OmFileReader(fn: localFile)
-        self.reader = try readerRaw.expectArray(of: Float.self)
-        self.timestamps = try await readerRaw.getChild(name: "time")?.asArray(of: Int.self)?.read().map(Timestamp.init)
-        self.timeRangeDt = try await readerRaw.getTimeRangeDt()
-    }
-    
-    init(file: OmHttpReaderBackend) async throws {
+    convenience init(file: OmHttpReaderBackend) async throws {
         let file = OmReaderBlockCache(backend: file, cache: OpenMeteo.dataBlockCache, cacheKey: file.cacheKey)
-        try await self.init(remoteFile: file)
+        try await self.init(backend: file)
     }
     
     func cachedOnly() async throws -> Self {
         guard let reader = reader as? OmFileReaderArray<OmReaderBlockCache<OmHttpReaderBackend, MmapFile>, Float> else {
             return self
         }
-        return try await Self(remoteFile: reader.fn.cachedOnly())
+        return try await Self(backend: reader.fn.cachedOnly())
     }
 
     func updateMetaData(file: OmHttpReaderBackend) async throws -> OmFileLocalRemoteOmReader {

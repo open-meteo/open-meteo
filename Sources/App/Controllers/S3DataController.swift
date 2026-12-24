@@ -328,7 +328,7 @@ struct S3DataController: RouteCollection {
         try FileManager.default.moveFileOverwrite(from: tempPath, to: absolutePath)
         
         let path = req.url.path
-        await OmFileSystemManager.instance.localFileSystem.publishedFile(at: path.dropFirst())
+        await OmFileSystemManager.instance.publishedFile(at: path.dropFirst())
         
         for queue in await lazyReplicationQueues(req) {
             await queue.upload(buffer: body, objectName: String(path.dropFirst(1)), contentType: req.headers.first(name: "content-type") ?? "application/octet-stream", lastModified: modifiedDate)
@@ -495,7 +495,7 @@ struct S3DataController: RouteCollection {
         await multipartHashes.remove(filePath: tempPath)
         
         let path = req.url.path
-        await OmFileSystemManager.instance.localFileSystem.publishedFile(at: path.dropFirst())
+        await OmFileSystemManager.instance.publishedFile(at: path.dropFirst())
         
         let queues = await lazyReplicationQueues(req)
         guard !queues.isEmpty else { return }
@@ -709,6 +709,13 @@ struct S3DataController: RouteCollection {
         }
         let directory: Substring
         if path.starts(with: "/data/") {
+            if path.hasSuffix(".om"), let slash = path.lastIndex(of: "/"), !path[..<slash].hasSuffix("/static") {
+                let stem = path[path.index(after: slash)...].dropLast(3)
+                if stem.hasPrefix("chunk_") || stem.hasPrefix("year_") {
+                    guard let separator = stem.firstIndex(of: "_"),
+                          OpenMeteoFileTree.VariableDirectory.parseIndex(stem[stem.index(after: separator)...]) != nil else { return nil }
+                }
+            }
             directory = OpenMeteo.dataDirectory.dropLast("/data/".count)
         } else if path.starts(with: "/data_run/") {
             directory = (OpenMeteo.dataRunDirectory ?? OpenMeteo.dataDirectory.replacingLastPathComponent(with: "data_run")).dropLast("/data_run/".count)
@@ -748,46 +755,8 @@ extension S3List.ListV2Query {
         guard self.list_type == 2, self.delimiter == "/", path.hasPrefix("/") == false, (path == "" || path.hasSuffix("/") == true), path.onlyContainsAlphanumericDashSlashDot else {
             throw S3ApiError.forbidden
         }
-        guard let directory = try await OmFileSystemManager.instance.getDirectoryContents(path: path, localOnly: localOnly) else {
-            throw S3ApiError.forbidden
-        }
-        // eTag uses "timestamp-filesize" for local files
-        let filesXml = directory.files.map { (name, attr) in
-            let eTag = "\(Int(attr.0.timeIntervalSince1970))-\(attr.1)"
-            return """
-            <Contents>
-                <Key>\(path)\(name)</Key>
-                <LastModified>\(attr.0.s3ListXmlDateFormat)</LastModified>
-                <Size>\(attr.1)</Size>
-                <ETag>&quot;\(eTag)&quot;</ETag>
-                <StorageClass>STANDARD</StorageClass>
-            </Contents>
-            """
-        }.joined(separator: "\n")
-        
-        let directoriesXml = directory.directories.map {
-            """
-            <CommonPrefixes>
-            <Prefix>\(path)\($0)/</Prefix>
-            </CommonPrefixes>
-            """
-        }.joined(separator: "\n")
-        
-        var headers = HTTPHeaders()
-        headers.add(name: .contentType, value: "application/xml")
-        return Response(status: .ok, headers: headers, body: .init(string: """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
-            <Name>openmeteo</Name>
-            <Prefix>\(path)</Prefix>
-            <KeyCount>\(directory.directories.count + directory.files.count)</KeyCount>
-            <MaxKeys>1000</MaxKeys>
-            <Delimiter>/</Delimiter>
-            <IsTruncated>false</IsTruncated>
-            \(directoriesXml)
-            \(filesXml)
-        </ListBucketResult>
-        """))
+        let xml = try await OmFileSystemManager.instance.listObjectsXML(path: path, localOnly: localOnly)
+        return Response(status: .ok, headers: ["Content-Type": "application/xml"], body: .init(string: xml))
     }
 }
 
@@ -997,41 +966,36 @@ extension Request {
         mediaType: HTTPMediaType,
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> () = { _ in }
     ) async throws -> Response {
-        if let response = try await fileSystem.localFileSystem.withFile(at: path, fn: { file, directory in
-            try await localFileStreamResponse(file, directory: directory, chunkSize: chunkSize, mediaType: mediaType, onCompleted: onCompleted)
-        }) {
-            return response
-        }
-        guard !localOnly, !OpenMeteo.remotePressureLevelsOnly || path.rangeFast(of: "hPa") != nil,
-              let remote = fileSystem.remoteFileSystem,
-              let file = try await remote.getRoot().getFile(fullPath: path) else {
-            throw Abort(.notFound)
-        }
-        let client = await file.file.makeCachedClient(context: file.context)
-        let cached = OmReaderBlockCache(backend: client, cache: OpenMeteo.dataBlockCache, cacheKey: client.cacheKey)
-        let size = Int64(client.count)
-        return try fileStreamResponse(size: size, modificationTimestamp: client.lastModified,
-                                      mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
-            let end = offset + Int64(byteCount)
-            for block in offset / Int64(chunkSize)..<end.divideRoundedUp(divisor: Int64(chunkSize)) {
-                let blockStart = block * Int64(chunkSize)
-                let blockEnd = min(size, (block + 1) * Int64(chunkSize))
-                let readOffset = max(offset, blockStart)
-                let readEnd = min(end, blockEnd)
-                let chunk = try await cached.getByteBuffer(offset: Int(readOffset), count: Int(readEnd - readOffset))
-                try await stream.writeBuffer(chunk)
+        let response = try await fileSystem.withFile(at: path, localOnly: localOnly) { file in
+            try await localFileStreamResponse(file, chunkSize: chunkSize, mediaType: mediaType, onCompleted: onCompleted)
+        } remote: { file in
+            let client = await file.file.makeCachedClient(context: file.context)
+            let cached = OmReaderBlockCache(backend: client, cache: OpenMeteo.dataBlockCache, cacheKey: client.cacheKey)
+            let size = Int64(client.count)
+            return try fileStreamResponse(size: size, modificationTimestamp: client.lastModified,
+                                          mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
+                let end = offset + Int64(byteCount)
+                for block in offset / Int64(chunkSize)..<end.divideRoundedUp(divisor: Int64(chunkSize)) {
+                    let blockStart = block * Int64(chunkSize)
+                    let blockEnd = min(size, (block + 1) * Int64(chunkSize))
+                    let readOffset = max(offset, blockStart)
+                    let readEnd = min(end, blockEnd)
+                    let chunk = try await cached.getByteBuffer(offset: Int(readOffset), count: Int(readEnd - readOffset))
+                    try await stream.writeBuffer(chunk)
+                }
             }
         }
+        guard let response else { throw Abort(.notFound) }
+        return response
     }
 
     private func localFileStreamResponse(
-        _ file: OmFileSystemLocal.File,
-        directory: OmFileSystemLocal.Directory,
+        _ file: OmLocalFile,
         chunkSize: Int,
         mediaType: HTTPMediaType,
         onCompleted: @escaping @Sendable (Result<Void, Error>) async throws -> ()
     ) async throws -> Response {
-        let opened = try await file.openWithMetadata(in: directory)
+        let opened = try await file.openWithMetadata()
         return try fileStreamResponse(size: opened.size, modificationTimestamp: opened.modificationTimestamp,
                                       mediaType: mediaType, onCompleted: onCompleted) { stream, offset, byteCount in
             let chunks = opened.fd.readChunks(in: offset..<(offset + Int64(byteCount)), chunkLength: .bytes(Int64(chunkSize)))

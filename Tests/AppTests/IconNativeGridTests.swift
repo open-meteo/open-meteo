@@ -9,26 +9,26 @@ import Testing
     @Test func localOmPayloadReadsDoNotLoadFileMetadata() async throws {
         let fixture = try await makeElevationFile([1, 2, 3, 4])
         defer { fixture.remove() }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = root.appendingPathComponent("dwd_icon/static")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: url) }
+        defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.copyItem(atPath: fixture.path, toPath: url.appendingPathComponent("file.om").path)
-        let directory = try OmFileSystemLocal.Directory(path: url.path)
-        await directory.updateIfRequired()
-        let file = try #require(await directory.getFile(name: "file.om"))
+        let fs = try OmFileSystemManager(paths: ["data": root.path])
+        let entry = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
         for _ in 0..<2 {
-            let values = try await file.with(payloadType: OmFileLocalRemoteOmReader.self, in: directory) {
+            let values = try await fs.with(OmFileEntry<OmFileLocalRemoteOmReader>.local(entry)) {
                 try await $0.reader.read()
             }
             #expect(values == [1, 2, 3, 4])
-            #expect(await file.metadata == nil)
+            #expect(entry.metadata == nil)
         }
-        let reopened = try #require(try await directory.reopenFile(stale: file))
-        let values = try await reopened.with(payloadType: OmFileLocalRemoteOmReader.self, in: directory) {
+        let reopened = try #require(try await fs.reopen(entry))
+        let values = try await fs.with(OmFileEntry<OmFileLocalRemoteOmReader>.local(reopened)) {
             try await $0.reader.read()
         }
         #expect(values == [1, 2, 3, 4])
-        #expect(await reopened.metadata == nil)
+        #expect(reopened.metadata == nil)
     }
 
     @Test func boundingBoxUsesCanonicalIDs() throws {

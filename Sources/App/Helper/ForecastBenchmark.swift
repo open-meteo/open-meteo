@@ -1,4 +1,5 @@
 #if FORECAST_BENCHMARK
+import AsyncHTTPClient
 import Foundation
 import OmFileFormat
 import OmFileIO
@@ -15,6 +16,12 @@ package struct ForecastBenchmarkQuery: Sendable {
         case dni15min = "Forecast.dni15min"
         case sameChunk = "Reader.concurrentSameChunk"
         case splitter = "OmFileSplitter.read"
+        case cachedLookup = "Filesystem.cachedLookup"
+        case uncachedLookup = "Filesystem.uncachedLookup"
+        case remoteUncachedLookup = "Filesystem.remoteUncachedLookup"
+        case remoteCachedLookup = "Filesystem.remoteCachedLookup"
+        case concurrentLookup = "Filesystem.concurrentLookup"
+        case listObjectsXML = "Filesystem.listObjectsXML"
     }
 
     private enum Failure: Error {
@@ -28,6 +35,7 @@ package struct ForecastBenchmarkQuery: Sendable {
     private static let berlin: Point = (52.52, 13.41)
     // Four days before the boundary between IFS chunks 1500 and 1501.
     private static let start = Timestamp(2023, 6, 1)
+    private static let solarStart = Timestamp(2026, 6, 26)
     private static let dailyVariables: [ForecastVariableDaily] = [
         .temperature_2m_min, .temperature_2m_max, .temperature_2m_mean, .precipitation_sum
     ]
@@ -40,6 +48,12 @@ package struct ForecastBenchmarkQuery: Sendable {
     private let gridpoint: Int
     private let variables: [ForecastVariable]
     private let locations: [Point]
+    private let remote: OmRemoteFileWithContext?
+
+    private static let lookupVariables = (0..<32).map {
+        OmFileSystemManager.Variable(name: "benchmark_variable_\($0)", ensembleMember: 0, previousDay: 0)
+    }
+    private static let history = "ecmwf_ifs025/benchmark_history/"
 
     private static let distributed: [Point] = (0..<100).map { i in
         let latitude = Float(i / 10) * 15 - 65
@@ -56,7 +70,7 @@ package struct ForecastBenchmarkQuery: Sendable {
         var names = ["temperature_2m", "relative_humidity_2m", "dew_point_2m"]
         if workload == .dni15min {
             names = ["direct_normal_irradiance"]
-            time = TimerangeDt(start: Timestamp(2026, 6, 26), nTime: 96, dtSeconds: 900).toSettings()
+            time = TimerangeDt(start: Self.solarStart, nTime: 96, dtSeconds: 900).toSettings()
         } else {
             time = TimerangeDt(start: Self.start, nTime: 7 * 24, dtSeconds: 3600).toSettings()
         }
@@ -78,7 +92,32 @@ package struct ForecastBenchmarkQuery: Sendable {
             try Self.writeFixtures(directory: directory, splitter: splitter)
         }
 
+        if workload == .remoteCachedLookup || workload == .remoteUncachedLookup {
+            remote = try await Self.prepareRemote(directory: directory)
+            try await remoteLookup()
+            return
+        }
+        remote = nil
         switch workload {
+        case .cachedLookup, .uncachedLookup:
+            try await localLookup()
+            return
+        case .concurrentLookup:
+            try await concurrentLookup()
+            return
+        case .listObjectsXML:
+            let source = directory + "ecmwf_ifs025/temperature_2m/chunk_1500.om"
+            // Standalone profiling shares these links across timing and diagnostics.
+            if !FileManager.default.fileExists(atPath: directory + Self.history + "chunk_0.om") {
+                for index in 0..<1000 {
+                    try FileManager.default.linkItem(atPath: source, toPath: directory + Self.history + "chunk_\(index).om")
+                }
+            }
+            let xml = try await listObjectsXML()
+            guard xml.xmlFirst("KeyCount") == "1000", xml.xmlSection("Contents").allSatisfy({ (Int($0.xmlFirst("Size") ?? "") ?? 0) > 0 }) else {
+                throw Failure.missingData(Self.history)
+            }
+            return
         case .dni15min:
             let forecast = try await read()
             guard let dni = forecast.first, dni.count == 96, dni.allSatisfy({ $0.isFinite && $0 >= 0 }),
@@ -170,12 +209,79 @@ package struct ForecastBenchmarkQuery: Sendable {
                     }
                 }
             }
-            let root = try writer.write(array: array.finalise(), name: "", children: [])
+            // Match OmFileSplitter.updateFromTimeOrientedStreaming3D. Both chunks
+            // belong to the same seven-day forecast, including its last native step.
+            let run = firstChunk == 1500 ? start : solarStart
+            let lastValidTime = run.add(days: 7).add(-EcmwfDomain.ifs025.dtSeconds)
+            let root = try writer.write(array: array.finalise(), name: "", children: [
+                try writer.write(value: run.timeIntervalSince1970, name: "forecast_reference_time", children: []),
+                try writer.write(value: lastValidTime.timeIntervalSince1970, name: "forecast_last_valid_time", children: [])
+            ])
             try writer.writeTrailer(rootVariable: root)
             try file.close()
             // The 104 native steps span exactly 13 daily cycles.
             try FileManager.default.copyItem(atPath: path + "/chunk_\(firstChunk).om", toPath: path + "/chunk_\(firstChunk + 1).om")
         }
+        // Standalone runs can cache the model directory before the filesystem cases run.
+        // Create every variable directory before the first lookup, sharing one real OM file.
+        try FileManager.default.createDirectory(atPath: directory + history, withIntermediateDirectories: true)
+        for variable in lookupVariables {
+            let path = directory + "ecmwf_ifs025/" + variable.name
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            try FileManager.default.linkItem(atPath: directory + "ecmwf_ifs025/temperature_2m/chunk_1500.om", toPath: path + "/chunk_1500.om")
+        }
+    }
+
+    private static func lookup(_ variable: OmFileSystemManager.Variable) async throws {
+        let manager = OmFileSystemManager.instance
+        let files = try await manager.files(domain: .ecmwf_ifs025, variable: variable, remote: false)
+        let dimensions = try await manager.with(files?.chunk(1500)) { $0.reader.getDimensionsCount() }
+        guard dimensions == 3 else { throw Failure.missingData(variable.name) }
+    }
+
+    package func localLookup() async throws {
+        try await Self.lookup(Self.lookupVariables[0])
+    }
+
+    package func evictReader() async throws {
+        if let remote {
+            guard await remote.file.evictForBenchmark() else { throw Failure.missingReader }
+        } else {
+            let files = try await OmFileSystemManager.instance.files(domain: .ecmwf_ifs025, variable: Self.lookupVariables[0], remote: false)
+            guard let local = files?.chunk(1500)?.local, await local.evictForBenchmark() else { throw Failure.missingReader }
+        }
+    }
+
+    private static func prepareRemote(directory: String) async throws -> OmRemoteFileWithContext {
+        let prefix = "ecmwf_ifs025/temperature_2m/"
+        let name = "chunk_1500.om"
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: directory + prefix + name))
+        // No endpoints or health checks. Populate the real block cache from the local fixture.
+        let context = S3ServerHealth(client: .shared, logger: .init(label: "benchmark"), servers: [], checksHealth: false)
+        let file = OmRemoteFile(directory: "data/" + prefix, objectName: name, contentLength: bytes.count,
+                                lastModified: start, eTag: #""0123456789abcdef0123456789abcdef""#)
+        let backend = await file.makeCachedClient(context: context)
+        let seed = OmReaderBlockCache(backend: DataAsClass(data: bytes), cache: OpenMeteo.dataBlockCache, cacheKey: backend.cacheKey)
+        _ = try await seed.getData(offset: 0, count: bytes.count)
+        guard try seed.cachedOnly().getData(offset: 0, count: bytes.count) == bytes else {
+            throw Failure.missingData(name)
+        }
+        return OmRemoteFileWithContext(file: file, context: context)
+    }
+
+    package func remoteLookup() async throws {
+        let dimensions = try await remote?.with { (payload: OmFileLocalRemoteOmReader) in
+            payload.reader.getDimensionsCount()
+        }
+        guard dimensions == 3 else { throw Failure.missingReader }
+    }
+
+    package func concurrentLookup() async throws {
+        try await Self.lookupVariables.foreachConcurrent(nConcurrent: 32) { try await Self.lookup($0) }
+    }
+
+    package func listObjectsXML() async throws -> String {
+        try await OmFileSystemManager.instance.listObjectsXML(path: "data/" + Self.history, localOnly: true)
     }
 
     package func readChunks() async throws -> [Float] {

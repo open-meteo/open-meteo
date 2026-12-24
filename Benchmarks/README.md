@@ -1,4 +1,4 @@
-# Forecast and solar benchmarks
+# Forecast, filesystem and solar benchmarks
 
 Run from the repository root with the [Swift Benchmark package](https://github.com/ordo-one/benchmark).
 
@@ -27,11 +27,21 @@ The plugin builds in release mode by default. The benchmark needs no server, syn
 | `Forecast.dni15min` | 96 quarter-hourly values of direct normal irradiance (DNI) for Berlin from three-hourly IFS 0.25° shortwave radiation |
 | `Reader.concurrentSameChunk` | 32 tasks reading the same eight three-hour temperature values from one Berlin chunk with one `GenericReader` per task |
 | `OmFileSplitter.read` | One Berlin temperature series across two files at the native three-hour resolution, without prefetch or derivation |
+| `Filesystem.cachedLookup` | Resolve one cached OM reader for chunk 1500 and check its dimension count |
+| `Filesystem.uncachedLookup` | Reopen chunk 1500 from the local directory, build the OM reader and check its dimension count |
+| `Filesystem.remoteCachedLookup` | Resolve a ready remote payload and check the OM reader's dimension count |
+| `Filesystem.remoteUncachedLookup` | Build a fresh remote OM reader from cached blocks and check its dimension count |
+| `Filesystem.concurrentLookup` | Run 32 tasks, each resolving a cached reader in a different variable directory |
+| `Filesystem.listObjectsXML` | Build the S3 ListObjectsV2 XML response for 1,000 local chunks with cached sizes and modification times |
 | `Solar.interpolate` | Interpolate 24 hourly shortwave radiation averages into 96 quarter-hour values |
 | `Solar.inPlace` | Fill 72 missing quarter-hours in a fresh 96-value buffer using the same 24 hourly averages |
 | `Solar.inPlace1024` | Interpolate 1,024 grid cells in a single call, filling 73,728 missing quarter-hours |
 
-The forecast fixtures use the global IFS grid, OM compression and two files per variable and date range (about 147 KiB total). Only the spatial chunks touched by the queries have payloads. The 18 temporary files contain fixed daily cycles of temperature, interval extrema, precipitation, humidity, wind components and shortwave radiation. Setup checks all requested series for finite values and verifies the midnight temperature, humidity and derived dew point. Each forecast creates fresh readers while the file system and OS caches stay warm. HTTP, parameter parsing, DEM elevation lookup and response formatting are excluded.
+The forecast fixtures use the global IFS grid, OM compression and two files per variable and date range. Each file has the regular chunk writer’s two scalar children, `forecast_reference_time` and `forecast_last_valid_time`. Both chunks share the same seven-day run. The run starts at 00:00 UTC on 1 June 2023 (26 June 2026 for the solar forecast). The final three-hourly step is at 21:00 UTC on day seven. Only the spatial chunks touched by the queries have payloads. The 18 temporary files contain fixed daily cycles of temperature, interval extrema, precipitation, humidity, wind components and shortwave radiation. Setup checks all requested series for finite values and verifies the midnight temperature, humidity and derived dew point. Each forecast creates fresh readers while the file system and OS caches stay warm. HTTP, parameter parsing, DEM elevation lookup and response formatting are excluded.
+
+The local filesystem fixtures use hard links to a single temperature file. Each path has its own cache entry. Setup opens the readers or warms the directory metadata before timing. The local cases include the typed directory lookup. Both remote cases start with a resolved S3 file handle and measure payload access directly. They seed and verify a temporary 4 MiB block cache with the same file and use no network endpoints. All lookup cases skip weather data decompression.
+
+The uncached cases evict one reader before each sample, outside the measured interval. Local eviction also closes the descriptor. Directory listings, OS pages and remote blocks stay warm, so the results measure reader initialization without network or cold disk latency. Each sample measures one lookup and fails if eviction or the dimension check fails. Run both cases with `--filter 'Filesystem[.](uncached|remoteUncached)Lookup.*'`.
 
 Daily setup verifies each day against 9 °C minimum, 24 °C maximum, 16.25 °C mean and 3 mm precipitation. The same-chunk case checks all 32 results against the native input series. It bypasses the per-request forecast cache so each task reaches the OM reader.
 
@@ -41,7 +51,7 @@ The solar benchmarks hardcode the 24 hourly shortwave means from `ZensunTests.be
 
 Each workload runs twice, with ten warm-up samples per pass. To run only the solar cases, append `--filter 'Solar.*'` to the command above.
 
-- The timing pass collects CPU time, wall time, available instruction counts and macOS CPU cycles for up to three seconds or 10,000 samples. Each sample of `OmFileSplitter.read`, `Solar.interpolate` and `Solar.inPlace` runs 1,000 operations to amortize clock and counter overhead. Swift Benchmark reports per-operation costs by default. Longer workloads run once per sample.
+- The timing pass collects CPU time, wall time, available instruction counts and macOS CPU cycles for up to three seconds or 10,000 samples. Each sample of `Filesystem.cachedLookup`, `Filesystem.remoteCachedLookup`, `OmFileSplitter.read`, `Solar.interpolate` and `Solar.inPlace` runs 1,000 operations to amortize clock and counter overhead. Swift Benchmark reports per-operation costs by default. Longer workloads run once per sample.
 - The `.diagnostics` pass measures allocations, allocated bytes, peak resident memory, ARC and syscalls for up to one second or 1,000 samples. Each sample runs one operation. This keeps ARC hooks and syscall collection out of the timing pass.
 
 Use `--skip '.*[.]diagnostics'` for timing only or `--filter '.*[.]diagnostics'` for diagnostics only. Regenerate baselines created before the passes were separated. Older baselines lack the diagnostic workload names and include instrumentation overhead in their timings.
@@ -67,7 +77,7 @@ For a call tree on macOS, build with `ENABLE_BENCHMARKS=1 swift build -c release
 
 Add the `benchmark` label to a pull request to run **Forecast benchmark**. Subsequent pushes rerun the job while the label is present. For a manual run, select the candidate branch under **Actions → Forecast benchmark → Run workflow** and enter the base branch, tag or commit (default `main`). Both revisions must contain the Forecast benchmark.
 
-The job measures the base and candidate sequentially on the same Linux runner. The Actions overview and PR comment combine the two passes into one row per workload. They include the Instructions column only when at least one workload has comparable instruction counts. Baselines last only for that job.
+The job measures the base and candidate sequentially on the same Linux runner. The Actions overview and PR comment combine the two passes into one row per workload. The ARC objects column counts Swift object allocations separately from total heap allocations. Retains and releases show reference-counting activity. The overview omits columns with no comparable data and shows the absolute change from a zero baseline, such as `0 → 3`. Baselines last only for that job.
 
 For pull requests from this repository, CI updates one benchmark comment with the median percentage changes and a link to the full report, even when a regression fails the check. Negative percentages indicate lower cost. A dash means the metric was unavailable. Fork PRs, Dependabot runs and manual runs use the Actions summary only.
 
