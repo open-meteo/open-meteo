@@ -29,6 +29,111 @@ public enum S3List {
         public let eTag: String
     }
 
+    /// Builds a ListObjectsV2 response in one buffer. The request prefix has
+    /// already been validated by the controller, but storage names can contain XML entities.
+    package struct Listing: ~Copyable {
+        private let remote: (any OmDirectory)?
+        private var directories = Set<String>()
+        private var files = Set<String>()
+        private let logger: Logger
+        private let prefix: String
+        private var xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+        <Name>openmeteo</Name><Prefix>
+        """
+        private var keyCount = 0
+
+        package init(prefix: String, fileCount: Int, merging remote: (any OmDirectory)?, logger: Logger) {
+            self.logger = logger
+            self.remote = remote
+            self.prefix = prefix
+            // Allow for the envelope and a typical chunk name, metadata and tags per file.
+            xml.reserveCapacity(320 + prefix.utf8.count + fileCount * (208 + prefix.utf8.count))
+            xml.append(prefix)
+            xml.append("</Prefix><MaxKeys>1000</MaxKeys><Delimiter>/</Delimiter><IsTruncated>false</IsTruncated>")
+        }
+
+        package mutating func appendDirectory(_ state: borrowing OmDirectoryState) {
+            guard state.present else { return }
+            if remote != nil && !directories.insert(state.name).inserted { return }
+            xml.append("\n<CommonPrefixes><Prefix>")
+            appendKey(state.name)
+            xml.append("/</Prefix></CommonPrefixes>")
+            keyCount += 1
+        }
+
+        /// A failed local stat leaves the name available for the S3 listing.
+        package nonisolated(nonsending) mutating func appendFile<Payload>(_ entry: OmFileEntry<Payload>, in directory: any OmDirectory) async {
+            if let disk = entry.local {
+                do {
+                    if let metadata = disk.metadata {
+                        appendFile(disk.name, lastModified: metadata.modificationTimestamp, size: metadata.size)
+                        return
+                    }
+                    if let metadata = try await directory.withRetry(disk, { try await $0.getMetadata() }) {
+                        appendFile(disk.name, lastModified: metadata.modificationTimestamp, size: metadata.size)
+                        return
+                    }
+                } catch {
+                    logger.warning("Could not stat \(prefix)\(disk.name): \(error)")
+                }
+            }
+            if let cloud = entry.remote {
+                let version = cloud.file.currentVersion
+                appendFile(cloud.file.objectName, lastModified: version.lastModified, size: Int64(version.contentLength))
+            }
+        }
+
+        private mutating func appendFile(_ name: String, lastModified: Timestamp, size: Int64) {
+            if remote != nil && !files.insert(name).inserted { return }
+            xml.append("\n<Contents><Key>")
+            appendKey(name)
+            xml.append("</Key><LastModified>")
+            lastModified.appendS3ListXmlDate(to: &xml)
+            xml.append("</LastModified><Size>")
+            let bytes = String(size)
+            xml.append(bytes)
+            xml.append("</Size><ETag>&quot;")
+            xml.append(String(lastModified.timeIntervalSince1970))
+            xml.append("-")
+            xml.append(bytes)
+            xml.append("&quot;</ETag><StorageClass>STANDARD</StorageClass></Contents>")
+            keyCount += 1
+        }
+
+        private mutating func appendKey(_ name: String) {
+            xml.append(prefix)
+            guard name.utf8.contains(where: { $0 == UInt8(ascii: "&") || $0 == UInt8(ascii: "<") || $0 == UInt8(ascii: ">") }) else {
+                xml.append(name)
+                return
+            }
+            for scalar in name.unicodeScalars {
+                switch scalar {
+                case "&": xml.append("&amp;")
+                case "<": xml.append("&lt;")
+                case ">": xml.append("&gt;")
+                default: xml.unicodeScalars.append(scalar)
+                }
+            }
+        }
+
+        package consuming func finish() -> String {
+            if let remote {
+                remote.eachChild { appendDirectory($0.state) }
+                remote.eachFile { _, entry in
+                    guard let cloud = entry.remote else { return }
+                    let version = cloud.file.currentVersion
+                    appendFile(cloud.file.objectName, lastModified: version.lastModified, size: Int64(version.contentLength))
+                }
+            }
+            xml.append("\n<KeyCount>")
+            xml.append(String(keyCount))
+            xml.append("</KeyCount></ListBucketResult>")
+            return xml
+        }
+    }
+
     /// List files and directories with AWS ListObjectsV2, following all continuation pages.
     /// Pass an empty delimiter to list all objects recursively under the prefix.
     /// The retry deadline is shared across all pages; an in-flight attempt may finish after it.

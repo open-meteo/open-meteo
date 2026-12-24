@@ -45,7 +45,7 @@ struct Dem90: GenericDomain {
     }
 
     /// Get elevation for coordinate. Access to om files is cached.
-    static func read(lat: Float, lon: Float) async throws -> Float {
+    static func read(lat: Float, lon: Float, fileSystem: OmFileSystemManager = .instance) async throws -> Float {
         if lat < -90 || lat >= 90 || lon < -180 || lon >= 180 {
             return .nan
         }
@@ -55,8 +55,7 @@ struct Dem90: GenericDomain {
         let lonrow = UInt64((lon + 180) * Float(px))
         var value: Float = .nan
         
-        let file = OmFileType.staticFile(domain: .copernicus_dem90, variable: "lat", chunk: lati)
-        try await OmFileSystemManager.instance.with(file: file) { omFile in
+        try await fileSystem.withLatitudeLine(lati) { omFile in
             try await omFile.reader.read(into: &value, range: [latrow..<latrow + 1, lonrow..<lonrow + 1], intoCubeOffset: nil, intoCubeDimension: nil)
         }
         return value
@@ -186,7 +185,7 @@ struct DownloadDemCommand: AsyncCommand {
             var scheduledCompressions = 0
 
             for lat in -90..<90 {
-                let file = OmFileType.staticFile(domain: .copernicus_dem90, variable: "lat", chunk: lat)
+                let file = OmFileType.demLatitudeLine(lat)
                 if FileManager.default.fileExists(atPath: file.getFilePath()) {
                     continue
                 }

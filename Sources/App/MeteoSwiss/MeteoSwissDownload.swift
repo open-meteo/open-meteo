@@ -80,7 +80,7 @@ struct MeteoSwissDownload: AsyncCommand {
         
         let directory = (domain.domainRegistryStatic ?? domain.domainRegistry).directory
         try FileManager.default.createDirectory(atPath: "\(directory)static", withIntermediateDirectories: true)
-        let weightsFile = "\(directory)static/nn_weights.om"
+        let weightsFile = "\(directory)static/\(StaticOmFile.weights.rawValue)"
         if !FileManager.default.fileExists(atPath: weightsFile) {
             let (latitudes, longitudes, landmask, elevation) = try await fetchCoordinates(logger: logger, client: client, collection: collection)
             logger.info("Calculating NN mapping")

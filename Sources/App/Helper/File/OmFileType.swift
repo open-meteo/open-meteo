@@ -9,9 +9,17 @@ enum OmFileSeriesType: String, StringEnumHashable {
     case rolling
 }
 
+enum StaticOmFile: String, StringEnumHashable, Sendable {
+    case elevation = "HSURF.om"
+    case soilType = "soil_type.om"
+    case coordinates = "coordinates.om"
+    case weights = "nn_weights.om"
+}
+
 enum OmFileType {
     case domainChunk(domain: DomainRegistry, variable: String, type: OmFileSeriesType, chunk: Int?, ensembleMember: Int, previousDay: Int)
-    case staticFile(domain: DomainRegistry, variable: String, chunk: Int? = nil)
+    case staticFile(domain: DomainRegistry, variable: StaticOmFile)
+    case demLatitudeLine(Int)
     
     /// Full forecast run horizon per run per variable. `data_run/<model>/<run>/<variable>.om`
     case run(domain: DomainRegistry, variable: String, run: IsoDateTime)
@@ -73,29 +81,6 @@ enum OmFileType {
             return 24*3600
         }
     }*/
-    
-    /// Relative file path like `/dwd_icon/temperature_2m/chunk_1234.om`
-    func getRelativeFilePath() -> String {
-        switch self {
-        case .domainChunk(let domain, let variable, let type, let chunk, let ensembleMember, let previousDay):
-            let ensembleMember = ensembleMember > 0 ? "_member\(ensembleMember.zeroPadded(len: 2))" : ""
-            let previousDay = previousDay > 0 ? "_previous_day\(previousDay)" : ""
-            if let chunk {
-                return "\(domain.rawValue)/\(variable)\(previousDay)\(ensembleMember)/\(type)_\(chunk).om"
-            }
-            return "\(domain.rawValue)/\(variable)\(previousDay)\(ensembleMember)/\(type).om"
-        case .staticFile(let domain, let variable, let chunk):
-            if let chunk {
-                // E.g. DEM model '/copernicus_dem90/static/lat_-1.om'
-                return "\(domain.rawValue)/static/\(variable)_\(chunk).om"
-            }
-            return "\(domain.rawValue)/static/\(variable).om"
-        case .run(domain: let domain, variable: let variable, run: let run):
-            return "\(domain.rawValue)/\(run.format_directoriesYYYYMMddhhmm)/\(variable).om"
-        }
-    }
-    
-
 }
 
 extension OmFileType: OmFileManagable {
@@ -103,18 +88,18 @@ extension OmFileType: OmFileManagable {
     func getRelativeFilePathWithData() -> String {
         switch self {
         case .domainChunk(let domain, let variable, let type, let chunk, let ensembleMember, let previousDay):
-            let ensembleMember = ensembleMember > 0 ? "_member\(ensembleMember.zeroPadded(len: 2))" : ""
-            let previousDay = previousDay > 0 ? "_previous_day\(previousDay)" : ""
-            if let chunk {
-                return "data/\(domain.rawValue)/\(variable)\(previousDay)\(ensembleMember)/\(type)_\(chunk).om"
+            let directory = OmFileSystemManager.Variable(name: variable, ensembleMember: ensembleMember, previousDay: previousDay).directoryName
+            if type == .master {
+                return "data/\(domain.rawValue)/\(directory)/master_0.om"
             }
-            return "data/\(domain.rawValue)/\(variable)\(previousDay)\(ensembleMember)/\(type).om"
-        case .staticFile(let domain, let variable, let chunk):
             if let chunk {
-                // E.g. DEM model '/copernicus_dem90/static/lat_-1.om'
-                return "data/\(domain.rawValue)/static/\(variable)_\(chunk).om"
+                return "data/\(domain.rawValue)/\(directory)/\(type)_\(chunk).om"
             }
-            return "data/\(domain.rawValue)/static/\(variable).om"
+            return "data/\(domain.rawValue)/\(directory)/\(type).om"
+        case .staticFile(let domain, let variable):
+            return "data/\(domain.rawValue)/static/\(variable.rawValue)"
+        case .demLatitudeLine(let latitude):
+            return "data/copernicus_dem90/static/lat_\(latitude).om"
         case .run(domain: let domain, variable: let variable, run: let run):
             return "data_run/\(domain.rawValue)/\(run.format_directoriesYYYYMMddhhmm)/\(variable).om"
         }

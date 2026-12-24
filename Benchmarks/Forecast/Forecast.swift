@@ -28,6 +28,9 @@ private let fixturePath: String = {
     unsetenv("DATA_SPATIAL_DIRECTORY")
     unsetenv("REMOTE_DATA_DIRECTORY")
     unsetenv("DATA_READ_BACKEND")
+    setenv("CACHE_FILE", path + "cache.bin", 1)
+    setenv("CACHE_SIZE", "4MB", 1)
+    setenv("BLOCK_SIZE", "64KB", 1)
     atexit {
         do {
             try FileManager.default.removeItem(at: directory)
@@ -82,8 +85,13 @@ let benchmarks: @Sendable () -> Void = {
     for pass in Pass.allCases {
         for workload in ForecastBenchmarkQuery.Workload.allCases {
             // The smallest Swift Benchmark batch above one is 1,000 operations.
-            let batch = workload == .splitter
+            let batch = workload == .cachedLookup || workload == .remoteCachedLookup || workload == .splitter
             Benchmark(workload.rawValue + pass.suffix, configuration: pass.configuration(batch: batch)) { (benchmark: Benchmark, query: ForecastBenchmarkQuery) in
+                // Unbatched samples reopen one reader. Exclude eviction from both passes.
+                if workload == .uncachedLookup || workload == .remoteUncachedLookup {
+                    try await query.evictReader()
+                    benchmark.startMeasurement()
+                }
                 #if os(macOS)
                 let start = pass == .timing ? try processCycles() : 0
                 #endif
@@ -95,6 +103,10 @@ let benchmarks: @Sendable () -> Void = {
                     case .daily: blackHole(try await query.readDaily())
                     case .sameChunk: blackHole(try await query.readConcurrentSameChunk())
                     case .splitter: blackHole(try await query.readChunks())
+                    case .cachedLookup, .uncachedLookup: try await query.localLookup()
+                    case .remoteCachedLookup, .remoteUncachedLookup: try await query.remoteLookup()
+                    case .concurrentLookup: try await query.concurrentLookup()
+                    case .listObjectsXML: blackHole(try await query.listObjectsXML())
                     }
                 }
                 #if os(macOS)
