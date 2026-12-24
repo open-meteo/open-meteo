@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 @testable import App
 import Testing
 import Vapor
@@ -111,5 +112,47 @@ import VaporTesting
         #expect(keys.first(where: { $0.key == "whitespace" })?.id == "customer")
         #expect(keys.first(where: { $0.key == "whitespace" })?.usageCurrentQuotaPeriod == 120)
         #expect(ApiKeyManager.KeyAndLimit.parseApiKeys(";;;,, \n").isEmpty)
+    }
+
+    @Test func prefetchLookAheadResolution() {
+        // Explicit override always wins regardless of backend or weight
+        #expect(OpenMeteo.prefetchLookAhead(forWeight: 1, hasRemoteData: true, override: 0) == 0)
+        #expect(OpenMeteo.prefetchLookAhead(forWeight: 500, hasRemoteData: false, override: 5) == 5)
+
+        // Remote backends always default to 3
+        #expect(OpenMeteo.prefetchLookAhead(forWeight: 1, hasRemoteData: true, override: nil) == 3)
+        #expect(OpenMeteo.prefetchLookAhead(forWeight: 500, hasRemoteData: true, override: nil) == 3)
+
+        // Local-only deployments prefetch low-weight queries and skip heavy multi-location ones
+        #expect(OpenMeteo.prefetchLookAhead(forWeight: 1, hasRemoteData: false, override: nil) == 3)
+        #expect(OpenMeteo.prefetchLookAhead(forWeight: 9.9, hasRemoteData: false, override: nil) == 3)
+        #expect(OpenMeteo.prefetchLookAhead(forWeight: 10, hasRemoteData: false, override: nil) == 0)
+        #expect(OpenMeteo.prefetchLookAhead(forWeight: 500, hasRemoteData: false, override: nil) == 0)
+    }
+
+    @Test func withApiParameterPassesResolvedPrefetchLookAhead() async throws {
+        struct RecordingResponder: ForecastapiResponder {
+            let weight: Float
+            let record: @Sendable (Int) -> Void
+
+            func calculateQueryWeight() -> Float { weight }
+
+            func response(format: ForecastResultFormatWithOptions?, concurrencySlot: Int?, prefetchLookAhead: Int, logger: Logger) async throws -> Response {
+                record(prefetchLookAhead)
+                return Response(status: .ok)
+            }
+        }
+
+        try await withApp { app in
+            for weight: Float in [2.5, 100.0] {
+                let captured = Atomic<Int>(-1)
+                let request = Request(application: app, method: .GET, url: "/v1/forecast",
+                                      on: app.eventLoopGroup.next())
+                _ = try await request.withApiParameter("api.") { _, _ in
+                    RecordingResponder(weight: weight) { captured.store($0, ordering: .relaxed) }
+                }
+                #expect(captured.load(ordering: .relaxed) == OpenMeteo.prefetchLookAhead(forWeight: weight))
+            }
+        }
     }
 }
