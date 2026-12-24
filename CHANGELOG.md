@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.10.2](https://github.com/open-meteo/open-meteo/compare/1.10.1...1.10.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* Fix ubuntu dpkg build and enable noble APT repo ([#2488](https://github.com/open-meteo/open-meteo/issues/2488)) ([3a46a03](https://github.com/open-meteo/open-meteo/commit/3a46a0361c4ff583866a9955832ee2f962e798ab))
+
+
+### Performance Improvements
+
+* Add automated CI benchmarks ([#2497](https://github.com/open-meteo/open-meteo/issues/2497)) ([9085ad3](https://github.com/open-meteo/open-meteo/commit/9085ad33bfb52a8f3eba154e1439a5f1d02e9cfc))
+* solar interpolation and reader construction ([#2502](https://github.com/open-meteo/open-meteo/issues/2502)) ([6bf4270](https://github.com/open-meteo/open-meteo/commit/6bf4270f347982503b41a5aea45f268d9a14d0fb))
+* update benchmark tests timings ([#2498](https://github.com/open-meteo/open-meteo/issues/2498)) ([a974c73](https://github.com/open-meteo/open-meteo/commit/a974c73816a1b690d3e457b94a36f4bd2a6d8bb1))
+
 ## [1.10.1](https://github.com/open-meteo/open-meteo/compare/1.10.0...1.10.1) (2026-12-22)
 
 
