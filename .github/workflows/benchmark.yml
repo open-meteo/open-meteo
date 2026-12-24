@@ -37,6 +37,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha || inputs.base }}
           persist-credentials: false
+      - name: Cache forecast grids and elevations
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/forecast-static/
+          key: forecast-static-v1
       - name: Measure base
         run: |
           swift package --allow-writing-to-directory .benchmarkBaselines/ benchmark baseline update base --target Forecast --no-progress

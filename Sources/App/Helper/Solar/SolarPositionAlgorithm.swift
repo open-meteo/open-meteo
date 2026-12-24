@@ -681,6 +681,12 @@ public struct SolarPositonFastLookup: Sendable {
         return (t - start).moduloPositive(count).moduloFraction(dt)
     }
 
+    /// Both series use the same 20-day grid.
+    func position(_ time: Timestamp) -> (declination: Float, equationOfTime: Float) {
+        let (index, fraction) = pos(time)
+        return (declination.interpolateHermiteRing(index, fraction), equationOfTime.interpolateHermiteRing(index, fraction))
+    }
+
     /// Get sun declination for a given time in DEGREE
     public func getDeclination(_ time: Timestamp) -> Float {
         let (index, fraction) = pos(time)
