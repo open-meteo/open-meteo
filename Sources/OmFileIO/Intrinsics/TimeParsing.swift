@@ -92,10 +92,21 @@ public extension StringProtocol {
     }
 }
 
-public extension Timestamp {
-    /// Format dates like `2023-11-14T04:32:17.000Z`
-    var s3ListXmlDateFormat: String {
+extension Timestamp {
+    /// Append the UTC timestamp directly to the listing, e.g. 2023-11-14T04:32:17.000Z.
+    func appendS3ListXmlDate(to xml: inout String) {
         let (year, month, day) = utcDateComponents
-        return "\(year)-\(Int(month).zeroPadded(len: 2))-\(Int(day).zeroPadded(len: 2))T\(hour.zeroPadded(len: 2)):\(minute.zeroPadded(len: 2)):\(second.zeroPadded(len: 2)).000Z"
+        xml.append(String(year))
+        xml.append(month < 10 ? "-0" : "-")
+        xml.append(String(month))
+        xml.append(day < 10 ? "-0" : "-")
+        xml.append(String(day))
+        xml.append(hour < 10 ? "T0" : "T")
+        xml.append(String(hour))
+        xml.append(minute < 10 ? ":0" : ":")
+        xml.append(String(minute))
+        xml.append(second < 10 ? ":0" : ":")
+        xml.append(String(second))
+        xml.append(".000Z")
     }
 }

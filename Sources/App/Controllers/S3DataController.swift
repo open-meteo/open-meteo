@@ -755,44 +755,8 @@ extension S3List.ListV2Query {
         guard self.list_type == 2, self.delimiter == "/", path.hasPrefix("/") == false, (path == "" || path.hasSuffix("/") == true), path.onlyContainsAlphanumericDashSlashDot else {
             throw S3ApiError.forbidden
         }
-        let directory = try await OmFileSystemManager.instance.getDirectoryContents(path: path, localOnly: localOnly)
-        // eTag uses "timestamp-filesize" for local files
-        let filesXml = directory.files.map { (name, attr) in
-            let eTag = "\(Int(attr.0.timeIntervalSince1970))-\(attr.1)"
-            return """
-            <Contents>
-                <Key>\(path)\(name)</Key>
-                <LastModified>\(attr.0.s3ListXmlDateFormat)</LastModified>
-                <Size>\(attr.1)</Size>
-                <ETag>&quot;\(eTag)&quot;</ETag>
-                <StorageClass>STANDARD</StorageClass>
-            </Contents>
-            """
-        }.joined(separator: "\n")
-        
-        let directoriesXml = directory.directories.map {
-            """
-            <CommonPrefixes>
-            <Prefix>\(path)\($0)/</Prefix>
-            </CommonPrefixes>
-            """
-        }.joined(separator: "\n")
-        
-        var headers = HTTPHeaders()
-        headers.add(name: .contentType, value: "application/xml")
-        return Response(status: .ok, headers: headers, body: .init(string: """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
-            <Name>openmeteo</Name>
-            <Prefix>\(path)</Prefix>
-            <KeyCount>\(directory.directories.count + directory.files.count)</KeyCount>
-            <MaxKeys>1000</MaxKeys>
-            <Delimiter>/</Delimiter>
-            <IsTruncated>false</IsTruncated>
-            \(directoriesXml)
-            \(filesXml)
-        </ListBucketResult>
-        """))
+        let xml = try await OmFileSystemManager.instance.listObjectsXML(path: path, localOnly: localOnly)
+        return Response(status: .ok, headers: ["Content-Type": "application/xml"], body: .init(string: xml))
     }
 }
 

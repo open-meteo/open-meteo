@@ -143,9 +143,11 @@ package actor OmFileSystem<Root: OmDirectory> {
         return try await remote(cloud)
     }
 
-    package func getDirectoryContents(path: String, localOnly: Bool) async throws -> (directories: Set<String>, files: [String: (lastModified: Timestamp, size: Int64)]) {
-        guard let node = try await directory(path[...], remote: !localOnly) else { return ([], [:]) }
-        return await node.contents(localOnly: localOnly, logger: logger)
+    package func listObjectsXML(path: String, localOnly: Bool) async throws -> String {
+        guard let node = try await directory(path[...], remote: !localOnly) else {
+            return S3List.Listing(prefix: path, fileCount: 0, localOnly: localOnly, logger: logger).finish()
+        }
+        return await node.listObjectsXML(localOnly: localOnly, logger: logger)
     }
 
     package nonisolated func with<R, Key: OmFileManagable>(file: Key, fn: (Key.Payload) async throws -> R) async throws -> R? {

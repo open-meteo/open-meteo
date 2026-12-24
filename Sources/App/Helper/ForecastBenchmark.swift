@@ -21,7 +21,7 @@ package struct ForecastBenchmarkQuery: Sendable {
         case remoteUncachedLookup = "Filesystem.remoteUncachedLookup"
         case remoteCachedLookup = "Filesystem.remoteCachedLookup"
         case concurrentLookup = "Filesystem.concurrentLookup"
-        case directoryContents = "Filesystem.directoryContents"
+        case listObjectsXML = "Filesystem.listObjectsXML"
     }
 
     private enum Failure: Error {
@@ -105,7 +105,7 @@ package struct ForecastBenchmarkQuery: Sendable {
         case .concurrentLookup:
             try await concurrentLookup()
             return
-        case .directoryContents:
+        case .listObjectsXML:
             let source = directory + "ecmwf_ifs025/temperature_2m/chunk_1500.om"
             // Standalone profiling shares these links across timing and diagnostics.
             if !FileManager.default.fileExists(atPath: directory + Self.history + "chunk_0.om") {
@@ -113,8 +113,8 @@ package struct ForecastBenchmarkQuery: Sendable {
                     try FileManager.default.linkItem(atPath: source, toPath: directory + Self.history + "chunk_\(index).om")
                 }
             }
-            let files = try await directoryContents()
-            guard files.count == 1000, files.values.allSatisfy({ $0.size > 0 }) else {
+            let xml = try await listObjectsXML()
+            guard xml.xmlFirst("KeyCount") == "1000", xml.xmlSection("Contents").allSatisfy({ (Int($0.xmlFirst("Size") ?? "") ?? 0) > 0 }) else {
                 throw Failure.missingData(Self.history)
             }
             return
@@ -280,8 +280,8 @@ package struct ForecastBenchmarkQuery: Sendable {
         try await Self.lookupVariables.foreachConcurrent(nConcurrent: 32) { try await Self.lookup($0) }
     }
 
-    package func directoryContents() async throws -> [String: (lastModified: Timestamp, size: Int64)] {
-        try await OmFileSystemManager.instance.getDirectoryContents(path: "data/" + Self.history, localOnly: true).files
+    package func listObjectsXML() async throws -> String {
+        try await OmFileSystemManager.instance.listObjectsXML(path: "data/" + Self.history, localOnly: true)
     }
 
     package func readChunks() async throws -> [Float] {

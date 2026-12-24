@@ -641,8 +641,9 @@ struct LocalFileFallbackTests {
             let fs = try OmFileSystemManager(paths: [:], server: server)
             let line = try #require(try await fs.latitudeLine(-1, remote: true)?.remote?.file)
             #expect(try await fs.file(at: latitudePath, remote: true)?.remote?.file === line)
-            let staticFiles = try await fs.getDirectoryContents(path: "data/meteoswiss_icon_ch1/static/", localOnly: false)
-            #expect(staticFiles.files["nn_weights.om"]?.size == 5)
+            let staticFiles = try await fs.listObjectsXML(path: "data/meteoswiss_icon_ch1/static/", localOnly: false)
+            #expect(staticFiles.xmlFirst("Key") == "data/meteoswiss_icon_ch1/static/nn_weights.om")
+            #expect(staticFiles.xmlFirst("Size") == "5")
             for name in names {
                 let key = try await fs.withFile(at: name) { _ in "unexpected local file" } remote: {
                     $0.file.directory + $0.file.objectName
@@ -652,9 +653,12 @@ struct LocalFileFallbackTests {
             for name in ignored {
                 #expect(try await fs.file(at: name, remote: true) == nil)
             }
-            let listing = try await fs.getDirectoryContents(path: "data_spatial/dwd_icon/", localOnly: false)
-            #expect(listing.directories == ["2026"])
-            #expect(Set(listing.files.keys) == ["latest.json", "in-progress.json"])
+            let listing = try await fs.listObjectsXML(path: "data_spatial/dwd_icon/", localOnly: false)
+            let local = try await fs.listObjectsXML(path: "data_spatial/dwd_icon/", localOnly: true)
+            #expect(local.xmlFirst("KeyCount") == "0")
+            #expect(listing.xmlFirst("KeyCount") == "3")
+            #expect(listing.xmlSection("CommonPrefixes").compactMap { $0.xmlFirst("Prefix") } == ["data_spatial/dwd_icon/2026/"])
+            #expect(Set(listing.xmlSection("Key").compactMap { $0.split(separator: "/").last }) == ["latest.json", "in-progress.json"])
         }
     }
 
@@ -710,6 +714,12 @@ struct LocalFileFallbackTests {
             let typed = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunk(2))
             #expect(typed.local === local)
             #expect(typed.remote?.file === remote)
+
+            let prefix = "data/dwd_icon/temperature_2m/"
+            let listing = try await fs.listObjectsXML(path: prefix, localOnly: false)
+            #expect(listing.xmlFirst("KeyCount") == "2")
+            #expect(Set(listing.xmlSection("Key").map(String.init)) == [prefix + "chunk_2.om", prefix + "chunk_3.om"])
+            #expect(Array(listing.xmlSection("Size")) == ["0", "0"])
 
             chunk.withLock { $0 = 4 }
             await fs.backgroundTaskRemote(now: Timestamp.now().add(121))

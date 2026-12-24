@@ -32,7 +32,7 @@ The plugin builds in release mode by default. The benchmark needs no server, syn
 | `Filesystem.remoteCachedLookup` | Resolve a ready remote payload and check the OM reader's dimension count |
 | `Filesystem.remoteUncachedLookup` | Build a fresh remote OM reader from cached blocks and check its dimension count |
 | `Filesystem.concurrentLookup` | Run 32 tasks, each resolving a cached reader in a different variable directory |
-| `Filesystem.directoryContents` | List 1,000 local chunk files with cached sizes and modification times |
+| `Filesystem.listObjectsXML` | Build the S3 ListObjectsV2 XML response for 1,000 local chunks with cached sizes and modification times |
 | `Solar.interpolate` | Interpolate 24 hourly shortwave radiation averages into 96 quarter-hour values |
 | `Solar.inPlace` | Fill 72 missing quarter-hours in a fresh 96-value buffer using the same 24 hourly averages |
 | `Solar.inPlace1024` | Interpolate 1,024 grid cells in a single call, filling 73,728 missing quarter-hours |

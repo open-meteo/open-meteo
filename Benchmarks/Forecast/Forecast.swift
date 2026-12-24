@@ -106,7 +106,7 @@ let benchmarks: @Sendable () -> Void = {
                     case .cachedLookup, .uncachedLookup: try await query.localLookup()
                     case .remoteCachedLookup, .remoteUncachedLookup: try await query.remoteLookup()
                     case .concurrentLookup: try await query.concurrentLookup()
-                    case .directoryContents: blackHole(try await query.directoryContents())
+                    case .listObjectsXML: blackHole(try await query.listObjectsXML())
                     }
                 }
                 #if os(macOS)

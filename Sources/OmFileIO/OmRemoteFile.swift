@@ -51,18 +51,15 @@ package actor OmRemoteFile {
     package nonisolated let directory: String
     package nonisolated let objectName: String
 
-    private var currentVersion: FileVersion {
-        switch payload {
-        case .loading(let version, _), .none(let version), .deleted(let version), .error(_, _, let version):
-            return version
-        case .ready(let revision), .updatingPreloadBackground(_, let revision, _):
-            return revision.version
+    nonisolated var currentVersion: FileVersion {
+        state.withLock { payload in
+            switch payload {
+            case .loading(let version, _), .none(let version), .deleted(let version), .error(_, _, let version):
+                return version
+            case .ready(let revision), .updatingPreloadBackground(_, let revision, _):
+                return revision.version
+            }
         }
-    }
-
-    package var listingMetadata: (lastModified: Timestamp, size: Int64) {
-        let version = currentVersion
-        return (version.lastModified, Int64(version.contentLength))
     }
 
     struct FileVersion: Hashable, Sendable {

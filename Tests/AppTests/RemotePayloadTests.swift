@@ -530,7 +530,7 @@ struct RemotePayloadTests {
             try await updating.value
             #expect(payload.gate.deletions == 1)
             #expect(try await fs.file(at: "data_run/dwd_icon/latest.json", remote: true)?.remote?.file == nil)
-            #expect(try await fs.getDirectoryContents(path: "data_run/dwd_icon/", localOnly: false).directories.isEmpty)
+            #expect(try await fs.listObjectsXML(path: "data_run/dwd_icon/", localOnly: false).xmlFirst("KeyCount") == "0")
             // A retired actor must not issue another listing, which would block on the gate.
             try await fs.refreshListing("data_run/dwd_icon/")
             #expect(try await fs.file(at: "data_run/dwd_icon/latest.json", remote: true)?.remote?.file == nil)

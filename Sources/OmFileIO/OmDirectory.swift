@@ -39,8 +39,10 @@ package protocol OmDirectory: AnyObject, SendableMetatype {
     func child(_ name: String, create: Bool) -> (any OmDirectory)?
     func eachChild(_ visit: (any OmDirectory) -> Void)
     func prune()
+    /// Serialize the current directory without refreshing or resolving its path again.
+    nonisolated(nonsending) func listObjectsXML(localOnly: Bool, logger: Logger) async -> String
     /// Parse once per lookup. A nil key rejects the name, a nil entry is a valid empty slot.
-    associatedtype FileKey = Never
+    associatedtype FileKey
     func fileKey(_ name: String) -> FileKey?
     func getFile(for key: FileKey) -> OmFileEntry<Void>?
     func setFile(_ file: OmFileEntry<Void>?, for key: FileKey)
@@ -76,7 +78,8 @@ package struct OmDirectoryState {
         return true
     }
 
-    package var present: Bool { local != nil || remote != nil }
+    package var hasLocal: Bool { local != nil }
+    package var present: Bool { hasLocal || remote != nil }
 }
 
 /// Replacing this state detaches an in-flight listing from its old S3 prefix.
@@ -90,42 +93,6 @@ final class OmRemoteListing {
 }
 
 extension OmDirectory {
-    nonisolated(nonsending) func contents(localOnly: Bool, logger: Logger) async -> (directories: Set<String>, files: [String: (lastModified: Timestamp, size: Int64)]) {
-        var directories = Set<String>()
-        eachChild { child in
-            if child.state.local != nil || (!localOnly && child.state.remote != nil) {
-                directories.insert(child.state.name)
-            }
-        }
-        var files = [String: (lastModified: Timestamp, size: Int64)]()
-        // Only entries that need an actor call must survive a suspension.
-        var pending = [OmFileEntry<Void>]()
-        eachFile { entry in
-            if let disk = entry.local, let metadata = disk.metadata {
-                files[disk.name] = (metadata.modificationTimestamp, metadata.size)
-            } else if entry.local != nil || (!localOnly && entry.remote != nil) {
-                pending.append(entry)
-            }
-        }
-        files.reserveCapacity(files.count + pending.count)
-        for entry in pending {
-            if let disk = entry.local {
-                do {
-                    if let metadata = try await withRetry(disk, { try await $0.getMetadata() }) {
-                        files[entry.name] = (metadata.modificationTimestamp, metadata.size)
-                        continue
-                    }
-                } catch {
-                    logger.warning("Could not stat \(state.prefix)\(entry.name): \(error)")
-                }
-            }
-            if !localOnly, let cloud = entry.remote {
-                files[entry.name] = await cloud.file.listingMetadata
-            }
-        }
-        return (directories, files)
-    }
-
     /// A listing already holds its directory. Recheck the current entry here
     /// after a stale read without walking the tree from the root.
     nonisolated(nonsending) func withRetry<R>(_ file: OmLocalFile, _ fn: (OmLocalFile) async throws -> R) async throws -> R? {
@@ -159,12 +126,4 @@ package extension OmDirectory {
         guard let key = fileKey(name) else { return nil }
         return getFile(for: key)
     }
-
-    func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {}
-}
-
-package extension OmDirectory where FileKey == Never {
-    func fileKey(_ name: String) -> Never? { nil }
-    func getFile(for key: Never) -> OmFileEntry<Void>? {}
-    func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
 }

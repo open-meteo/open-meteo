@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import OmFileIO
 import OmTime
 
@@ -47,6 +48,11 @@ final class OpenMeteoFileTree: OmDirectory {
     var state: OmDirectoryState
     init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
+    func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {}
+    func fileKey(_ name: String) -> Never? { nil }
+    func getFile(for key: Never) -> OmFileEntry<Void>? {}
+    func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
+
     let data = KeyedDirectory<DomainRegistry, DataTree>(prefix: "data/")
     let dataRun = KeyedDirectory<DomainRegistry, RunTree>(prefix: "data_run/")
     let dataSpatial = KeyedDirectory<DomainRegistry, SpatialTree>(prefix: "data_spatial/")
@@ -58,6 +64,14 @@ final class OpenMeteoFileTree: OmDirectory {
         case "data_spatial": return dataSpatial
         default: return nil
         }
+    }
+
+    func listObjectsXML(localOnly: Bool, logger: Logger) -> String {
+        var listing = S3List.Listing(prefix: state.prefix, fileCount: 0, localOnly: localOnly, logger: logger)
+        listing.appendDirectory(data.state)
+        listing.appendDirectory(dataRun.state)
+        listing.appendDirectory(dataSpatial.state)
+        return listing.finish()
     }
 
     func eachChild(_ visit: (any OmDirectory) -> Void) {
@@ -85,12 +99,22 @@ extension OpenMeteoFileTree {
         var state: OmDirectoryState
         init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
 
+        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {}
+        func fileKey(_ name: String) -> Never? { nil }
+        func getFile(for key: Never) -> OmFileEntry<Void>? {}
+        func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
+
         var children = [Key.Value: Child]()
     }
 
     final class DataTree: Branch {
         var state: OmDirectoryState
         init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
+
+        func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {}
+        func fileKey(_ name: String) -> Never? { nil }
+        func getFile(for key: Never) -> OmFileEntry<Void>? {}
+        func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
 
         typealias Key = String
         var children = [String: VariableDirectory]()
@@ -100,6 +124,13 @@ extension OpenMeteoFileTree {
             guard name == "static" else { return keyedChild(name, create: create) }
             if create && staticFiles == nil { staticFiles = StaticFiles(prefix: state.prefix + "static/") }
             return staticFiles
+        }
+
+        func listObjectsXML(localOnly: Bool, logger: Logger) -> String {
+            var listing = S3List.Listing(prefix: state.prefix, fileCount: 0, localOnly: localOnly, logger: logger)
+            if let staticFiles { listing.appendDirectory(staticFiles.state) }
+            appendKeyedChildren(to: &listing)
+            return listing.finish()
         }
 
         func eachChild(_ visit: (any OmDirectory) -> Void) {
@@ -179,6 +210,29 @@ extension OpenMeteoFileTree {
             }
         }
 
+        nonisolated(nonsending) func listObjectsXML(localOnly: Bool, logger: Logger) async -> String {
+            var count = 0
+            if !localOnly || state.hasLocal {
+                count = variables.count + latitudeLines.count
+                if meta != nil { count += 1 }
+                if grid != nil { count += 1 }
+                if elevation != nil { count += 1 }
+                if soilType != nil { count += 1 }
+                if coordinates != nil { count += 1 }
+                if weights != nil { count += 1 }
+            }
+            var listing = S3List.Listing(prefix: state.prefix, fileCount: count, localOnly: localOnly, logger: logger)
+            if let meta { await listing.appendFile(meta, in: self) }
+            if let grid { await listing.appendFile(grid, in: self) }
+            if let elevation { await listing.appendFile(elevation, in: self) }
+            if let soilType { await listing.appendFile(soilType, in: self) }
+            if let coordinates { await listing.appendFile(coordinates, in: self) }
+            if let weights { await listing.appendFile(weights, in: self) }
+            for line in latitudeLines.values { await listing.appendFile(line, in: self) }
+            for file in variables.values { await listing.appendFile(file, in: self) }
+            return listing.finish()
+        }
+
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             if let meta { visit(meta.typed()) }
             if let grid { visit(grid.typed()) }
@@ -251,6 +305,14 @@ extension OpenMeteoFileTree {
             latest = file?.typed()
         }
 
+        nonisolated(nonsending) func listObjectsXML(localOnly: Bool, logger: Logger) async -> String {
+            let count = latest == nil || (localOnly && !state.hasLocal) ? 0 : 1
+            var listing = S3List.Listing(prefix: state.prefix, fileCount: count, localOnly: localOnly, logger: logger)
+            appendKeyedChildren(to: &listing)
+            if let latest { await listing.appendFile(latest, in: self) }
+            return listing.finish()
+        }
+
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             if let latest { visit(latest.typed()) }
         }
@@ -285,6 +347,14 @@ extension OpenMeteoFileTree {
             }
         }
 
+        nonisolated(nonsending) func listObjectsXML(localOnly: Bool, logger: Logger) async -> String {
+            let count = localOnly && !state.hasLocal ? 0 : variables.count + (meta == nil ? 0 : 1)
+            var listing = S3List.Listing(prefix: state.prefix, fileCount: count, localOnly: localOnly, logger: logger)
+            if let meta { await listing.appendFile(meta, in: self) }
+            for file in variables.values { await listing.appendFile(file, in: self) }
+            return listing.finish()
+        }
+
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             if let meta { visit(meta.typed()) }
             for file in variables.values { visit(file.typed()) }
@@ -316,6 +386,14 @@ extension OpenMeteoFileTree {
 
         func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
             metadata[key] = file?.typed()
+        }
+
+        nonisolated(nonsending) func listObjectsXML(localOnly: Bool, logger: Logger) async -> String {
+            let count = localOnly && !state.hasLocal ? 0 : metadata.count
+            var listing = S3List.Listing(prefix: state.prefix, fileCount: count, localOnly: localOnly, logger: logger)
+            appendKeyedChildren(to: &listing)
+            for file in metadata.values { await listing.appendFile(file, in: self) }
+            return listing.finish()
         }
 
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
@@ -353,6 +431,14 @@ extension OpenMeteoFileTree {
             case .meta(let name): metadata[name] = file?.typed()
             case .timestep(let time): timesteps[time] = file?.typed()
             }
+        }
+
+        nonisolated(nonsending) func listObjectsXML(localOnly: Bool, logger: Logger) async -> String {
+            let count = localOnly && !state.hasLocal ? 0 : metadata.count + timesteps.count
+            var listing = S3List.Listing(prefix: state.prefix, fileCount: count, localOnly: localOnly, logger: logger)
+            for file in metadata.values { await listing.appendFile(file, in: self) }
+            for file in timesteps.values { await listing.appendFile(file, in: self) }
+            return listing.finish()
         }
 
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
@@ -496,6 +582,23 @@ extension OpenMeteoFileTree {
             }
         }
 
+        nonisolated(nonsending) func listObjectsXML(localOnly: Bool, logger: Logger) async -> String {
+            var count = 0
+            if !localOnly || state.hasLocal {
+                count = files.chunks.count + files.years.count
+                if files.master != nil { count += 1 }
+                if files.rolling != nil { count += 1 }
+                if files.seasonalBias != nil { count += 1 }
+            }
+            var listing = S3List.Listing(prefix: state.prefix, fileCount: count, localOnly: localOnly, logger: logger)
+            if let master = files.master { await listing.appendFile(master, in: self) }
+            if let rolling = files.rolling { await listing.appendFile(rolling, in: self) }
+            for file in files.chunks.values { await listing.appendFile(file, in: self) }
+            for file in files.years.values { await listing.appendFile(file, in: self) }
+            if let bias = files.seasonalBias { await listing.appendFile(bias, in: self) }
+            return listing.finish()
+        }
+
         func eachFile(_ visit: (OmFileEntry<Void>) -> Void) {
             if let master = files.master { visit(master.typed()) }
             if let rolling = files.rolling { visit(rolling.typed()) }
@@ -528,6 +631,18 @@ extension OpenMeteoFileTree.Branch {
         let child = Child(prefix: state.prefix + name + "/")
         children[key] = child
         return child
+    }
+
+    func listObjectsXML(localOnly: Bool, logger: Logger) -> String {
+        var listing = S3List.Listing(prefix: state.prefix, fileCount: 0, localOnly: localOnly, logger: logger)
+        appendKeyedChildren(to: &listing)
+        return listing.finish()
+    }
+
+    func appendKeyedChildren(to listing: inout S3List.Listing) {
+        for child in children.values {
+            listing.appendDirectory(child.state)
+        }
     }
 
     func eachChild(_ visit: (any OmDirectory) -> Void) {
