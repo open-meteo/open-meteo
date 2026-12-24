@@ -112,4 +112,23 @@ import Logging
         #expect(IconDownloadDomains.iconEuEps.getVarAndLevel(IconSurfaceVariable.relative_humidity_2m) == nil)
         #expect(IconDownloadDomains.iconD2.getVarAndLevel(IconSurfaceVariable.relative_humidity_2m)?.variable == "relhum_2m")
     }
+
+    @Test func cloudCeiling() {
+        let run = Timestamp(2026, 10, 7, 6)
+        for feed in IconDownloadDomains.allCases {
+            let field = feed.getVarAndLevel(IconSurfaceVariable.cloud_ceiling)
+            #expect((field != nil) == [.iconEu, .iconD2, .iconD2Ruc].contains(feed))
+        }
+        let field = IconDownloadDomains.iconEu.getVarAndLevel(IconSurfaceVariable.cloud_ceiling)!
+        #expect(IconDownloadDomains.iconEu.getGribUrl(field: field, run: run, leadSeconds: 3600)
+            == "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/CEILING/r/2026-10-07T06:00/s/PT001H00M.grib2")
+        #expect(!IconDownloadDomains.iconEu.skipHour(IconSurfaceVariable.cloud_ceiling, hour: 0, forDownload: false, run: run))
+        #expect(IconDownloadDomains.iconD2.downloadBatch(variable: IconSurfaceVariable.cloud_ceiling, hour: 1).output == .hourly)
+
+        var heights: [Float] = [1500, 300, 50, 14_400, .nan, 1000, 16_000, 19_678]
+        IconSurfaceVariable.cloud_ceiling.convertCloudHeightToAboveGround(data: &heights, elevation: [500, -999, 100, 400, 0, .nan, 0, 2500])
+        #expect(Array(heights.prefix(4)) == [1000, 300, 0, 14_000])
+        #expect(heights.suffix(4).allSatisfy { $0.isNaN })
+        #expect(ForecastSurfaceVariable(rawValue: IconSurfaceVariable.cloud_ceiling.rawValue) != nil)
+    }
 }
