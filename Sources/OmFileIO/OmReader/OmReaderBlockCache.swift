@@ -129,7 +129,11 @@ public final class OmReaderBlockCache<Backend: OmFileReaderBackend, Cache: Atomi
             let localBytes = (requested.lowerBound - blockStart)..<(requested.upperBound - blockStart)
             let key = coordinator.calculateCacheKey(fileKey: cacheKey, block: blocks.lowerBound)
 
-            if let cached = coordinator.cache.get(key: key, count: UInt64(blocks.count)) {
+            if case let (cached, recentlyAccessed)? = coordinator.cache.getForPrefetch(key: key, count: UInt64(blocks.count)) {
+                // The LUT shows an access within the last minute: the pages were advised or read recently
+                guard !recentlyAccessed else {
+                    continue
+                }
                 let offset = coordinator.cache.data.withMutableUnsafeBytes { UnsafeRawPointer($0.baseAddress!).distance(to: cached.baseAddress!) }
                 coordinator.cache.data.prefetchData(offset: offset + localBytes.lowerBound, count: localBytes.count)
                 continue

@@ -425,6 +425,8 @@ struct AtomicCacheCoordinatorTests {
         let boundary = ((physicalStart / pageSize + 1) * pageSize) - physicalStart
         for range in [(boundary + 1)..<(boundary + 18), (boundary - 1)..<(boundary + 1)] {
             storage.advisedRanges.withLock { $0.removeAll() }
+            // Blocks accessed within the last minute are not advised again
+            cache.cache.setLastAccess(key: cache.calculateCacheKey(fileKey: reader.cacheKey, block: 0), secondsAgo: 120)
             try await reader.prefetchData(offset: range.lowerBound, count: range.count)
             reader.adviseData(offset: range.lowerBound, count: range.count, advice: .willneed)
             let expected = (physicalStart + range.lowerBound)..<(physicalStart + range.upperBound)
@@ -443,6 +445,7 @@ struct AtomicCacheCoordinatorTests {
         let cache = AtomicCacheCoordinator(cache: AtomicBlockCache(data: storage, blockSize: blockSize))
         for key: UInt64 in [5, 7] {
             cache.cache.set(key: key, value: Data(repeating: UInt8(key), count: blockSize))
+            cache.cache.setLastAccess(key: key, secondsAgo: 120)
         }
         let probe = FetchProbe()
         let range = (blockSize - 6)..<(2 * blockSize + 7)
@@ -456,6 +459,9 @@ struct AtomicCacheCoordinatorTests {
         await probe.finish(6)
         try await waitUntil { cache.cache.get(key: 6, count: 1) != nil }
         storage.advisedRanges.withLock { $0.removeAll() }
+        for key: UInt64 in [5, 6, 7] {
+            cache.cache.setLastAccess(key: key, secondsAgo: 120)
+        }
         try await cache.prefetch(fileKey: 0, byteRange: (5 * blockSize + range.lowerBound)..<(5 * blockSize + range.upperBound), allowedWait: .zero, provider: { _, _ in
             Issue.record("The entire range is cached")
             return Data()
@@ -632,6 +638,7 @@ struct AtomicCacheCoordinatorTests {
         let cache = AtomicCacheCoordinator(cache: AtomicBlockCache(data: storage, blockSize: 64), maxConcurrentFetches: 1)
         for key: UInt64 in [5, 6] {
             Data(repeating: UInt8(key), count: 64).withUnsafeBytes { _ = cache.cache.set(key: key, value: $0) }
+            cache.cache.setLastAccess(key: key, secondsAgo: 120)
         }
         try await cache.prefetch(fileKey: 0, byteRange: (5 * 64)..<(7 * 64), allowedWait: .zero, provider: { _, _ in
             Issue.record("Cached prefetch must not fetch from the backend")
@@ -639,6 +646,9 @@ struct AtomicCacheCoordinatorTests {
         })
         #expect(storage.advisedRanges.withLock { $0.map(\.count) } == [128])
 
+        for key: UInt64 in [5, 6] {
+            cache.cache.setLastAccess(key: key, secondsAgo: 120)
+        }
         let probe = FetchProbe()
         // Includes cached pages plus a missing tail. Prefetch returns while that tail is still held.
         try await cache.prefetch(fileKey: 0, byteRange: (5 * 64)..<(9 * 64), allowedWait: .seconds(1), provider: { key, count in
