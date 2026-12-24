@@ -226,6 +226,31 @@ import Vapor
         }
     }
 
+    @Test(arguments: [true, false], [true, false])
+    func boundingBoxAddsPrecipitationProbability(coversCell: Bool, runAvailable: Bool) async throws {
+        let forecast = RunFixtureDomain(availability: .available(run.toTimestamp()))
+        let probability = RunFixtureDomain(
+            domainRegistry: .cmc_gem_geps,
+            grid: grid(coversLocation: coversCell),
+            availability: runAvailable ? .available(run.toTimestamp()) : .missing
+        )
+        let mapping = MultiDomains.DomainReaderMapping.singleWithPrecipitationProbability(forecast, GemVariable.self, precipitationProb: probability)
+        let result = try await MultiDomains.cmc_gem_rdps.getReaders(gridpoint: 0, mapping: mapping, options: options(run: run))
+        let mixer = try #require(result.hourly as? GenericReaderMultiSameType<ForecastVariable>)
+        // A missing probability run or a cell outside its grid must not affect the forecast reader.
+        #expect(mixer.readersHighestFirst.count == (coversCell && runAvailable ? 2 : 1))
+        #expect(mixer.modelLat == 45)
+        #expect(mixer.modelLon == -75)
+    }
+
+    @Test func boundingBoxProbabilityCannotReplaceMissingForecastRun() async throws {
+        let probability = RunFixtureDomain(domainRegistry: .cmc_gem_geps, availability: .available(run.toTimestamp()))
+        let mapping = MultiDomains.DomainReaderMapping.singleWithPrecipitationProbability(RunFixtureDomain(), GemVariable.self, precipitationProb: probability)
+        await #expect(throws: ForecastApiError.self) {
+            _ = try await MultiDomains.cmc_gem_rdps.getReaders(gridpoint: 0, mapping: mapping, options: options(run: run))
+        }
+    }
+
     private func grid(coversLocation: Bool) -> RegularGrid {
         RegularGrid(nx: 1, ny: 1, latMin: coversLocation ? 45 : 0, lonMin: -75, dx: 1, dy: 1)
     }
