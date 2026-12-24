@@ -21,6 +21,9 @@ struct OmFileSplitter {
     /// actually also in file
     let nTimePerFile: Int
 
+    /// Decoded chunks shared by the locations of one request. Only used to read single locations
+    var decodedChunks: DecodedChunkCache? = nil
+
     /// Compression ratio largly depends on chunk size for location. For small timeranges e.g. icon-d2 (121 timesteps per file the nlocation parameter effects the file size:
     /// 1 = 2.09 GB
     /// 2 = 1.15 GB
@@ -43,7 +46,7 @@ struct OmFileSplitter {
         max(6, 3072 / nTimePerFile)
     }
 
-    init<Domain: GenericDomain>(_ domain: Domain, nMembers: Int? = nil, chunknLocations: Int? = nil) {
+    init<Domain: GenericDomain>(_ domain: Domain, nMembers: Int? = nil, chunknLocations: Int? = nil, decodedChunks: DecodedChunkCache? = nil) {
         self.init(
             domain: domain.domainRegistry,
             nMembers: max(nMembers ?? domain.countEnsembleMember, 1),
@@ -53,6 +56,7 @@ struct OmFileSplitter {
             masterTimeRange: domain.masterTimeRange,
             chunknLocations: chunknLocations
         )
+        self.decodedChunks = decodedChunks
     }
 
     init(domain: DomainRegistry, nMembers: Int, nx: Int, ny: Int, nTimePerFile: Int, masterTimeRange: Range<Timestamp>?, chunknLocations: Int? = nil) {
@@ -177,16 +181,24 @@ struct OmFileSplitter {
     }
 
     func read<Variable: GenericVariable>(variable: Variable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil) async throws -> [Float] {
+        if let data = try await readIfPresent(variable: variable, location: location, level: level, time: time, run: run) {
+            return data
+        }
+        OmMetrics.memoryReadAllocated.wrappingAdd(time.time.count * location.count * MemoryLayout<Float>.stride, ordering: .relaxed)
+        return [Float](repeating: .nan, count: time.time.count * location.count)
+    }
+
+    /// Like `read`, but returns nil if no file stores this variable for the requested time.
+    /// Callers can then skip interpolation and aggregation of data that would only contain NaN.
+    func readIfPresent<Variable: GenericVariable>(variable: Variable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil) async throws -> [Float]? {
         let indexTime = time.time.toIndexTime()
         let nTime = indexTime.count
         var start = indexTime.lowerBound
-        OmMetrics.memoryReadAllocated.wrappingAdd(nTime * location.count * MemoryLayout<Float>.stride, ordering: .relaxed)
-        
-        /// If yearly files are present, the start parameter is moved to read fewer files later
-        var out = [Float](repeating: .nan, count: nTime * location.count)
-        
+
         /// Read individual runs from dedicated database
         if let run {
+            OmMetrics.memoryReadAllocated.wrappingAdd(nTime * location.count * MemoryLayout<Float>.stride, ordering: .relaxed)
+            var out = [Float](repeating: .nan, count: nTime * location.count)
             let file = OmFileType.run(domain: domain, variable: variable.omFileName.file, run: run)
             try await OmFileSystemManager.instance.with(file: file) { omFile in
                 guard let timestamps = omFile.timestamps else {
@@ -237,8 +249,15 @@ struct OmFileSplitter {
         }
 
         guard let directory = try await OmFileSystemManager.instance.getSeriesDirectory(domain: domain, variable: variable.omFileName.file, ensembleMember: time.ensembleMember, previousDay: time.previousDay) else {
-            return out
+            return nil
         }
+        /// Without master, yearly or rolling files, only time chunks can contain data
+        if masterTimeRange == nil, directory.yearRange.isEmpty, nMembers <= 1, indexTime.divideRoundedUp(divisor: nTimePerFile).clamped(to: directory.chunkRange).isEmpty {
+            return nil
+        }
+        OmMetrics.memoryReadAllocated.wrappingAdd(nTime * location.count * MemoryLayout<Float>.stride, ordering: .relaxed)
+        /// If yearly files are present, the start parameter is moved to read fewer files later
+        var out = [Float](repeating: .nan, count: nTime * location.count)
 
         if let masterTimeRange {
             let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
@@ -294,11 +313,46 @@ struct OmFileSplitter {
             guard let offsets = subring.intersect(fileTime: fileTime) else {
                 continue
             }
+            if let decodedChunks, location.count == 1, nMembers <= 1 {
+                try await readChunkSegment(directory: directory, decodedChunks: decodedChunks, variable: variable.omFileName.file, time: time, timeChunk: timeChunk, location: location.lowerBound, level: level, timeOffsets: (offsets.file, offsets.array.add(delta)), into: &out, nTime: nTime)
+                continue
+            }
             try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile in
                 try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: (offsets.file, offsets.array.add(delta)))
             }
         }
         return out
+    }
+
+    /// Read one location from a time chunk. Decode all cells of the same chunk in this grid row once and keep them in
+    /// `decodedChunks`, so neighbouring locations of the same request copy their values instead of decoding again.
+    private func readChunkSegment(directory: OmFileSystemManager.SeriesDirectory, decodedChunks: DecodedChunkCache, variable: String, time: TimerangeDtAndSettings, timeChunk: Int, location: Int, level: Int, timeOffsets: (file: Range<Int>, array: Range<Int>), into out: inout [Float], nTime: Int) async throws {
+        let x = location % nx
+        let segmentStart = location - x % chunknLocations
+        let segmentEnd = min(segmentStart + chunknLocations, location - x + nx)
+        let nFileTime = timeOffsets.file.count
+        let key = DecodedChunkCache.Key(domain: domain, variable: variable, ensembleMember: time.ensembleMember, previousDay: time.previousDay, timeChunk: timeChunk, segmentStart: segmentStart, fileTime: timeOffsets.file)
+        var segment = decodedChunks.get(key)
+        if segment == nil {
+            segment = try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile -> [Float] in
+                guard omFile.reader.getDimensionsCount() == 3 else {
+                    // Legacy files store levels in the location dimension. Read them directly.
+                    try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location ..< location + 1, level: level, timeOffsets: timeOffsets)
+                    return []
+                }
+                var data = [Float](repeating: .nan, count: (segmentEnd - segmentStart) * nFileTime)
+                try await omFile.reader.read3D(into: &data, ny: ny, nx: nx, nTime: nFileTime, nMembers: nMembers, location: segmentStart ..< segmentEnd, level: level, timeOffsets: (timeOffsets.file, 0 ..< nFileTime))
+                decodedChunks.insert(key, data)
+                return data
+            }
+        }
+        guard let segment, !segment.isEmpty else {
+            return
+        }
+        let source = (location - segmentStart) * nFileTime
+        for i in 0 ..< nFileTime {
+            out[timeOffsets.array.lowerBound + i] = segment[source + i]
+        }
     }
 
     /**

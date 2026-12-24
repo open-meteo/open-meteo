@@ -164,7 +164,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         let coords = modelCoordinates ?? domain.grid.getCoordinates(gridpoint: position)
         self.modelLat = coords.latitude
         self.modelLon = coords.longitude
-        self.omFileSplitter = OmFileSplitter(domain)
+        self.omFileSplitter = OmFileSplitter(domain, decodedChunks: options.decodedChunks)
         self.run = options.run
     }
 
@@ -182,7 +182,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         self.targetElevation = elevation.isNaN ? gridpoint.gridElevation.numeric : elevation
         self.run = options.run
 
-        omFileSplitter = OmFileSplitter(domain)
+        omFileSplitter = OmFileSplitter(domain, decodedChunks: options.decodedChunks)
 
         (modelLat, modelLon) = domain.grid.getCoordinates(gridpoint: gridpoint.gridpoint)
     }
@@ -203,9 +203,9 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time.with(time: timeRead), run: run)
     }
 
-    /// Read
-    private func readRaw(variable: Variable, time: TimerangeDtAndSettings) async throws -> [Float] {
-        return try await omFileSplitter.read(variable: variable, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
+    /// Read. Returns nil if the domain does not store this variable for the requested time
+    private func readRaw(variable: Variable, time: TimerangeDtAndSettings) async throws -> [Float]? {
+        return try await omFileSplitter.readIfPresent(variable: variable, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
     }
     
     /// Scale and apply elevation correction. Must be done after temporal interpolation to preserve scaling
@@ -228,8 +228,14 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         guard variable.supportsTimeRange(time.time) else {
             return DataAndUnit(Array(repeating: .nan, count: time.time.count), variable.unit)
         }
+        /// Interpolation, aggregation and scaling keep NaN. Skip them if there is no data at all
+        var missing: DataAndUnit {
+            DataAndUnit([Float](repeating: .nan, count: time.time.count), variable.unit == .pascal ? .hectopascal : variable.unit)
+        }
         if time.dtSeconds == domain.dtSeconds {
-            let data = try await readRaw(variable: variable, time: time)
+            guard let data = try await readRaw(variable: variable, time: time) else {
+                return missing
+            }
             return scale(data: data, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
         }
         let interpolationType = variable.interpolation
@@ -237,14 +243,18 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         if time.dtSeconds > domain.dtSeconds {
             // Aggregate data
             let timeRead = time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
-            let data = try await readRaw(variable: variable, time: time.with(time: timeRead))
+            guard let data = try await readRaw(variable: variable, time: time.with(time: timeRead)) else {
+                return missing
+            }
             let aggregated = data.aggregate(type: interpolationType, timeOld: timeRead, timeNew: time.time)
             return scale(data: aggregated, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
         }
 
         // Interpolate data
         let timeLow = time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
-        let data = try await readRaw(variable: variable, time: time.with(time: timeLow))
+        guard let data = try await readRaw(variable: variable, time: time.with(time: timeLow)) else {
+            return missing
+        }
         let interpolated = data.interpolate(type: interpolationType, timeOld: timeLow, timeNew: time.time, latitude: modelLat, longitude: modelLon, scalefactor: variable.scalefactor)
         return scale(data: interpolated, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
     }
