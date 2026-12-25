@@ -3,10 +3,10 @@
 Run from the repository root with the [Swift Benchmark package](https://github.com/ordo-one/benchmark).
 
 ```sh
-ENABLE_BENCHMARKS=1 swift package benchmark --target Forecast --no-progress
+ENABLE_BENCHMARKS=1 swift package --allow-network-connections all --allow-writing-to-directory .build/forecast-static benchmark --target Forecast --no-progress
 ```
 
-The plugin builds in release mode by default. The benchmark needs no server, sync, credentials or local weather data. SwiftPM resolves the optional benchmark dependencies when enabled.
+The plugin builds in release mode by default. The `best_match` cases download missing static files from public Open-Meteo S3 during setup. Once cached, omit both `--allow-*` options for offline runs. Other workloads use local synthetic fixtures. SwiftPM resolves the optional benchmark dependencies when enabled.
 
 ## Workloads
 
@@ -19,6 +19,8 @@ The plugin builds in release mode by default. The benchmark needs no server, syn
 | Benchmark | One measured iteration |
 |---|---|
 | `Berlin.ecmwf_ifs025.hourly` | One forecast for the three variables above |
+| `Berlin.best_match.construction` | Construct hourly and daily readers for Berlin (52.52, 13.41), with ICON-D2 RUC first |
+| `NewYork.best_match.construction` | Construct hourly and daily readers for New York (40.7128, -74.0060), with HRRR first |
 | `Forecast.distributed100` | 100 locations on a global 10 × 10 grid, read sequentially |
 | `Forecast.nearby100` | 100 neighbouring IFS cells near Berlin, read sequentially |
 | `Forecast.concurrent32` | 32 independent reader tasks for the first 32 distributed locations |
@@ -30,6 +32,10 @@ The plugin builds in release mode by default. The benchmark needs no server, syn
 | `Solar.interpolate` | Interpolate 24 hourly shortwave radiation averages into 96 quarter-hour values |
 | `Solar.inPlace` | Fill 72 missing quarter-hours in a fresh 96-value buffer using the same 24 hourly averages |
 | `Solar.inPlace1024` | Interpolate 1,024 grid cells in a single call, filling 73,728 missing quarter-hours |
+
+Run both construction cases with `--filter '.*best_match.*'`. Each iteration calls `MultiDomains.best_match.getReaders` with land selection, unspecified elevation and 15-minute data disabled. Setup verifies eight top-level hourly readers in Berlin or six in New York plus a daily reader in each city. Timing includes reader creation and release with warmed caches. It excludes downloads, HTTP handling, DEM lookup, prefetching and forecast reads.
+
+Together the two cases cache five native ICON grids and 18 model elevation files in `.build/forecast-static/` (about 140 MiB total). Setup links the required files into the temporary data directory. Cleanup removes the links and leaves the cached files for subsequent runs. To refresh a file, remove its cached copy before running the benchmark. The native ICON-EU ensemble publishes only its grid and metadata.
 
 The forecast fixtures use the global IFS grid, OM compression and two files per variable and date range (about 147 KiB total). Only the spatial chunks touched by the queries have payloads. The 18 temporary files contain fixed daily cycles of temperature, interval extrema, precipitation, humidity, wind components and shortwave radiation. Setup checks all requested series for finite values and verifies the midnight temperature, humidity and derived dew point. Each forecast creates fresh readers while the file system and OS caches stay warm. HTTP, parameter parsing, DEM elevation lookup and response formatting are excluded.
 

@@ -508,6 +508,23 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func solarFactorsResetBetweenLocations(satellite: Bool) {
+        // At noon UTC the first cell is in daylight and the last is in darkness.
+        // The gap-free middle cell does not need any solar factors.
+        let grid = RegularGrid(nx: 3, ny: 1, latMin: 0, lonMin: 0, dx: 90, dy: 1)
+        let time = TimerangeDt(start: Timestamp(2026, 6, 20, 11), nTime: 3, dtSeconds: 3600)
+        var values: [Float] = [100, .nan, 100, 1, 2, 3, 100, .nan, 100]
+        if satellite {
+            values.interpolateInplaceSolarSatellite(time: time, grid: grid, locationRange: 0..<3)
+        } else {
+            values.interpolateInplaceSolarBackwardsAveraged(time: time, grid: grid, locationRange: 0..<3)
+        }
+        #expect(values[1] > 0)
+        #expect(values[3...5] == [1, 2, 3])
+        #expect(values[7] == 0)
+    }
+
     @Test func solarInterpolationMemberIndependence() {
         let grid = RegularGrid(nx: 1, ny: 1, latMin: 80, lonMin: 0, dx: 1, dy: 1)
         let time = TimerangeDt(start: Timestamp(2026, 6, 20), nTime: 40, dtSeconds: 3600)

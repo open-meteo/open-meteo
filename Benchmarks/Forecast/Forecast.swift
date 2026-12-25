@@ -89,6 +89,7 @@ let benchmarks: @Sendable () -> Void = {
                 #endif
                 for _ in benchmark.scaledIterations {
                     switch workload {
+                    case .berlinBestMatch, .newYorkBestMatch: blackHole(try await query.constructBestMatch())
                     case .berlin, .derived, .dni15min: blackHole(try await query.read())
                     case .distributed, .nearby: blackHole(try await query.readLocations())
                     case .concurrent: blackHole(try await query.readConcurrent())

@@ -51,7 +51,7 @@ import Testing
     @Test func statisticsAreCalculatedBeforeSourceFallback() async throws {
         let lower = VariableDailyDeriver(reader: MemberReader(values: [[2, 2], [10, 10]]), countEnsembleMember: 2)
         let higher = VariableDailyDeriver(reader: MemberReader(values: [[.nan, 20], [100, 40]]), countEnsembleMember: 2)
-        let mixed = GenericReaderMultiSameType<ForecastVariableDaily>(reader: [lower, higher], prefetchAllReaders: true)
+        let mixed = GenericReaderMultiSameType<ForecastVariableDaily>(readersHighestFirst: [higher, lower], prefetchAllReaders: true)
         // Raw-member fallback would produce 51 at the first sample instead of 6.
         #expect(try await mixed.get(variable: .river_discharge_mean, time: time)?.data == [6, 30])
     }
