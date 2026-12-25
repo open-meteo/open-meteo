@@ -99,6 +99,7 @@ Apps:
 - [ShackScreen](https://github.com/maxhayim/ShackScreen) Free, open-source launcher dashboard for the TV in a ham radio shack (Android TV, Google TV, Fire TV and tablets). Its Weather widget shows current conditions, the next hours, sunrise or sunset and UV from Open-Meteo.
 - [SkyMuse](https://github.com/cakephone/skymuse) Minimal, privacy-respecting weather app. Built with web technologies.
 - [Slideshow](https://slideshow.digital/) Digital Signage app for Android
+- [Slopie](https://slopie.app) 3D ski map of more than 4,000 ski resorts on iPhone, Android and the web, with each resort's forecast of new snow, wind and the freezing level at its summit, middle and base.
 - [Snowlist](https://snowlist.org) Ski resort ratings from open data, with snow forecasts and ERA5 snowfall history for 150+ resorts.
 - [Snow Now](https://snow-now.com/) Free snow and mountain forecasts for ski resorts and 10,800 mountains, in 14 languages.
 - [solXpect](https://github.com/woheller69/solxpect) Android app which forecasts the output of your solar power plant
