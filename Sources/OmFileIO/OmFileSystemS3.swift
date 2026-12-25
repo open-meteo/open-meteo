@@ -14,21 +14,21 @@ extension OmFileSystem {
         }
     }
 
-    private func refreshRemote(_ node: any OmDirectory, now: Timestamp) async {
+    private func refreshRemote(_ node: any OmDirectory<OmRemoteFile>, now: Timestamp) async {
         guard let state = node.state.remote, let access = state.lastAccess,
               !access.olderThan(seconds: 30 * 60, now: now) else { return }
         if state.lastValidated?.olderThan(seconds: 120, now: now) != false {
             do { try await updateRemote(node) }
             catch { logger.warning("Cannot refresh \(node.state.prefix): \(error)") }
         }
-        var children = [any OmDirectory]()
+        var children = [any OmDirectory<OmRemoteFile>]()
         node.eachChild { if $0.state.remote?.lastAccess != nil { children.append($0) } }
         for child in children { await refreshRemote(child, now: now) }
     }
 
     /// Serialize listings for one prefix. Retiring a prefix severs its state before
     /// awaiting file retirement, so a late response cannot resurrect removed files.
-    func updateRemote(_ node: any OmDirectory) async throws {
+    func updateRemote(_ node: any OmDirectory<OmRemoteFile>) async throws {
         guard let server, let state = node.state.remote else { return }
         if state.waiters != nil {
             OmFileSystemMetrics.fileRemoteDirectoryUpdateWaiting.add(1, ordering: .relaxed)
@@ -62,7 +62,7 @@ extension OmFileSystem {
     }
 }
 
-extension OmDirectory {
+extension OmDirectory where File == OmRemoteFile {
     fileprivate nonisolated(nonsending) func applyRemoteListing(
         _ listing: (files: [S3List.ListV2File], directories: [String]),
         server: S3ServerHealth, remote: OmRemoteListing, warnings: OmDirectoryWarnings
@@ -79,8 +79,8 @@ extension OmDirectory {
             guard !name.isEmpty, !name.contains("/") else { continue }
             guard let (key, entry) = lookup(name, warnings: warnings) else { continue }
             files.insert(key)
-            if let existing = entry?.remote {
-                await existing.file.updateFromDirectoryListing(context: server, contentLength: object.fileSize,
+            if let existing = entry {
+                await existing.updateFromDirectoryListing(context: server, contentLength: object.fileSize,
                                                               lastModified: object.modificationTime, eTag: object.eTag)
                 guard state.remote === remote else { return [] }
             } else {
@@ -90,8 +90,7 @@ extension OmDirectory {
             }
         }
         for (key, file) in additions {
-            let cloud = OmRemoteFileWithContext(file: file, context: server)
-            setFile(.remote(cloud), for: key)
+            setFile(file, for: key)
         }
         if !additions.isEmpty {
             OmFileSystemMetrics.fileRemoteModifiedTotal.add(additions.count, ordering: .relaxed)
@@ -126,8 +125,8 @@ extension OmDirectory {
     private func removeContentsRemote(preserveFiles: Set<FileKey>, preserveDirectories: Set<String>, retired: inout [OmRemoteFile]) {
         var removed = [FileKey]()
         eachFile { key, file in
-            guard let cloud = file.remote?.file, !preserveFiles.contains(key) else { return }
-            retired.append(cloud)
+            guard !preserveFiles.contains(key) else { return }
+            retired.append(file)
             removed.append(key)
         }
         for key in removed { setFile(nil, for: key) }
@@ -145,5 +144,22 @@ extension OmDirectory {
             prune()
             OmFileSystemMetrics.fileRemoteDirectoryModifiedTotal.add(removedDirectories, ordering: .relaxed)
         }
+    }
+}
+
+extension OmRemoteFile: OmStoredFile {
+    package typealias State = OmRemoteState
+
+    package static func refresh<L, R>(_ node: any OmDirectory<OmRemoteFile>, in system: isolated OmFileSystem<L, R>, now: Timestamp) async throws {
+        try await system.updateRemote(node)
+    }
+
+    package nonisolated func with<L, R, Payload: OmFilePayload, Result>(in system: OmFileSystem<L, R>, _ fn: (Payload) async throws -> Result) async throws -> Result? {
+        guard let server = system.server else { return nil }
+        return try await OmRemoteFileWithContext(file: self, context: server).with(fn: fn)
+    }
+
+    package nonisolated(nonsending) func appendXML(to listing: inout S3List.Listing, in directory: any OmDirectory<OmRemoteFile>) async {
+        listing.appendRemote(self)
     }
 }

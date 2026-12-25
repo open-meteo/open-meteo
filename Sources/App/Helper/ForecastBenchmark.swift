@@ -234,8 +234,8 @@ package struct ForecastBenchmarkQuery: Sendable {
 
     private static func lookup(_ variable: OmFileSystemManager.Variable) async throws {
         let manager = OmFileSystemManager.instance
-        let files = try await manager.files(domain: .ecmwf_ifs025, variable: variable, remote: false)
-        let dimensions = try await manager.with(files?.chunk(1500)) { $0.reader.getDimensionsCount() }
+        let files = try await manager.localFiles(domain: .ecmwf_ifs025, variable: variable)
+        let dimensions = try await files?.chunk(1500)?.with(in: manager) { (file: OmFileLocalRemoteOmReader) in file.reader.getDimensionsCount() }
         guard dimensions == 3 else { throw Failure.missingData(variable.name) }
     }
 
@@ -247,8 +247,8 @@ package struct ForecastBenchmarkQuery: Sendable {
         if let remote {
             guard await remote.file.evictForBenchmark() else { throw Failure.missingReader }
         } else {
-            let files = try await OmFileSystemManager.instance.files(domain: .ecmwf_ifs025, variable: Self.lookupVariables[0], remote: false)
-            guard let local = files?.chunk(1500)?.local, await local.evictForBenchmark() else { throw Failure.missingReader }
+            let files = try await OmFileSystemManager.instance.localFiles(domain: .ecmwf_ifs025, variable: Self.lookupVariables[0])
+            guard let local = files?.chunk(1500), await local.evictForBenchmark() else { throw Failure.missingReader }
         }
     }
 

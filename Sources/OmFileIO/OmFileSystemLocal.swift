@@ -6,7 +6,7 @@ import OmTime
 extension OmFileSystem {
     /// Publication is targeted so that unrelated names remain invisible until the next scan.
     package func publishedFile(at path: Substring) {
-        var node: any OmDirectory = localRoot
+        var node: any OmDirectory<OmLocalFile> = localRoot
         var remaining = path
         while let slash = remaining.firstIndex(of: "/") {
             guard let child = node.child(String(remaining[..<slash])), child.state.local != nil else {
@@ -20,7 +20,7 @@ extension OmFileSystem {
     }
 
     func reopen(_ stale: OmLocalFile) async throws -> OmLocalFile? {
-        guard let node = try await directory(stale.directory.prefix[...], remote: false, refresh: false) else { return nil }
+        guard let node = try await directory(stale.directory.prefix[...], in: localRoot, refresh: false) else { return nil }
         return try node.reopen(stale)
     }
 
@@ -33,7 +33,7 @@ extension OmFileSystem {
         }
     }
 
-    private func refreshLocal(_ node: some OmDirectory, now: Timestamp) async {
+    private func refreshLocal(_ node: some OmDirectory<OmLocalFile>, now: Timestamp) async {
         if let local = node.state.local {
             guard let accessed = node.state.lastLocalAccess else { return }
             if accessed.olderThan(seconds: OmFileSystemIntervals.revalidateBackgroundEjectInterval, now: now) {
@@ -45,7 +45,7 @@ extension OmFileSystem {
                 node.state.lastRelease = now
                 var candidates = [OmLocalFile]()
                 node.eachFile { _, entry in
-                    if let disk = entry.local, disk.isIdle(at: now) { candidates.append(disk) }
+                    if entry.isIdle(at: now) { candidates.append(entry) }
                 }
                 for file in candidates { await file.releaseIfIdle(now: now) }
             }
@@ -58,13 +58,13 @@ extension OmFileSystem {
                 catch { logger.warning("Cannot scan \(node.state.prefix): \(error)") }
             }
         }
-        var children = [any OmDirectory]()
+        var children = [any OmDirectory<OmLocalFile>]()
         node.eachChild { if $0.state.lastLocalAccess != nil { children.append($0) } }
         for child in children { await refreshLocal(child, now: now) }
     }
 }
 
-extension OmDirectory {
+extension OmDirectory where File == OmLocalFile {
     /// Reuse unchanged files so open descriptors and decoded payloads survive revalidation.
     func scan(now: Timestamp, warnings: OmDirectoryWarnings) throws {
         guard let local = state.local else { return }
@@ -87,9 +87,9 @@ extension OmDirectory {
             } else {
                 guard let (key, existing) = lookup(name, warnings: warnings) else { return }
                 files.insert(key)
-                if existing?.local?.inode == inode { return }
+                if existing?.inode == inode { return }
                 let disk = OmLocalFile(directory: local, name: name, inode: inode)
-                setFile(.local(disk), for: key)
+                setFile(disk, for: key)
                 OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
             }
         }
@@ -104,9 +104,9 @@ extension OmDirectory {
             let handle = try local.fd.openRelative(path: name, mode: .fileReadOnly)
             let info = try handle.fileStats()
             let inode = UInt64(info.st_ino)
-            guard existing?.local?.inode != inode else { return }
+            guard existing?.inode != inode else { return }
             let disk = OmLocalFile(directory: local, name: name, inode: inode, fd: handle, metadata: .init(info: info))
-            setFile(.local(disk), for: key)
+            setFile(disk, for: key)
             OmFileSystemMetrics.fileLocalModifiedTotal.add(1, ordering: .relaxed)
         } catch {
             // A concurrent rename can race publication. Rediscover it on access.
@@ -136,7 +136,7 @@ extension OmDirectory {
 
         var removedDirectories = 0
         eachChild { child in
-            guard child.state.hasLocal, !preserveDirectories.contains(child.state.name) else { return }
+            guard child.state.present, !preserveDirectories.contains(child.state.name) else { return }
             child.removeContentsLocal(keepDirectory: false)
             removedDirectories += 1
         }
@@ -144,5 +144,21 @@ extension OmDirectory {
             prune()
             OmFileSystemMetrics.fileLocalDirectoryModifiedTotal.add(removedDirectories, ordering: .relaxed)
         }
+    }
+}
+
+extension OmLocalFile: OmStoredFile {
+    package typealias State = OmLocalState
+
+    package static func refresh<L, R>(_ node: any OmDirectory<OmLocalFile>, in system: isolated OmFileSystem<L, R>, now: Timestamp) async throws {
+        try node.scan(now: now, warnings: system.warnings)
+    }
+
+    package nonisolated func with<L, R, Payload: OmFilePayload, Result>(in system: OmFileSystem<L, R>, _ fn: (Payload) async throws -> Result) async throws -> Result? {
+        try await system.withRetry(self) { try await fn($0.getPayload(ofType: Payload.self)) }
+    }
+
+    package nonisolated(nonsending) func appendXML(to listing: inout S3List.Listing, in directory: any OmDirectory<OmLocalFile>) async {
+        await listing.appendLocal(self, in: directory)
     }
 }

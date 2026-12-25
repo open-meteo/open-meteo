@@ -3,9 +3,9 @@ import OmFileIO
 import OmTime
 import Synchronization
 
-typealias OmFileSystemManager = OmFileSystem<OpenMeteoFileTree>
+typealias OmFileSystemManager = OmFileSystem<OpenMeteoFileTree<OmLocalFile>, OpenMeteoFileTree<OmRemoteFile>>
 
-extension OmFileSystem where Root == OpenMeteoFileTree {
+extension OmFileSystemManager {
     private static let initialized = Atomic(false)
     static let instance: OmFileSystemManager = {
         var paths = ["data": OpenMeteo.dataDirectory]
@@ -42,7 +42,7 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
         }
     }
 
-    typealias Series = OpenMeteoFileTree.VariableFiles<OmFileLocalRemoteOmReader>
+    typealias Series<File: OmStoredFile> = OpenMeteoFileTree<File>.VariableFiles
     typealias Read = (OmFileLocalRemoteOmReader, (file: Range<Int>, array: Range<Int>)) async throws -> Void
 
     /// Read all local coverage first. Only gaps can trigger a listing, and even a
@@ -51,36 +51,35 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
                                 masterTimeRange: Range<Timestamp>?, rolling: Bool, _ read: Read) async throws {
         let requested = time.toIndexTime()
         guard !requested.isEmpty, chunkLength > 0 else { return }
-        let local = try await files(domain: domain, variable: variable, remote: false)
-        let gaps: [Range<Int>]
-        if let local {
-            gaps = try await readSeries(local, time: time, range: requested, chunkLength: chunkLength,
-                                        masterTimeRange: masterTimeRange, rolling: rolling, collectGaps: server != nil, read)
-            guard !gaps.isEmpty else { return }
+        // Only the local pass can request fallback. An empty array needs no heap storage.
+        var gaps: [Range<Int>]? = server == nil ? nil : []
+        if let local = try await localFiles(domain: domain, variable: variable) {
+            try await readSeries(local, time: time, range: requested, chunkLength: chunkLength,
+                                 masterTimeRange: masterTimeRange, rolling: rolling, gaps: &gaps, read)
         } else {
-            guard server != nil else { return }
-            gaps = [requested]
+            gaps?.append(requested)
         }
-        guard let cloud = try await files(domain: domain, variable: variable, remote: true) else { return }
+        guard let gaps, !gaps.isEmpty,
+              let cloud = try await remoteFiles(domain: domain, variable: variable) else { return }
+        var noFallback: [Range<Int>]?
         for gap in gaps {
-            _ = try await readSeries(cloud, time: time, range: gap, chunkLength: chunkLength,
-                                     masterTimeRange: masterTimeRange, rolling: rolling, collectGaps: false, read)
+            try await readSeries(cloud, time: time, range: gap, chunkLength: chunkLength,
+                                 masterTimeRange: masterTimeRange, rolling: rolling, gaps: &noFallback, read)
         }
     }
 
-    /// The empty array stays allocation-free for fully local requests.
-    private nonisolated func readSeries(_ directory: Series, time: TimerangeDt, range: Range<Int>, chunkLength: Int,
-                                        masterTimeRange: Range<Timestamp>?, rolling: Bool, collectGaps: Bool,
-                                        _ read: Read) async throws -> [Range<Int>] {
+    private nonisolated func readSeries<File: OmStoredFile>(
+        _ directory: borrowing Series<File>, time: TimerangeDt, range: Range<Int>, chunkLength: Int,
+        masterTimeRange: Range<Timestamp>?, rolling: Bool, gaps: inout [Range<Int>]?, _ read: Read
+    ) async throws {
         let origin = time.toIndexTime().lowerBound
-        var gaps = [Range<Int>]()
         var start = range.lowerBound
         if let masterTimeRange, let master = directory.master {
             let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
             start = try await readArchive(master, fileTime: fileTime, range: range, origin: origin, directory: directory,
-                                          chunkLength: chunkLength, collectGaps: collectGaps, gaps: &gaps, read)
+                                          chunkLength: chunkLength, gaps: &gaps, read)
         }
-        guard start < range.upperBound else { return gaps }
+        guard start < range.upperBound else { return }
         if !directory.yearRange.isEmpty {
             let first = time.range.lowerBound.toComponents().year
             let last = time.range.upperBound.add(-time.dtSeconds).toComponents().year
@@ -88,13 +87,13 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
                 guard let entry = directory.year(year) else { continue }
                 let fileTime = TimerangeDt(start: Timestamp(year, 1, 1), to: Timestamp(year + 1, 1, 1), dtSeconds: time.dtSeconds).toIndexTime()
                 start = try await readArchive(entry, fileTime: fileTime, range: start..<range.upperBound, origin: origin,
-                                              directory: directory, chunkLength: chunkLength, collectGaps: collectGaps, gaps: &gaps, read)
-                if start >= range.upperBound { return gaps }
+                                              directory: directory, chunkLength: chunkLength, gaps: &gaps, read)
+                if start >= range.upperBound { return }
             }
         }
         if rolling, let entry = directory.rolling {
             let remaining = start..<range.upperBound
-            let first = try await with(entry) { file -> Int? in
+            let first = try await entry.with(in: self) { (file: OmFileLocalRemoteOmReader) -> Int? in
                 guard let fileTime = file.timeRangeDt?.toIndexTime() else { return nil }
                 if let offsets = remaining.intersect(fileTime: fileTime) {
                     try await read(file, (offsets.file, offsets.array.add(remaining.lowerBound - origin)))
@@ -105,33 +104,35 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
                 // A local rolling forecast also caps future data. Older chunks may precede it.
                 if start < first {
                     try await readChunks(directory, range: start..<min(first, range.upperBound), origin: origin, chunkLength: chunkLength,
-                                         collectGaps: collectGaps, gaps: &gaps, read)
+                                         gaps: &gaps, read)
                 }
-                return gaps
+                return
             }
         }
         try await readChunks(directory, range: start..<range.upperBound, origin: origin, chunkLength: chunkLength,
-                             collectGaps: collectGaps, gaps: &gaps, read)
-        return gaps
+                             gaps: &gaps, read)
     }
 
-    private nonisolated func readArchive(_ entry: OmFileEntry<OmFileLocalRemoteOmReader>, fileTime: Range<Int>,
-                                         range: Range<Int>, origin: Int, directory: Series, chunkLength: Int,
-                                         collectGaps: Bool, gaps: inout [Range<Int>], _ read: Read) async throws -> Int {
+    private nonisolated func readArchive<File: OmStoredFile>(
+        _ entry: File, fileTime: Range<Int>, range: Range<Int>, origin: Int, directory: borrowing Series<File>,
+        chunkLength: Int, gaps: inout [Range<Int>]?, _ read: Read
+    ) async throws -> Int {
         guard let offsets = range.intersect(fileTime: fileTime) else { return range.lowerBound }
-        let found: Void? = try await with(entry) { file in
+        let found: Void? = try await entry.with(in: self) { file in
             try await read(file, (offsets.file, offsets.array.add(range.lowerBound - origin)))
         }
         guard found != nil else { return range.lowerBound }
         if range.lowerBound < fileTime.lowerBound {
             try await readChunks(directory, range: range.lowerBound..<fileTime.lowerBound, origin: origin, chunkLength: chunkLength,
-                                 collectGaps: collectGaps, gaps: &gaps, read)
+                                 gaps: &gaps, read)
         }
         return fileTime.upperBound
     }
 
-    private nonisolated func readChunks(_ directory: Series, range: Range<Int>, origin: Int, chunkLength: Int,
-                                        collectGaps: Bool, gaps: inout [Range<Int>], _ read: Read) async throws {
+    private nonisolated func readChunks<File: OmStoredFile>(
+        _ directory: borrowing Series<File>, range: Range<Int>, origin: Int, chunkLength: Int,
+        gaps: inout [Range<Int>]?, _ read: Read
+    ) async throws {
         // Floor division keeps dates before 1970 in the correct negative chunk.
         let first = range.lowerBound.moduloFraction(chunkLength).quotient
         let last = (range.upperBound - 1).moduloFraction(chunkLength).quotient
@@ -141,29 +142,37 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
             guard let entry = directory.chunk(chunk) else { continue }
             let fileTime = chunk * chunkLength ..< (chunk + 1) * chunkLength
             guard let offsets = range.intersect(fileTime: fileTime) else { continue }
-            let found: Void? = try await with(entry) { file in
+            let found: Void? = try await entry.with(in: self) { file in
                 try await read(file, (offsets.file, offsets.array.add(range.lowerBound - origin)))
             }
-            if found != nil && collectGaps {
-                if cursor < fileTime.lowerBound { gaps.append(cursor..<fileTime.lowerBound) }
+            if found != nil && gaps != nil {
+                if cursor < fileTime.lowerBound { gaps?.append(cursor..<fileTime.lowerBound) }
                 cursor = fileTime.upperBound
             }
         }
-        guard collectGaps else { return }
+        guard gaps != nil else { return }
         // Never extend an existing local forecast with newer remote chunks.
         var end = range.upperBound
         if !directory.chunkRange.isEmpty && last >= directory.chunkRange.upperBound {
             guard first < directory.chunkRange.upperBound else { return }
             end = directory.chunkRange.upperBound * chunkLength
         }
-        if cursor < end { gaps.append(cursor..<end) }
+        if cursor < end { gaps?.append(cursor..<end) }
+    }
+
+    func localFiles(domain: DomainRegistry, variable: Variable) async throws -> Series<OmLocalFile>? {
+        try await files(domain: domain, variable: variable, in: localRoot)
+    }
+
+    func remoteFiles(domain: DomainRegistry, variable: Variable) async throws -> Series<OmRemoteFile>? {
+        try await files(domain: domain, variable: variable, in: remoteRoot)
     }
 
     /// Return a copy-on-write snapshot from one inventory without splitting a path.
-    func files(domain: DomainRegistry, variable: Variable, remote: Bool) async throws -> Series? {
+    private func files<File: OmStoredFile>(domain: DomainRegistry, variable: Variable, in root: OpenMeteoFileTree<File>?) async throws -> Series<File>? {
         let now = Timestamp.now()
         let name = variable.directoryName
-        guard let root = remote ? remoteRoot : localRoot else { return nil }
+        guard let root else { return nil }
         let data = root.data
         if root.state.ready(now), data.state.ready(now),
            let model = data.children[domain], model.state.ready(now),
@@ -179,9 +188,9 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
         return leaf.files
     }
 
-    private func staticFiles(domain: DomainRegistry, remote: Bool) async throws -> OpenMeteoFileTree.StaticFiles? {
+    private func staticFiles<File: OmStoredFile>(domain: DomainRegistry, in root: OpenMeteoFileTree<File>?) async throws -> OpenMeteoFileTree<File>.StaticFiles? {
         let now = Timestamp.now()
-        guard let root = remote ? remoteRoot : localRoot else { return nil }
+        guard let root else { return nil }
         let data = root.data
         if root.state.ready(now), data.state.ready(now),
            let model = data.children[domain], model.state.ready(now),
@@ -197,8 +206,8 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
         return files
     }
 
-    private func staticFile(domain: DomainRegistry, variable: ReaderStaticVariable, remote: Bool) async throws -> OmFileEntry<OmFileLocalRemoteOmReader>? {
-        guard let files = try await staticFiles(domain: domain, remote: remote) else { return nil }
+    private func staticFile<File: OmStoredFile>(domain: DomainRegistry, variable: ReaderStaticVariable, in root: OpenMeteoFileTree<File>?) async throws -> File? {
+        guard let files = try await staticFiles(domain: domain, in: root) else { return nil }
         switch variable {
         case .elevation: return files.elevation
         case .soilType: return files.soilType
@@ -206,22 +215,22 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
     }
 
     nonisolated func getStaticFile(domain: DomainRegistry, variable: ReaderStaticVariable) async throws -> OmFileLocalRemoteOmReader? {
-        try await withFile(lookup: { remote in
-            try await staticFile(domain: domain, variable: variable, remote: remote)
-        }) { $0 }
+        try await withFile(local: { try await $0.staticFile(domain: domain, variable: variable, in: $0.localRoot) },
+                           remote: { try await $0.staticFile(domain: domain, variable: variable, in: $0.remoteRoot) }) { $0 }
     }
 
-    func latitudeLine(_ latitude: Int, remote: Bool) async throws -> OmFileEntry<OmFileLocalRemoteOmReader>? {
-        try await staticFiles(domain: .copernicus_dem90, remote: remote)?.latitudeLines[latitude]
+    func latitudeLine<File: OmStoredFile>(_ latitude: Int, in root: OpenMeteoFileTree<File>?) async throws -> File? {
+        try await staticFiles(domain: .copernicus_dem90, in: root)?.latitudeLines[latitude]
     }
 
     nonisolated func withLatitudeLine<R>(_ latitude: Int, _ fn: (OmFileLocalRemoteOmReader) async throws -> R) async throws -> R? {
-        try await withFile(lookup: { remote in try await latitudeLine(latitude, remote: remote) }, fn)
+        try await withFile(local: { try await $0.latitudeLine(latitude, in: $0.localRoot) },
+                           remote: { try await $0.latitudeLine(latitude, in: $0.remoteRoot) }, fn)
     }
 
-    private func runFile(domain: DomainRegistry, run: Timestamp, variable: String, remote: Bool) async throws -> OmFileEntry<OmFileLocalRemoteOmReader>? {
+    private func runFile<File: OmStoredFile>(domain: DomainRegistry, run: Timestamp, variable: String, in root: OpenMeteoFileTree<File>?) async throws -> File? {
         let now = Timestamp.now()
-        guard let root = remote ? remoteRoot : localRoot else { return nil }
+        guard let root else { return nil }
         let (y, m, d) = run.utcDateComponents
         try await refresh(root, now)
         let models = root.dataRun
@@ -242,8 +251,7 @@ extension OmFileSystem where Root == OpenMeteoFileTree {
     nonisolated func withRun<R>(domain: DomainRegistry, run: IsoDateTime, variable: String,
                                 _ fn: (OmFileLocalRemoteOmReader) async throws -> R) async throws -> R? {
         let timestamp = run.toTimestamp()
-        return try await withFile(lookup: { remote in
-            try await runFile(domain: domain, run: timestamp, variable: variable, remote: remote)
-        }, fn)
+        return try await withFile(local: { try await $0.runFile(domain: domain, run: timestamp, variable: variable, in: $0.localRoot) },
+                                  remote: { try await $0.runFile(domain: domain, run: timestamp, variable: variable, in: $0.remoteRoot) }, fn)
     }
 }

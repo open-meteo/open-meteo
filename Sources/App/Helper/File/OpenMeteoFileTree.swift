@@ -44,20 +44,20 @@ import OmTime
 ///
 /// The filesystem actor owns a separate instance of this layout for each source.
 /// Local scans and S3 listings never insert entries into each other's trees.
-final class OpenMeteoFileTree: OmDirectory {
-    var state: OmDirectoryState
-    init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
+final class OpenMeteoFileTree<File: OmStoredFile>: OmDirectory {
+    var state: File.State
+    init(prefix: String) { state = File.State(prefix: prefix) }
 
-    func eachFile(_ visit: (Never, OmFileEntry<Void>) -> Void) {}
+    func eachFile(_ visit: (Never, File) -> Void) {}
     func fileKey(_ name: String) -> Never? { nil }
-    func getFile(for key: Never) -> OmFileEntry<Void>? {}
-    func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
+    func getFile(for key: Never) -> File? {}
+    func setFile(_ file: File?, for key: Never) {}
 
     let data = KeyedDirectory<DomainRegistry, DataTree>(prefix: "data/")
     let dataRun = KeyedDirectory<DomainRegistry, RunTree>(prefix: "data_run/")
     let dataSpatial = KeyedDirectory<DomainRegistry, SpatialTree>(prefix: "data_spatial/")
 
-    func child(_ name: String, create: Bool) -> (any OmDirectory)? {
+    func child(_ name: String, create: Bool) -> (any OmDirectory<File>)? {
         switch name {
         case "data": return data
         case "data_run": return dataRun
@@ -66,7 +66,7 @@ final class OpenMeteoFileTree: OmDirectory {
         }
     }
 
-    func listObjectsXML(merging remote: (any OmDirectory)?, logger: Logger) -> String {
+    func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) -> String {
         var listing = S3List.Listing(prefix: state.prefix, fileCount: 0, merging: remote, logger: logger)
         listing.appendDirectory(data.state)
         listing.appendDirectory(dataRun.state)
@@ -74,66 +74,66 @@ final class OpenMeteoFileTree: OmDirectory {
         return listing.finish()
     }
 
-    func eachChild(_ visit: (any OmDirectory) -> Void) {
+    func eachChild(_ visit: (any OmDirectory<File>) -> Void) {
         if data.state.present { visit(data) }
         if dataRun.state.present { visit(dataRun) }
         if dataSpatial.state.present { visit(dataSpatial) }
     }
 }
 
+/// Parse a child name into its lookup key. Run times also need the date
+/// from the parent prefix. Return nil for names outside this layout.
+protocol DirectoryKey {
+    associatedtype Value: Hashable
+    static func directoryKey(_ name: String, in prefix: String) -> Value?
+}
+
+protocol Branch: OmDirectory {
+    associatedtype Key: DirectoryKey
+    associatedtype Child: OmDirectory<File>
+    var children: [Key.Value: Child] { get set }
+}
+
 extension OpenMeteoFileTree {
-    /// Parse a child name into its lookup key. Run times also need the date
-    /// from the parent prefix. Return nil for names outside this layout.
-    protocol DirectoryKey {
-        associatedtype Value: Hashable
-        static func directoryKey(_ name: String, in prefix: String) -> Value?
-    }
+    final class KeyedDirectory<Key: DirectoryKey, Child: OmDirectory<File>>: Branch {
+        var state: File.State
+        init(prefix: String) { state = File.State(prefix: prefix) }
 
-    protocol Branch: OmDirectory {
-        associatedtype Key: DirectoryKey
-        associatedtype Child: OmDirectory
-        var children: [Key.Value: Child] { get set }
-    }
-
-    final class KeyedDirectory<Key: DirectoryKey, Child: OmDirectory>: Branch {
-        var state: OmDirectoryState
-        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
-
-        func eachFile(_ visit: (Never, OmFileEntry<Void>) -> Void) {}
+        func eachFile(_ visit: (Never, File) -> Void) {}
         func fileKey(_ name: String) -> Never? { nil }
-        func getFile(for key: Never) -> OmFileEntry<Void>? {}
-        func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
+        func getFile(for key: Never) -> File? {}
+        func setFile(_ file: File?, for key: Never) {}
 
         var children = [Key.Value: Child]()
     }
 
     final class DataTree: Branch {
-        var state: OmDirectoryState
-        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
+        var state: File.State
+        init(prefix: String) { state = File.State(prefix: prefix) }
 
-        func eachFile(_ visit: (Never, OmFileEntry<Void>) -> Void) {}
+        func eachFile(_ visit: (Never, File) -> Void) {}
         func fileKey(_ name: String) -> Never? { nil }
-        func getFile(for key: Never) -> OmFileEntry<Void>? {}
-        func setFile(_ file: OmFileEntry<Void>?, for key: Never) {}
+        func getFile(for key: Never) -> File? {}
+        func setFile(_ file: File?, for key: Never) {}
 
         typealias Key = String
         var children = [String: VariableDirectory]()
         private(set) var staticFiles: StaticFiles?
 
-        func child(_ name: String, create: Bool) -> (any OmDirectory)? {
+        func child(_ name: String, create: Bool) -> (any OmDirectory<File>)? {
             guard name == "static" else { return keyedChild(name, create: create) }
             if create && staticFiles == nil { staticFiles = StaticFiles(prefix: state.prefix + "static/") }
             return staticFiles
         }
 
-        func listObjectsXML(merging remote: (any OmDirectory)?, logger: Logger) -> String {
+        func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) -> String {
             var listing = S3List.Listing(prefix: state.prefix, fileCount: 0, merging: remote, logger: logger)
             if let staticFiles { listing.appendDirectory(staticFiles.state) }
             appendKeyedChildren(to: &listing)
             return listing.finish()
         }
 
-        func eachChild(_ visit: (any OmDirectory) -> Void) {
+        func eachChild(_ visit: (any OmDirectory<File>) -> Void) {
             if let staticFiles { visit(staticFiles) }
             eachKeyedChild(visit)
         }
@@ -144,26 +144,24 @@ extension OpenMeteoFileTree {
         }
     }
 
-    // Coordinates store latitude and longitude in separate child arrays.
-    enum CoordinatesPayload {}
-
     final class StaticFiles: OmDirectory {
-        var state: OmDirectoryState
+        var state: File.State
         private let isDem90: Bool
 
         init(prefix: String) {
-            state = OmDirectoryState(prefix: prefix)
+            state = File.State(prefix: prefix)
             isDem90 = prefix == "data/copernicus_dem90/static/"
         }
 
-        var variables = [String: OmFileEntry<OmFileLocalRemoteOmReader>]()
-        private(set) var elevation: OmFileEntry<OmFileLocalRemoteOmReader>?
-        private(set) var soilType: OmFileEntry<OmFileLocalRemoteOmReader>?
-        private(set) var coordinates: OmFileEntry<CoordinatesPayload>?
-        private(set) var weights: OmFileEntry<[Int]>?
-        private(set) var latitudeLines = [Int: OmFileEntry<OmFileLocalRemoteOmReader>]()
-        var meta: OmFileEntry<ModelUpdateMetaJson>?
-        var grid: OmFileEntry<IconNativeGridPayload>?
+        var variables = [String: File]()
+        private(set) var elevation: File?
+        private(set) var soilType: File?
+        // Coordinates store latitude and longitude in separate child arrays.
+        private(set) var coordinates: File?
+        private(set) var weights: File?
+        private(set) var latitudeLines = [Int: File]()
+        var meta: File?
+        var grid: File?
 
         enum FileKey: Hashable {
             case meta, grid, latitude(Int), field(StaticOmFile), named(String)
@@ -184,33 +182,33 @@ extension OpenMeteoFileTree {
             return .named(String(name.dropLast(3)))
         }
 
-        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
+        func getFile(for key: FileKey) -> File? {
             switch key {
-            case .meta: return meta?.typed()
-            case .grid: return grid?.typed()
-            case .latitude(let latitude): return latitudeLines[latitude]?.typed()
-            case .field(.elevation): return elevation?.typed()
-            case .field(.soilType): return soilType?.typed()
-            case .field(.coordinates): return coordinates?.typed()
-            case .field(.weights): return weights?.typed()
-            case .named(let name): return variables[name]?.typed()
+            case .meta: return meta
+            case .grid: return grid
+            case .latitude(let latitude): return latitudeLines[latitude]
+            case .field(.elevation): return elevation
+            case .field(.soilType): return soilType
+            case .field(.coordinates): return coordinates
+            case .field(.weights): return weights
+            case .named(let name): return variables[name]
             }
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
+        func setFile(_ file: File?, for key: FileKey) {
             switch key {
-            case .meta: meta = file?.typed()
-            case .grid: grid = file?.typed()
-            case .latitude(let latitude): latitudeLines[latitude] = file?.typed()
-            case .field(.elevation): elevation = file?.typed()
-            case .field(.soilType): soilType = file?.typed()
-            case .field(.coordinates): coordinates = file?.typed()
-            case .field(.weights): weights = file?.typed()
-            case .named(let name): variables[name] = file?.typed()
+            case .meta: meta = file
+            case .grid: grid = file
+            case .latitude(let latitude): latitudeLines[latitude] = file
+            case .field(.elevation): elevation = file
+            case .field(.soilType): soilType = file
+            case .field(.coordinates): coordinates = file
+            case .field(.weights): weights = file
+            case .named(let name): variables[name] = file
             }
         }
 
-        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory)?, logger: Logger) async -> String {
+        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) async -> String {
             var count = variables.count + latitudeLines.count
             if meta != nil { count += 1 }
             if grid != nil { count += 1 }
@@ -219,26 +217,26 @@ extension OpenMeteoFileTree {
             if coordinates != nil { count += 1 }
             if weights != nil { count += 1 }
             var listing = S3List.Listing(prefix: state.prefix, fileCount: count, merging: remote, logger: logger)
-            if let meta { await listing.appendFile(meta, in: self) }
-            if let grid { await listing.appendFile(grid, in: self) }
-            if let elevation { await listing.appendFile(elevation, in: self) }
-            if let soilType { await listing.appendFile(soilType, in: self) }
-            if let coordinates { await listing.appendFile(coordinates, in: self) }
-            if let weights { await listing.appendFile(weights, in: self) }
-            for line in latitudeLines.values { await listing.appendFile(line, in: self) }
-            for file in variables.values { await listing.appendFile(file, in: self) }
+            if let meta { await meta.appendXML(to: &listing, in: self) }
+            if let grid { await grid.appendXML(to: &listing, in: self) }
+            if let elevation { await elevation.appendXML(to: &listing, in: self) }
+            if let soilType { await soilType.appendXML(to: &listing, in: self) }
+            if let coordinates { await coordinates.appendXML(to: &listing, in: self) }
+            if let weights { await weights.appendXML(to: &listing, in: self) }
+            for line in latitudeLines.values { await line.appendXML(to: &listing, in: self) }
+            for file in variables.values { await file.appendXML(to: &listing, in: self) }
             return listing.finish()
         }
 
-        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
-            if let meta { visit(.meta, meta.typed()) }
-            if let grid { visit(.grid, grid.typed()) }
-            if let elevation { visit(.field(.elevation), elevation.typed()) }
-            if let soilType { visit(.field(.soilType), soilType.typed()) }
-            if let coordinates { visit(.field(.coordinates), coordinates.typed()) }
-            if let weights { visit(.field(.weights), weights.typed()) }
-            for (latitude, line) in latitudeLines { visit(.latitude(latitude), line.typed()) }
-            for (name, file) in variables { visit(.named(name), file.typed()) }
+        func eachFile(_ visit: (FileKey, File) -> Void) {
+            if let meta { visit(.meta, meta) }
+            if let grid { visit(.grid, grid) }
+            if let elevation { visit(.field(.elevation), elevation) }
+            if let soilType { visit(.field(.soilType), soilType) }
+            if let coordinates { visit(.field(.coordinates), coordinates) }
+            if let weights { visit(.field(.weights), weights) }
+            for (latitude, line) in latitudeLines { visit(.latitude(latitude), line) }
+            for (name, file) in variables { visit(.named(name), file) }
         }
     }
 
@@ -276,17 +274,17 @@ extension OpenMeteoFileTree {
         }
     }
 
-    typealias Day<Files: OmDirectory> = KeyedDirectory<RunKey, Files>
-    typealias Month<Files: OmDirectory> = KeyedDirectory<DayKey, Day<Files>>
-    typealias Year<Files: OmDirectory> = KeyedDirectory<MonthKey, Month<Files>>
+    typealias Day<Files: OmDirectory<File>> = KeyedDirectory<RunKey, Files>
+    typealias Month<Files: OmDirectory<File>> = KeyedDirectory<DayKey, Day<Files>>
+    typealias Year<Files: OmDirectory<File>> = KeyedDirectory<MonthKey, Month<Files>>
 
     final class RunTree: Branch {
-        var state: OmDirectoryState
-        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
+        var state: File.State
+        init(prefix: String) { state = File.State(prefix: prefix) }
 
         typealias Key = YearKey
         var children = [Int: Year<RunFiles>]()
-        var latest: OmFileEntry<FullRunMetaJson>?
+        var latest: File?
 
         enum FileKey: Hashable { case latest }
 
@@ -294,33 +292,33 @@ extension OpenMeteoFileTree {
             name == "latest.json" ? .latest : nil
         }
 
-        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
-            latest?.typed()
+        func getFile(for key: FileKey) -> File? {
+            latest
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
-            latest = file?.typed()
+        func setFile(_ file: File?, for key: FileKey) {
+            latest = file
         }
 
-        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory)?, logger: Logger) async -> String {
+        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) async -> String {
             let count = latest == nil ? 0 : 1
             var listing = S3List.Listing(prefix: state.prefix, fileCount: count, merging: remote, logger: logger)
             appendKeyedChildren(to: &listing)
-            if let latest { await listing.appendFile(latest, in: self) }
+            if let latest { await latest.appendXML(to: &listing, in: self) }
             return listing.finish()
         }
 
-        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
-            if let latest { visit(.latest, latest.typed()) }
+        func eachFile(_ visit: (FileKey, File) -> Void) {
+            if let latest { visit(.latest, latest) }
         }
     }
 
     final class RunFiles: OmDirectory {
-        var state: OmDirectoryState
-        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
+        var state: File.State
+        init(prefix: String) { state = File.State(prefix: prefix) }
 
-        var variables = [String: OmFileEntry<OmFileLocalRemoteOmReader>]()
-        var meta: OmFileEntry<FullRunMetaJson>?
+        var variables = [String: File]()
+        var meta: File?
 
         enum FileKey: Hashable { case meta, variable(String) }
 
@@ -330,41 +328,41 @@ extension OpenMeteoFileTree {
             return .variable(String(name.dropLast(3)))
         }
 
-        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
+        func getFile(for key: FileKey) -> File? {
             switch key {
-            case .meta: return meta?.typed()
-            case .variable(let name): return variables[name]?.typed()
+            case .meta: return meta
+            case .variable(let name): return variables[name]
             }
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
+        func setFile(_ file: File?, for key: FileKey) {
             switch key {
-            case .meta: meta = file?.typed()
-            case .variable(let name): variables[name] = file?.typed()
+            case .meta: meta = file
+            case .variable(let name): variables[name] = file
             }
         }
 
-        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory)?, logger: Logger) async -> String {
+        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) async -> String {
             let count = variables.count + (meta == nil ? 0 : 1)
             var listing = S3List.Listing(prefix: state.prefix, fileCount: count, merging: remote, logger: logger)
-            if let meta { await listing.appendFile(meta, in: self) }
-            for file in variables.values { await listing.appendFile(file, in: self) }
+            if let meta { await meta.appendXML(to: &listing, in: self) }
+            for file in variables.values { await file.appendXML(to: &listing, in: self) }
             return listing.finish()
         }
 
-        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
-            if let meta { visit(.meta, meta.typed()) }
-            for (name, file) in variables { visit(.variable(name), file.typed()) }
+        func eachFile(_ visit: (FileKey, File) -> Void) {
+            if let meta { visit(.meta, meta) }
+            for (name, file) in variables { visit(.variable(name), file) }
         }
     }
 
     final class SpatialTree: Branch {
-        var state: OmDirectoryState
-        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
+        var state: File.State
+        init(prefix: String) { state = File.State(prefix: prefix) }
 
         typealias Key = YearKey
         var children = [Int: Year<SpatialFiles>]()
-        var metadata = [String: OmFileEntry<DataSpatialJson>]()
+        var metadata = [String: File]()
 
         typealias FileKey = String
 
@@ -377,34 +375,33 @@ extension OpenMeteoFileTree {
             return nil
         }
 
-        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
-            metadata[key]?.typed()
+        func getFile(for key: FileKey) -> File? {
+            metadata[key]
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
-            metadata[key] = file?.typed()
+        func setFile(_ file: File?, for key: FileKey) {
+            metadata[key] = file
         }
 
-        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory)?, logger: Logger) async -> String {
+        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) async -> String {
             let count = metadata.count
             var listing = S3List.Listing(prefix: state.prefix, fileCount: count, merging: remote, logger: logger)
             appendKeyedChildren(to: &listing)
-            for file in metadata.values { await listing.appendFile(file, in: self) }
+            for file in metadata.values { await file.appendXML(to: &listing, in: self) }
             return listing.finish()
         }
 
-        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
-            for (name, file) in metadata { visit(name, file.typed()) }
+        func eachFile(_ visit: (FileKey, File) -> Void) {
+            for (name, file) in metadata { visit(name, file) }
         }
     }
 
-    enum SpatialPayload {}
     final class SpatialFiles: OmDirectory {
-        var state: OmDirectoryState
-        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
+        var state: File.State
+        init(prefix: String) { state = File.State(prefix: prefix) }
 
-        var metadata = [String: OmFileEntry<DataSpatialJson>]()
-        var timesteps = [Timestep: OmFileEntry<SpatialPayload>]()
+        var metadata = [String: File]()
+        var timesteps = [Timestep: File]()
 
         enum FileKey: Hashable { case meta(String), timestep(Timestep) }
 
@@ -416,31 +413,31 @@ extension OpenMeteoFileTree {
             return .meta(name)
         }
 
-        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
+        func getFile(for key: FileKey) -> File? {
             switch key {
-            case .meta(let name): return metadata[name]?.typed()
-            case .timestep(let time): return timesteps[time]?.typed()
+            case .meta(let name): return metadata[name]
+            case .timestep(let time): return timesteps[time]
             }
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
+        func setFile(_ file: File?, for key: FileKey) {
             switch key {
-            case .meta(let name): metadata[name] = file?.typed()
-            case .timestep(let time): timesteps[time] = file?.typed()
+            case .meta(let name): metadata[name] = file
+            case .timestep(let time): timesteps[time] = file
             }
         }
 
-        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory)?, logger: Logger) async -> String {
+        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) async -> String {
             let count = metadata.count + timesteps.count
             var listing = S3List.Listing(prefix: state.prefix, fileCount: count, merging: remote, logger: logger)
-            for file in metadata.values { await listing.appendFile(file, in: self) }
-            for file in timesteps.values { await listing.appendFile(file, in: self) }
+            for file in metadata.values { await file.appendXML(to: &listing, in: self) }
+            for file in timesteps.values { await file.appendXML(to: &listing, in: self) }
             return listing.finish()
         }
 
-        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
-            for (name, file) in metadata { visit(.meta(name), file.typed()) }
-            for (time, file) in timesteps { visit(.timestep(time), file.typed()) }
+        func eachFile(_ visit: (FileKey, File) -> Void) {
+            for (name, file) in metadata { visit(.meta(name), file) }
+            for (time, file) in timesteps { visit(.timestep(time), file) }
         }
     }
 
@@ -481,28 +478,28 @@ extension OpenMeteoFileTree {
     }
 
     /// Read snapshots share the directory's dictionaries until a listing changes.
-    struct VariableFiles<Payload: OmFilePayload>: Sendable {
-        private(set) var chunks = [Int: OmFileEntry<Payload>]()
-        private(set) var years = [Int: OmFileEntry<Payload>]()
-        var master: OmFileEntry<Payload>?
-        var rolling: OmFileEntry<Payload>?
-        var seasonalBias: OmFileEntry<Payload>?
+    struct VariableFiles: Sendable {
+        private(set) var chunks = [Int: File]()
+        private(set) var years = [Int: File]()
+        var master: File?
+        var rolling: File?
+        var seasonalBias: File?
         private(set) var chunkRange = 0..<0
         private(set) var yearRange = 0..<0
 
-        func chunk(_ index: Int) -> OmFileEntry<Payload>? { chunks[index] }
-        func year(_ year: Int) -> OmFileEntry<Payload>? { years[year] }
+        func chunk(_ index: Int) -> File? { chunks[index] }
+        func year(_ year: Int) -> File? { years[year] }
 
-        fileprivate mutating func setChunk(_ file: OmFileEntry<Payload>?, at index: Int) {
+        fileprivate mutating func setChunk(_ file: File?, at index: Int) {
             Self.update(file, at: index, in: &chunks, range: &chunkRange)
         }
 
-        fileprivate mutating func setYear(_ file: OmFileEntry<Payload>?, at year: Int) {
+        fileprivate mutating func setYear(_ file: File?, at year: Int) {
             Self.update(file, at: year, in: &years, range: &yearRange)
         }
 
-        private static func update(_ file: OmFileEntry<Payload>?, at index: Int,
-                                   in entries: inout [Int: OmFileEntry<Payload>], range: inout Range<Int>) {
+        private static func update(_ file: File?, at index: Int,
+                                   in entries: inout [Int: File], range: inout Range<Int>) {
             entries[index] = file
             if file != nil {
                 range = range.isEmpty ? index..<(index + 1) : min(range.lowerBound, index)..<max(range.upperBound, index + 1)
@@ -516,13 +513,11 @@ extension OpenMeteoFileTree {
         }
     }
 
-    typealias VariableDirectory = Series<OmFileLocalRemoteOmReader>
+    final class VariableDirectory: OmDirectory {
+        var state: File.State
+        init(prefix: String) { state = File.State(prefix: prefix) }
 
-    final class Series<Payload: OmFilePayload>: OmDirectory {
-        var state: OmDirectoryState
-        init(prefix: String) { state = OmDirectoryState(prefix: prefix) }
-
-        private(set) var files = VariableFiles<Payload>()
+        private(set) var files = VariableFiles()
 
         enum FileKey: Hashable {
             case master, rolling, seasonalBias
@@ -532,10 +527,10 @@ extension OpenMeteoFileTree {
         func fileKey(_ name: String) -> FileKey? {
             guard name.hasSuffix(".om") else { return nil }
             if name.hasPrefix("chunk_") {
-                return Self.parseIndex(name.dropFirst("chunk_".count).dropLast(3)).map(FileKey.chunk)
+                return parseOmFileIndex(name.dropFirst("chunk_".count).dropLast(3)).map(FileKey.chunk)
             }
             if name.hasPrefix("year_") {
-                return Self.parseIndex(name.dropFirst("year_".count).dropLast(3)).map(FileKey.year)
+                return parseOmFileIndex(name.dropFirst("year_".count).dropLast(3)).map(FileKey.year)
             }
             switch name {
             case "master_0.om": return .master
@@ -545,74 +540,66 @@ extension OpenMeteoFileTree {
             }
         }
 
-        /// Each index must identify exactly one object. Int.max cannot have an exclusive upper bound.
-        static func parseIndex(_ digits: Substring) -> Int? {
-            if digits.hasPrefix("0") { return digits == "0" ? 0 : nil }
-            guard !digits.hasPrefix("+"), !digits.hasPrefix("-0"),
-                  let index = Int(digits), index < Int.max else { return nil }
-            return index
-        }
-
-        func getFile(for key: FileKey) -> OmFileEntry<Void>? {
+        func getFile(for key: FileKey) -> File? {
             switch key {
-            case .master: return files.master?.typed()
-            case .rolling: return files.rolling?.typed()
-            case .seasonalBias: return files.seasonalBias?.typed()
-            case .chunk(let n): return files.chunks[n]?.typed()
-            case .year(let n): return files.years[n]?.typed()
+            case .master: return files.master
+            case .rolling: return files.rolling
+            case .seasonalBias: return files.seasonalBias
+            case .chunk(let n): return files.chunks[n]
+            case .year(let n): return files.years[n]
             }
         }
 
-        func setFile(_ file: OmFileEntry<Void>?, for key: FileKey) {
+        func setFile(_ file: File?, for key: FileKey) {
             switch key {
-            case .master: files.master = file?.typed()
-            case .rolling: files.rolling = file?.typed()
-            case .seasonalBias: files.seasonalBias = file?.typed()
-            case .chunk(let n): files.setChunk(file?.typed(), at: n)
-            case .year(let n): files.setYear(file?.typed(), at: n)
+            case .master: files.master = file
+            case .rolling: files.rolling = file
+            case .seasonalBias: files.seasonalBias = file
+            case .chunk(let n): files.setChunk(file, at: n)
+            case .year(let n): files.setYear(file, at: n)
             }
         }
 
-        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory)?, logger: Logger) async -> String {
+        nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) async -> String {
             var count = files.chunks.count + files.years.count
             if files.master != nil { count += 1 }
             if files.rolling != nil { count += 1 }
             if files.seasonalBias != nil { count += 1 }
             var listing = S3List.Listing(prefix: state.prefix, fileCount: count, merging: remote, logger: logger)
-            if let master = files.master { await listing.appendFile(master, in: self) }
-            if let rolling = files.rolling { await listing.appendFile(rolling, in: self) }
-            for file in files.chunks.values { await listing.appendFile(file, in: self) }
-            for file in files.years.values { await listing.appendFile(file, in: self) }
-            if let bias = files.seasonalBias { await listing.appendFile(bias, in: self) }
+            if let master = files.master { await master.appendXML(to: &listing, in: self) }
+            if let rolling = files.rolling { await rolling.appendXML(to: &listing, in: self) }
+            for file in files.chunks.values { await file.appendXML(to: &listing, in: self) }
+            for file in files.years.values { await file.appendXML(to: &listing, in: self) }
+            if let bias = files.seasonalBias { await bias.appendXML(to: &listing, in: self) }
             return listing.finish()
         }
 
-        func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void) {
-            if let master = files.master { visit(.master, master.typed()) }
-            if let rolling = files.rolling { visit(.rolling, rolling.typed()) }
-            for (index, file) in files.chunks { visit(.chunk(index), file.typed()) }
-            for (year, file) in files.years { visit(.year(year), file.typed()) }
-            if let bias = files.seasonalBias { visit(.seasonalBias, bias.typed()) }
+        func eachFile(_ visit: (FileKey, File) -> Void) {
+            if let master = files.master { visit(.master, master) }
+            if let rolling = files.rolling { visit(.rolling, rolling) }
+            for (index, file) in files.chunks { visit(.chunk(index), file) }
+            for (year, file) in files.years { visit(.year(year), file) }
+            if let bias = files.seasonalBias { visit(.seasonalBias, bias) }
         }
     }
 }
 
-extension DomainRegistry: OpenMeteoFileTree.DirectoryKey {
+extension DomainRegistry: DirectoryKey {
     static func directoryKey(_ name: String, in prefix: String) -> DomainRegistry? {
         DomainRegistry(rawValue: name)
     }
 }
 
-extension String: OpenMeteoFileTree.DirectoryKey {
+extension String: DirectoryKey {
     static func directoryKey(_ name: String, in prefix: String) -> String? { name }
 }
 
-extension OpenMeteoFileTree.Branch {
-    func child(_ name: String, create: Bool) -> (any OmDirectory)? {
+extension Branch {
+    func child(_ name: String, create: Bool) -> (any OmDirectory<File>)? {
         keyedChild(name, create: create)
     }
 
-    func keyedChild(_ name: String, create: Bool) -> (any OmDirectory)? {
+    func keyedChild(_ name: String, create: Bool) -> (any OmDirectory<File>)? {
         guard let key = Key.directoryKey(name, in: state.prefix) else { return nil }
         if let child = children[key] { return child }
         guard create else { return nil }
@@ -621,7 +608,7 @@ extension OpenMeteoFileTree.Branch {
         return child
     }
 
-    func listObjectsXML(merging remote: (any OmDirectory)?, logger: Logger) -> String {
+    func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) -> String {
         var listing = S3List.Listing(prefix: state.prefix, fileCount: 0, merging: remote, logger: logger)
         appendKeyedChildren(to: &listing)
         return listing.finish()
@@ -633,11 +620,11 @@ extension OpenMeteoFileTree.Branch {
         }
     }
 
-    func eachChild(_ visit: (any OmDirectory) -> Void) {
+    func eachChild(_ visit: (any OmDirectory<File>) -> Void) {
         eachKeyedChild(visit)
     }
 
-    func eachKeyedChild(_ visit: (any OmDirectory) -> Void) {
+    func eachKeyedChild(_ visit: (any OmDirectory<File>) -> Void) {
         for child in children.values { visit(child) }
     }
 
@@ -646,4 +633,12 @@ extension OpenMeteoFileTree.Branch {
     func pruneKeyedChildren() {
         children = children.filter { $0.value.state.present }
     }
+}
+
+/// Each index must identify exactly one object. Int.max cannot have an exclusive upper bound.
+func parseOmFileIndex(_ digits: Substring) -> Int? {
+    if digits.hasPrefix("0") { return digits == "0" ? 0 : nil }
+    guard !digits.hasPrefix("+"), !digits.hasPrefix("-0"),
+          let index = Int(digits), index < Int.max else { return nil }
+    return index
 }

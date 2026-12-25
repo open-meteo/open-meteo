@@ -713,7 +713,7 @@ struct S3DataController: RouteCollection {
                 let stem = path[path.index(after: slash)...].dropLast(3)
                 if stem.hasPrefix("chunk_") || stem.hasPrefix("year_") {
                     guard let separator = stem.firstIndex(of: "_"),
-                          OpenMeteoFileTree.VariableDirectory.parseIndex(stem[stem.index(after: separator)...]) != nil else { return nil }
+                          parseOmFileIndex(stem[stem.index(after: separator)...]) != nil else { return nil }
                 }
             }
             directory = OpenMeteo.dataDirectory.dropLast("/data/".count)

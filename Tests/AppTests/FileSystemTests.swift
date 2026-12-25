@@ -28,7 +28,7 @@ import OmTime
         #expect(try await types?.reader.read() == [3])
         let listing = try await fs.listObjectsXML(path: "data/dwd_icon/static/", localOnly: true)
         #expect(Set(listing.xmlSection("Key").compactMap { $0.split(separator: "/").last }) == ["HSURF.om", "soil_type.om", "coordinates.om", "nn_weights.om"])
-        let weights = try #require(try await fs.file(at: "data/dwd_icon/static/nn_weights.om", remote: false)?.local)
+        let weights = try #require(try await fs.localFile(at: "data/dwd_icon/static/nn_weights.om"))
         #expect(await weights.fd == nil)
         try FileManager.default.removeItem(at: folder.appendingPathComponent("HSURF.om"))
         await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1))
@@ -52,19 +52,19 @@ import OmTime
         let fs = try OmFileSystemManager(paths: ["data": root.path])
         #expect(try await Dem90.read(lat: -1, lon: -180, fileSystem: fs) == 42)
         #expect(try await Dem90.read(lat: 1, lon: -180, fileSystem: fs).isNaN)
-        let file = try #require(try await fs.latitudeLine(-1, remote: false)?.local)
+        let file = try #require(try await fs.localLatitudeLine(-1))
         let path = "data/copernicus_dem90/static/lat_-1.om"
-        #expect(try await fs.file(at: path, remote: false)?.local === file)
+        #expect(try await fs.localFile(at: path) === file)
         let listing = try await fs.listObjectsXML(path: "data/copernicus_dem90/static/", localOnly: true)
         #expect(Set(listing.xmlSection("Key").compactMap { $0.split(separator: "/").last }) == ["lat_-90.om", "lat_-1.om", "lat_0.om", "lat_89.om", "lat_90.om", "HSURF.om"])
-        #expect(try await fs.latitudeLine(90, remote: false)?.name == "lat_90.om")
+        #expect(try await fs.localLatitudeLine(90)?.name == "lat_90.om")
         try Data().write(to: line, options: .atomic)
         await fs.publishedFile(at: path[...])
-        let replacement = try #require(try await fs.latitudeLine(-1, remote: false)?.local)
+        let replacement = try #require(try await fs.localLatitudeLine(-1))
         #expect(replacement !== file)
         try FileManager.default.removeItem(at: line)
         await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1))
-        #expect(try await fs.latitudeLine(-1, remote: false) == nil)
+        #expect(try await fs.localLatitudeLine(-1) == nil)
     }
 
     @Test func descriptorMetadataFailureThrowsWithoutCaching() async throws {
@@ -91,9 +91,9 @@ import OmTime
         let path = url.appendingPathComponent(name)
         try Data("old".utf8).write(to: path)
         let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let file = try #require(try await fs.file(at: "data/dwd_icon/static/" + name, remote: false)?.local)
+        let file = try #require(try await fs.localFile(at: "data/dwd_icon/static/" + name))
         #expect(file.name == name)
-        #expect(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false, refresh: false)?.local == nil)
+        #expect(try await fs.localFile(at: "data/dwd_icon/static/chunk_1.om", refresh: false) == nil)
         let handle = try await file.open()
         #expect(try handle.readToEnd() == Data("old".utf8))
 
@@ -119,22 +119,22 @@ import OmTime
         }
         let fs = try OmFileSystemManager(paths: ["data": url.path])
         let key = OmFileSystemManager.Variable(name: "temperature_2m", ensembleMember: 0, previousDay: 0)
-        let index = try #require(try await fs.files(domain: .dwd_icon, variable: key, remote: false))
+        let index = try #require(try await fs.localFiles(domain: .dwd_icon, variable: key))
         #expect(index.chunkRange == -2..<1)
         #expect(index.yearRange == 2020..<2023)
         #expect(index.chunk(-2)?.name == "chunk_-2.om")
         #expect(index.chunk(-1) == nil)
         for name in ["chunk_01.om", "chunk_00.om", "chunk_-0.om", "chunk_+0.om", "chunk_-02.om", "year_02020.om"] {
-            #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/" + name, remote: false) == nil)
+            #expect(try await fs.localFile(at: "data/dwd_icon/temperature_2m/" + name) == nil)
         }
         #expect(index.year(2021) == nil)
         #expect(index.master?.name == "master_0.om")
-        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/master_1.om", remote: false) == nil)
+        #expect(try await fs.localFile(at: "data/dwd_icon/temperature_2m/master_1.om") == nil)
         #expect(index.rolling?.name == "rolling.om")
         #expect(index.seasonalBias?.name == "linear_bias_seasonal.om")
         let xml = try await fs.listObjectsXML(path: "data/dwd_icon/temperature_2m/", localOnly: true)
         #expect(xml.xmlFirst("KeyCount") == "7")
-        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/year_invalid.om", remote: false) == nil)
+        #expect(try await fs.localFile(at: "data/dwd_icon/temperature_2m/year_invalid.om") == nil)
     }
 
     @Test func unmappedLocalEntriesAreIgnored() async throws {
@@ -163,7 +163,7 @@ import OmTime
         #expect(empty.xmlFirst("KeyCount") == "0")
         await fs.publishedFile(at: "data/dwd_icon/static/notes.txt")
         await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1))
-        #expect(try await fs.file(at: "data/dwd_icon/static/notes.txt", remote: false) == nil)
+        #expect(try await fs.localFile(at: "data/dwd_icon/static/notes.txt") == nil)
         #expect(try await fs.localDirectory(at: "data/dwd_icon/static/nested/") == nil)
     }
 
@@ -176,20 +176,20 @@ import OmTime
         try Data("old".utf8).write(to: chunk)
         let fs = try OmFileSystemManager(paths: ["data": url.path])
         let key = OmFileSystemManager.Variable(name: "temperature_2m", ensembleMember: 0, previousDay: 0)
-        let old = try #require(try await fs.files(domain: .dwd_icon, variable: key, remote: false))
+        let old = try #require(try await fs.localFiles(domain: .dwd_icon, variable: key))
         #expect(old.chunkRange == 10..<11)
         try Data("replacement".utf8).write(to: chunk, options: .atomic)
         try Data().write(to: folder.appendingPathComponent("year_2024.om"))
         await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1))
-        let updated = try #require(try await fs.files(domain: .dwd_icon, variable: key, remote: false))
-        #expect(updated.chunk(10)?.local !== old.chunk(10)?.local)
+        let updated = try #require(try await fs.localFiles(domain: .dwd_icon, variable: key))
+        #expect(updated.chunk(10) !== old.chunk(10))
         #expect(updated.yearRange == 2024..<2025)
         try FileManager.default.removeItem(at: chunk)
         await fs.backgroundTaskLocal(now: Timestamp.now().add(2 * OmFileSystemIntervals.revalidateBackgroundInterval + 2))
-        #expect(try await fs.files(domain: .dwd_icon, variable: key, remote: false)?.chunkRange.isEmpty == true)
+        #expect(try await fs.localFiles(domain: .dwd_icon, variable: key)?.chunkRange.isEmpty == true)
         #expect(old.chunk(10) != nil)
         await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundEjectInterval + 1))
-        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/year_2024.om", remote: false, refresh: false) == nil)
+        #expect(try await fs.localFile(at: "data/dwd_icon/temperature_2m/year_2024.om", refresh: false) == nil)
     }
 
     @Test func fileSystemCache() async throws {
@@ -200,8 +200,8 @@ import OmTime
         FileManager.default.createFile(atPath: nestedDirectoryUrl.appendingPathComponent("file.om").path, contents: Data("Hello".utf8))
         let fs = try OmFileSystemManager(paths: ["": directoryUrl.path])
 
-        let file = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
-        #expect(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local === file)
+        let file = try #require(try await fs.localFile(at: "data/dwd_icon/static/file.om"))
+        #expect(try await fs.localFile(at: "data/dwd_icon/static/file.om") === file)
         #expect(file.metadata == nil)
         #expect(try await file.getMetadata().size == 5)
         #expect(await file.fd == nil)
@@ -216,7 +216,7 @@ import OmTime
         let fileUrl = directoryUrl.appendingPathComponent("file.om")
         try Data("old".utf8).write(to: fileUrl)
         let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let oldFile = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
+        let oldFile = try #require(try await fs.localFile(at: "data/dwd_icon/static/file.om"))
         let oldInode = oldFile.inode
 
         let replacementUrl = directoryUrl.appendingPathComponent("replacement~")
@@ -224,7 +224,7 @@ import OmTime
         try FileManager.default.moveFileOverwrite(from: replacementUrl.path, to: fileUrl.path)
         await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1))
 
-        let replacementFile = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false)?.local)
+        let replacementFile = try #require(try await fs.localFile(at: "data/dwd_icon/static/file.om", refresh: false))
         #expect(replacementFile.inode != oldInode)
         let replacementHandle = try await replacementFile.open()
         #expect(try replacementHandle.readToEnd() == Data("replacement".utf8))
@@ -238,24 +238,24 @@ import OmTime
         let chunk = url.appendingPathComponent("chunk_1.om")
         try Data("old".utf8).write(to: chunk)
         let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let old = try #require(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_1.om", remote: false)?.local)
+        let old = try #require(try await fs.localFile(at: "data/dwd_icon/temperature_2m/chunk_1.om"))
         let oldHandle = try await old.open()
 
         try Data().write(to: url.appendingPathComponent("chunk_2.om"))
         try Data("replacement".utf8).write(to: chunk, options: .atomic)
         await fs.publishedFile(at: "data/dwd_icon/temperature_2m/chunk_1.om")
-        let published = try #require(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_1.om", remote: false, refresh: false)?.local)
+        let published = try #require(try await fs.localFile(at: "data/dwd_icon/temperature_2m/chunk_1.om", refresh: false))
         #expect(published.metadata?.size == 11)
         let publishedHandle = try #require(await published.fd)
         #expect(try oldHandle.readToEnd() == Data("old".utf8))
         #expect(try publishedHandle.readToEnd() == Data("replacement".utf8))
         await fs.publishedFile(at: "data/dwd_icon/temperature_2m/chunk_1.om")
-        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_1.om", remote: false, refresh: false)?.local === published)
-        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_2.om", remote: false, refresh: false)?.local == nil)
+        #expect(try await fs.localFile(at: "data/dwd_icon/temperature_2m/chunk_1.om", refresh: false) === published)
+        #expect(try await fs.localFile(at: "data/dwd_icon/temperature_2m/chunk_2.om", refresh: false) == nil)
 
         try Data().write(to: url.appendingPathComponent("cache.bin"))
         await fs.publishedFile(at: "data/dwd_icon/temperature_2m/cache.bin")
-        #expect(try await fs.file(at: "data/dwd_icon/temperature_2m/cache.bin", remote: false, refresh: false)?.local == nil)
+        #expect(try await fs.localFile(at: "data/dwd_icon/temperature_2m/cache.bin", refresh: false) == nil)
     }
 
     @Test func publicationInNewDirectoryIsDiscoveredOnAccess() async throws {
@@ -268,8 +268,8 @@ import OmTime
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
         try Data().write(to: nested.appendingPathComponent("file.om"))
         await fs.publishedFile(at: "data/dwd_icon/static/file.om")
-        #expect(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false) == nil)
-        #expect(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false) != nil)
+        #expect(try await fs.localFile(at: "data/dwd_icon/static/file.om", refresh: false) == nil)
+        #expect(try await fs.localFile(at: "data/dwd_icon/static/file.om") != nil)
     }
 
     @Test func reopenReplacedFileWithoutDirectoryRefresh() async throws {
@@ -280,7 +280,7 @@ import OmTime
         let fileUrl = directoryUrl.appendingPathComponent("file.om")
         try Data("old".utf8).write(to: fileUrl)
         let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let old = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
+        let old = try #require(try await fs.localFile(at: "data/dwd_icon/static/file.om"))
 
         let replacementUrl = directoryUrl.appendingPathComponent("replacement~")
         try Data("replacement".utf8).write(to: replacementUrl)
@@ -289,7 +289,7 @@ import OmTime
         let reopened = try #require(try await fs.reopen(old))
         #expect(reopened.metadata == nil)
         #expect(try await reopened.fd?.readToEnd() == Data("replacement".utf8))
-        #expect(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false, refresh: false)?.local === reopened)
+        #expect(try await fs.localFile(at: "data/dwd_icon/static/file.om", refresh: false) === reopened)
     }
 
     @Test func staleReadRetriesInReplacementDirectory() async throws {
@@ -300,13 +300,13 @@ import OmTime
         let path = folder.appendingPathComponent("file.om")
         try Data("old".utf8).write(to: path)
         let fs = try OmFileSystemManager(paths: ["data": root.appendingPathComponent("data").path])
-        let old = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
+        let old = try #require(try await fs.localFile(at: "data/dwd_icon/static/file.om"))
 
         try FileManager.default.moveItem(at: folder, to: root.appendingPathComponent("retired"))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("new".utf8).write(to: path)
         await fs.backgroundTaskLocal(now: Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1))
-        _ = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
+        _ = try #require(try await fs.localFile(at: "data/dwd_icon/static/file.om"))
 
         #expect(try await old.open().readToEnd() == Data("old".utf8))
         let contents = try await fs.withRetry(old) { file in
@@ -351,7 +351,7 @@ import OmTime
         defer { try? FileManager.default.removeItem(at: root) }
         try Data("data".utf8).write(to: directoryUrl.appendingPathComponent("chunk_1.om"))
         let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let file = try #require(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false)?.local)
+        let file = try #require(try await fs.localFile(at: "data/dwd_icon/static/chunk_1.om"))
         #expect(file.metadata == nil)
         #expect(await file.fd == nil)
         let idleTime = Timestamp.now().add(OmFileSystemIntervals.releaseIdleFileInterval + 61)
@@ -370,7 +370,7 @@ import OmTime
         await fs.backgroundTaskLocal(now: idleTime)
         #expect(await file.fd == nil)
         #expect(!file.isIdle(at: idleTime))
-        #expect(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false, refresh: false)?.local === file)
+        #expect(try await fs.localFile(at: "data/dwd_icon/static/chunk_1.om", refresh: false) === file)
         let reopened = try await file.getPayload(ofType: Contents.self)
         #expect(reopened !== first)
         #expect(reopened.data == first.data)
@@ -394,7 +394,7 @@ import OmTime
         let url = folder.appendingPathComponent("file.om")
         try Data([1, 2, 3]).write(to: url)
         let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let file = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
+        let file = try #require(try await fs.localFile(at: "data/dwd_icon/static/file.om"))
         await #expect(throws: CancellationError.self) { try await file.getPayload(ofType: Contents.self) }
         for _ in 0..<2 {
             await #expect(throws: ReadError.invalid) { try await file.getPayload(ofType: Contents.self) }
@@ -412,7 +412,7 @@ import OmTime
         let fileUrl = url.appendingPathComponent("file.om")
         try Data("old".utf8).write(to: fileUrl)
         let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let file = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
+        let file = try #require(try await fs.localFile(at: "data/dwd_icon/static/file.om"))
         #expect(file.metadata == nil)
 
         // Change the same inode after listing: metadata must come from the later lookup.
@@ -444,7 +444,7 @@ import OmTime
         }
         let fs = try OmFileSystemManager(paths: ["data": root.path])
         _ = try #require(try await fs.localDirectory(at: "data/dwd_icon/static/"))
-        let unchanged = try #require(try await fs.file(at: "data/dwd_icon/static/unchanged.om", remote: false, refresh: false)?.local)
+        let unchanged = try #require(try await fs.localFile(at: "data/dwd_icon/static/unchanged.om", refresh: false))
         _ = try await unchanged.getMetadata()
         try FileManager.default.removeItem(at: url.appendingPathComponent("removed.om"))
         try Data("replacement".utf8).write(to: url.appendingPathComponent("replaced.om"), options: .atomic)
@@ -469,7 +469,7 @@ import OmTime
         let fileUrl = url.appendingPathComponent("file.om")
         try Data("old".utf8).write(to: fileUrl)
         let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let file = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
+        let file = try #require(try await fs.localFile(at: "data/dwd_icon/static/file.om"))
         let opened = try await file.openWithMetadata()
         await file.releaseIfIdle(now: Timestamp.now().add(OmFileSystemIntervals.releaseIdleFileInterval + 1))
         #expect(await file.fd == nil)
@@ -495,7 +495,7 @@ import OmTime
         let movedUrl = directoryUrl.appendingPathComponent("moved~")
         try Data("data".utf8).write(to: fileUrl)
         let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let file = try #require(try await fs.file(at: "data/dwd_icon/static/chunk_1.om", remote: false)?.local)
+        let file = try #require(try await fs.localFile(at: "data/dwd_icon/static/chunk_1.om"))
         try FileManager.default.moveItem(at: fileUrl, to: movedUrl)
         await #expect(throws: (any Error).self) { try await file.getPayload(ofType: Contents.self) }
         try FileManager.default.moveItem(at: movedUrl, to: fileUrl)
@@ -514,12 +514,18 @@ import OmTime
 
         let refreshTime = Timestamp.now().add(OmFileSystemIntervals.revalidateBackgroundInterval + 1)
         await fs.backgroundTaskLocal(now: refreshTime)
-        #expect(try await fs.file(at: "data/dwd_icon/static/new-file.om", remote: false, refresh: false) != nil)
+        #expect(try await fs.localFile(at: "data/dwd_icon/static/new-file.om", refresh: false) != nil)
     }
 }
 
 extension OmFileSystemManager {
     func localDirectory(at prefix: Substring) async throws -> OmLocalDirectory? {
-        try await directory(prefix, remote: false)?.state.local
+        try await directory(prefix, in: localRoot)?.state.local
+    }
+}
+
+private extension OmFileSystemManager {
+    func localLatitudeLine(_ latitude: Int) async throws -> OmLocalFile? {
+        try await latitudeLine(latitude, in: localRoot)
     }
 }

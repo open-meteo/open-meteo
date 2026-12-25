@@ -21,85 +21,85 @@ final class OmLocalDirectory: Sendable {
     }
 }
 
-/// A payload type describes the contents. Listing a directory does not load them.
-package enum OmFileEntry<Payload>: Sendable {
-    case local(OmLocalFile)
-    case remote(OmRemoteFileWithContext)
-
-    package var local: OmLocalFile? {
-        guard case .local(let file) = self else { return nil }
-        return file
-    }
-
-    package var remote: OmRemoteFileWithContext? {
-        guard case .remote(let file) = self else { return nil }
-        return file
-    }
-
-    package var name: String {
-        switch self {
-        case .local(let file): file.name
-        case .remote(let cloud): cloud.file.objectName
-        }
-    }
-
-    package func typed<T>() -> OmFileEntry<T> {
-        switch self {
-        case .local(let file): .local(file)
-        case .remote(let file): .remote(file)
-        }
-    }
+/// A tree stores only handles from its own backend. Payloads are resolved on demand.
+package protocol OmStoredFile: AnyObject, Sendable {
+    associatedtype State: OmDirectoryState
+    static func refresh<L, R>(_ node: any OmDirectory<Self>, in system: isolated OmFileSystem<L, R>, now: Timestamp) async throws
+    nonisolated func with<L, R, Payload: OmFilePayload, Result>(in system: OmFileSystem<L, R>, _ fn: (Payload) async throws -> Result) async throws -> Result?
+    nonisolated(nonsending) func appendXML(to listing: inout S3List.Listing, in directory: any OmDirectory<Self>) async
 }
 
 /// Nodes retain their identity across asynchronous listings. Each layout
 /// owns its typed entries and shares the same traversal API with path lookups.
-package protocol OmDirectory: AnyObject, SendableMetatype {
+package protocol OmDirectory<File>: AnyObject, SendableMetatype {
     init(prefix: String)
-    var state: OmDirectoryState { get set }
-    func child(_ name: String, create: Bool) -> (any OmDirectory)?
-    func eachChild(_ visit: (any OmDirectory) -> Void)
+    associatedtype File: OmStoredFile
+    var state: File.State { get set }
+    func child(_ name: String, create: Bool) -> (any OmDirectory<File>)?
+    func eachChild(_ visit: (any OmDirectory<File>) -> Void)
     func prune()
     /// Serialize the current directory without refreshing or resolving its path again.
-    nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory)?, logger: Logger) async -> String
+    nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) async -> String
     /// Parse once per lookup. A nil key rejects the name, a nil entry is a valid empty slot.
     associatedtype FileKey: Hashable, Sendable
     func fileKey(_ name: String) -> FileKey?
-    func getFile(for key: FileKey) -> OmFileEntry<Void>?
-    func setFile(_ file: OmFileEntry<Void>?, for key: FileKey)
-    func eachFile(_ visit: (FileKey, OmFileEntry<Void>) -> Void)
+    func getFile(for key: FileKey) -> File?
+    func setFile(_ file: File?, for key: FileKey)
+    func eachFile(_ visit: (FileKey, File) -> Void)
 }
 
-/// Refresh state shared by all typed directory layouts.
-package struct OmDirectoryState {
+package protocol OmDirectoryState {
+    init(prefix: String)
+    var prefix: String { get }
+    var name: String { get }
+    var present: Bool { get }
+    mutating func ready(_ now: Timestamp) -> Bool
+}
+
+private func directoryName(_ prefix: String) -> String {
+    let path = prefix.dropLast()
+    return String(path.suffix(from: path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex))
+}
+
+package struct OmLocalState: OmDirectoryState {
     package let prefix: String
-    let name: String
+    package let name: String
     var local: OmLocalDirectory?
     var lastScan: Timestamp?
     var lastLocalAccess: Timestamp?
     var lastRelease = Timestamp(0)
+
+    package init(prefix: String) {
+        self.prefix = prefix
+        name = directoryName(prefix)
+    }
+
+    package var present: Bool { local != nil }
+
+    package mutating func ready(_ now: Timestamp) -> Bool {
+        guard present else { return true }
+        lastLocalAccess = now
+        return lastScan?.olderThan(seconds: OmFileSystemIntervals.revalidateOnAccessInterval, now: now) == false
+    }
+}
+
+package struct OmRemoteState: OmDirectoryState {
+    package let prefix: String
+    package let name: String
     var remote: OmRemoteListing?
 
     package init(prefix: String) {
         self.prefix = prefix
-        let path = prefix.dropLast()
-        self.name = String(path.suffix(from: path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex))
+        name = directoryName(prefix)
     }
 
-    /// Check and touch the directory in place so a cache hit never copies the full state.
-    package mutating func ready(_ now: Timestamp) -> Bool {
-        if local != nil {
-            lastLocalAccess = now
-            guard let scan = lastScan, !scan.olderThan(seconds: OmFileSystemIntervals.revalidateOnAccessInterval, now: now) else { return false }
-        }
-        if let remote {
-            remote.lastAccess = now
-            guard let scan = remote.lastValidated, !scan.olderThan(seconds: 600, now: now) else { return false }
-        }
-        return true
-    }
+    package var present: Bool { remote != nil }
 
-    package var hasLocal: Bool { local != nil }
-    package var present: Bool { hasLocal || remote != nil }
+    package func ready(_ now: Timestamp) -> Bool {
+        guard let remote else { return true }
+        remote.lastAccess = now
+        return remote.lastValidated?.olderThan(seconds: 600, now: now) == false
+    }
 }
 
 /// Replacing this state detaches an in-flight listing from its old S3 prefix.
@@ -112,9 +112,9 @@ final class OmRemoteListing {
     deinit { OmFileSystemMetrics.fileRemoteDirectoriesOpen.add(-1, ordering: .relaxed) }
 }
 
-extension OmDirectory {
+extension OmDirectory where File == OmLocalFile {
     func attachLocal(_ fd: FileHandle, inode: UInt64) {
-        if state.hasLocal {
+        if state.present {
             removeContentsLocal(keepDirectory: false)
         }
         state.local = OmLocalDirectory(fd: fd, inode: inode, prefix: state.prefix)
@@ -127,30 +127,30 @@ extension OmDirectory {
     }
 
     func reopen(_ stale: OmLocalFile) throws -> OmLocalFile? {
-        guard let key = fileKey(stale.name), let entry = getFile(for: key), let disk = entry.local else { return nil }
+        guard let key = fileKey(stale.name), let disk = getFile(for: key) else { return nil }
         guard disk === stale else { return disk }
         let handle = try stale.directory.fd.openRelative(path: stale.name, mode: .fileReadOnly)
         let fresh = OmLocalFile(directory: stale.directory, name: stale.name, inode: stale.inode, fd: handle)
-        setFile(.local(fresh), for: key)
+        setFile(fresh, for: key)
         return fresh
     }
 
 }
 
 package extension OmDirectory {
-    func child(_ name: String) -> (any OmDirectory)? {
+    func child(_ name: String) -> (any OmDirectory<File>)? {
         child(name, create: false)
     }
 
-    func child(_ name: String, create: Bool) -> (any OmDirectory)? {
+    func child(_ name: String, create: Bool) -> (any OmDirectory<File>)? {
         nil
     }
 
-    func eachChild(_ visit: (any OmDirectory) -> Void) {}
+    func eachChild(_ visit: (any OmDirectory<File>) -> Void) {}
 
     func prune() {}
 
-    func getFile(_ name: String) -> OmFileEntry<Void>? {
+    func getFile(_ name: String) -> File? {
         guard let key = fileKey(name) else { return nil }
         return getFile(for: key)
     }

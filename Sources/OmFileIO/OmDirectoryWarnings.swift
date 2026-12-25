@@ -26,7 +26,7 @@ final class OmDirectoryWarnings {
 }
 
 extension OmDirectory {
-    func mappedChild(_ name: String, warnings: OmDirectoryWarnings) -> (any OmDirectory)? {
+    func mappedChild(_ name: String, warnings: OmDirectoryWarnings) -> (any OmDirectory<File>)? {
         guard let child = child(name, create: true) else {
             warnings.unmappedDirectory(name, prefix: state.prefix)
             return nil
@@ -34,7 +34,7 @@ extension OmDirectory {
         return child
     }
 
-    func lookup(_ name: String, warnings: OmDirectoryWarnings) -> (key: FileKey, entry: OmFileEntry<Void>?)? {
+    func lookup(_ name: String, warnings: OmDirectoryWarnings) -> (key: FileKey, entry: File?)? {
         guard let key = fileKey(name) else {
             warnings.unmappedFile(name, prefix: state.prefix)
             return nil

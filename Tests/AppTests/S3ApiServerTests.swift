@@ -59,7 +59,7 @@ struct S3ApiServerTests {
             try FileManager.default.createDirectory(atPath: "\(OpenMeteo.dataDirectory)dwd_icon/static/", withIntermediateDirectories: true)
             let dir = try await OmFileSystemManager.instance.localDirectory(at: "data/dwd_icon/static/")
             #expect(dir != nil)
-            #expect(try await OmFileSystemManager.instance.file(at: "data/" + objectName, remote: false, refresh: false)?.local == nil)
+            #expect(try await OmFileSystemManager.instance.localFile(at: "data/" + objectName, refresh: false) == nil)
 
             let payload = Data("single-put-upload".utf8)
             var body = ByteBufferAllocator().buffer(capacity: payload.count)
@@ -82,7 +82,7 @@ struct S3ApiServerTests {
             #expect(response.status == .ok)
             
             /// Check that the cached local directory got updated and now contains the new file
-            let storedFile = try await OmFileSystemManager.instance.file(at: "data/" + objectName, remote: false, refresh: false)?.local
+            let storedFile = try await OmFileSystemManager.instance.localFile(at: "data/" + objectName, refresh: false)
             #expect(storedFile != nil)
 
             let stored = try await storedFile?.fd?.readToEnd()
@@ -105,7 +105,7 @@ struct S3ApiServerTests {
             let dir = try await OmFileSystemManager.instance.localDirectory(at: "data/dwd_icon/static/")
             
             #expect(dir != nil)
-            #expect(try await OmFileSystemManager.instance.file(at: "data/" + objectName, remote: false, refresh: false)?.local == nil)
+            #expect(try await OmFileSystemManager.instance.localFile(at: "data/" + objectName, refresh: false) == nil)
 
             let uploadId = "1234567891"
             let payload = Data("multipart-upload-body".utf8)
@@ -200,7 +200,7 @@ struct S3ApiServerTests {
             }
             
             /// Check that the cached local directory got updated and now contains the new file
-            let storedFile = try await OmFileSystemManager.instance.file(at: "data/" + objectName, remote: false, refresh: false)?.local
+            let storedFile = try await OmFileSystemManager.instance.localFile(at: "data/" + objectName, refresh: false)
             #expect(storedFile != nil)
 
             let stored = try await storedFile?.fd?.readToEnd()
@@ -544,7 +544,7 @@ struct LocalFileFallbackTests {
         let server = S3ServerHealth(client: .shared, logger: .init(label: "test"), servers: [], checksHealth: false)
         let fs = try OmFileSystemManager(paths: ["data": root.path], server: server)
         try await fs.seedRemoteSeries(["master_0.om"], size: bytes.count)
-        let file = try #require(try await fs.file(at: "data/dwd_icon/temperature_2m/master_0.om", remote: true)?.remote?.file)
+        let file = try #require(try await fs.remoteFile(at: "data/dwd_icon/temperature_2m/master_0.om"))
         let backend = await file.makeCachedClient(context: server)
         let seed = OmReaderBlockCache(backend: DataAsClass(data: bytes), cache: OpenMeteo.dataBlockCache, cacheKey: backend.cacheKey)
         _ = try await seed.getData(offset: 0, count: bytes.count)
@@ -672,8 +672,8 @@ struct LocalFileFallbackTests {
             let server = S3ServerHealth(client: app.http1Client, logger: app.logger,
                                         servers: [.init(rawEndpoint: "http://127.0.0.1:\(port)/", profile: nil)], checksHealth: false)
             let fs = try OmFileSystemManager(paths: [:], server: server)
-            let line = try #require(try await fs.latitudeLine(-1, remote: true)?.remote?.file)
-            #expect(try await fs.file(at: latitudePath, remote: true)?.remote?.file === line)
+            let line = try #require(try await fs.remoteLatitudeLine(-1))
+            #expect(try await fs.remoteFile(at: latitudePath) === line)
             let staticFiles = try await fs.listObjectsXML(path: "data/meteoswiss_icon_ch1/static/", localOnly: false)
             #expect(staticFiles.xmlFirst("Key") == "data/meteoswiss_icon_ch1/static/nn_weights.om")
             #expect(staticFiles.xmlFirst("Size") == "5")
@@ -684,7 +684,7 @@ struct LocalFileFallbackTests {
                 #expect(key == name)
             }
             for name in ignored {
-                #expect(try await fs.file(at: name, remote: true) == nil)
+                #expect(try await fs.remoteFile(at: name) == nil)
             }
             let listing = try await fs.listObjectsXML(path: "data_spatial/dwd_icon/", localOnly: false)
             let local = try await fs.listObjectsXML(path: "data_spatial/dwd_icon/", localOnly: true)
@@ -728,10 +728,10 @@ struct LocalFileFallbackTests {
                                         servers: [.init(rawEndpoint: "http://127.0.0.1:\(port)/", profile: nil)], checksHealth: false)
             let fs = try OmFileSystemManager(paths: ["data": url.path], server: server)
             let variable = OmFileSystemManager.Variable(name: "temperature_2m", ensembleMember: 0, previousDay: 0)
-            #expect(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunkRange == 1..<2)
+            #expect(try await fs.remoteFiles(domain: .dwd_icon, variable: variable)?.chunkRange == 1..<2)
             chunk.withLock { $0 = 2 }
             await fs.backgroundTaskRemote(now: Timestamp.now().add(121))
-            #expect(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunkRange == 2..<3)
+            #expect(try await fs.remoteFiles(domain: .dwd_icon, variable: variable)?.chunkRange == 2..<3)
 
             let folder = url.appendingPathComponent("dwd_icon/temperature_2m")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -739,15 +739,12 @@ struct LocalFileFallbackTests {
             try Data().write(to: localChunk)
             try Data().write(to: folder.appendingPathComponent("chunk_3.om"))
             await fs.publishedFile(at: "data/dwd_icon/temperature_2m/chunk_3.om")
-            #expect(try await fs.files(domain: .dwd_icon, variable: variable, remote: false)?.chunkRange == 2..<4)
+            #expect(try await fs.localFiles(domain: .dwd_icon, variable: variable)?.chunkRange == 2..<4)
 
-            let raw = try #require(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_2.om", remote: true))
-            let local = try #require(try await fs.file(at: "data/dwd_icon/temperature_2m/chunk_2.om", remote: false)?.local)
-            #expect(raw.local == nil)
-            let remote = try #require(raw.remote?.file)
-            let typed = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunk(2))
-            #expect(typed.local == nil)
-            #expect(typed.remote?.file === remote)
+            let remote = try #require(try await fs.remoteFile(at: "data/dwd_icon/temperature_2m/chunk_2.om"))
+            let local = try #require(try await fs.localFile(at: "data/dwd_icon/temperature_2m/chunk_2.om"))
+            let typed = try #require(try await fs.remoteFiles(domain: .dwd_icon, variable: variable)?.chunk(2))
+            #expect(typed === remote)
 
             let prefix = "data/dwd_icon/temperature_2m/"
             let listing = try await fs.listObjectsXML(path: prefix, localOnly: false)
@@ -757,9 +754,9 @@ struct LocalFileFallbackTests {
 
             chunk.withLock { $0 = 4 }
             await fs.backgroundTaskRemote(now: Timestamp.now().add(121))
-            let inventory = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true))
+            let inventory = try #require(try await fs.remoteFiles(domain: .dwd_icon, variable: variable))
             #expect(inventory.chunkRange == 4..<5)
-            #expect(inventory.chunk(4)?.remote != nil)
+            #expect(inventory.chunk(4) != nil)
             let future = TimerangeDt(start: Timestamp(16 * 3600), nTime: 4, dtSeconds: 3600)
             try await fs.withChunks(domain: .dwd_icon, variable: variable, time: future, chunkLength: 4,
                                     masterTimeRange: nil, rolling: false) { _, _ in
@@ -768,19 +765,17 @@ struct LocalFileFallbackTests {
 
             chunk.withLock { $0 = 1 }
             await fs.backgroundTaskRemote(now: Timestamp.now().add(121))
-            let localOnly = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: false)?.chunk(2))
-            #expect(localOnly.local === local)
-            #expect(localOnly.remote == nil)
+            let localOnly = try #require(try await fs.localFiles(domain: .dwd_icon, variable: variable)?.chunk(2))
+            #expect(localOnly === local)
 
             chunk.withLock { $0 = 2 }
             await fs.backgroundTaskRemote(now: Timestamp.now().add(121))
-            let restored = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunk(2)?.remote?.file)
+            let restored = try #require(try await fs.remoteFiles(domain: .dwd_icon, variable: variable)?.chunk(2))
             try FileManager.default.removeItem(at: localChunk)
             await fs.backgroundTaskLocal(now: Timestamp.now().add(6))
-            let remoteOnly = try #require(try await fs.files(domain: .dwd_icon, variable: variable, remote: true)?.chunk(2))
-            #expect(try await fs.files(domain: .dwd_icon, variable: variable, remote: false)?.chunk(2) == nil)
-            #expect(remoteOnly.local == nil)
-            #expect(remoteOnly.remote?.file === restored)
+            let remoteOnly = try #require(try await fs.remoteFiles(domain: .dwd_icon, variable: variable)?.chunk(2))
+            #expect(try await fs.localFiles(domain: .dwd_icon, variable: variable)?.chunk(2) == nil)
+            #expect(remoteOnly === restored)
         }
     }
 
@@ -796,7 +791,7 @@ struct LocalFileFallbackTests {
         let fs = try OmFileSystemManager(paths: ["data": root.path], server: server)
         try await fs.seedRemoteSeries([name])
         let key = Key(path: "data/dwd_icon/temperature_2m/" + name)
-        _ = try #require(try await fs.file(at: key.path, remote: false))
+        _ = try #require(try await fs.localFile(at: key.path))
         if !duringRetry { try FileManager.default.removeItem(at: path) }
         let read: (TestPayload) async throws -> String = { payload in
             if payload.source == "local" {
@@ -809,11 +804,10 @@ struct LocalFileFallbackTests {
     }
 
     @Test func remoteRemovalPreservesSparseRangesAndSnapshots() throws {
-        let node = OpenMeteoFileTree.Series<TestPayload>(prefix: "")
-        let server = S3ServerHealth(client: .shared, logger: .init(label: "series-range-test"), servers: [], checksHealth: false)
+        let node = OpenMeteoFileTree<OmRemoteFile>.VariableDirectory(prefix: "")
         for name in ["chunk_-5.om", "chunk_3.om", "chunk_20.om", "year_2000.om", "year_2025.om"] {
             let remote = OmRemoteFile(directory: "", objectName: name, contentLength: 5, lastModified: .init(0), eTag: "\"test\"")
-            node.setFile(.remote(.init(file: remote, context: server)), for: try #require(node.fileKey(name)))
+            node.setFile(remote, for: try #require(node.fileKey(name)))
         }
         let original = node.files
         let retired = node.removeContentsRemote(preserveFiles: [.chunk(3), .year(2000)], preserveDirectories: [])
@@ -957,20 +951,25 @@ struct LocalFileFallbackTests {
     }
 }
 
-private extension OmFileSystem where Root == OpenMeteoFileTree {
+private extension OmFileSystemManager {
     func seedRemoteSeries(_ names: [String], size: Int = 5) throws {
-        let server = try #require(server)
-        var node: any OmDirectory = try #require(remoteRoot)
+        var node: any OmDirectory<OmRemoteFile> = try #require(remoteRoot)
         node.state.remote?.lastValidated = .now()
         for name in ["data", "dwd_icon", "temperature_2m"] {
             node = try #require(node.child(name, create: true))
             node.state.remote = OmRemoteListing()
             node.state.remote?.lastValidated = .now()
         }
-        let series = try #require(node as? OpenMeteoFileTree.VariableDirectory)
+        let series = try #require(node as? OpenMeteoFileTree<OmRemoteFile>.VariableDirectory)
         for name in names {
             let file = OmRemoteFile(directory: series.state.prefix, objectName: name, contentLength: size, lastModified: .init(0), eTag: "\"test\"")
-            series.setFile(.remote(.init(file: file, context: server)), for: try #require(series.fileKey(name)))
+            series.setFile(file, for: try #require(series.fileKey(name)))
         }
+    }
+}
+
+private extension OmFileSystemManager {
+    func remoteLatitudeLine(_ latitude: Int) async throws -> OmRemoteFile? {
+        try await latitudeLine(latitude, in: remoteRoot)
     }
 }

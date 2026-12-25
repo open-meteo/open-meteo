@@ -32,7 +32,7 @@ public enum S3List {
     /// Builds a ListObjectsV2 response in one buffer. The request prefix has
     /// already been validated by the controller, but storage names can contain XML entities.
     package struct Listing: ~Copyable {
-        private let remote: (any OmDirectory)?
+        private let remote: (any OmDirectory<OmRemoteFile>)?
         private var directories = Set<String>()
         private var files = Set<String>()
         private let logger: Logger
@@ -44,7 +44,7 @@ public enum S3List {
         """
         private var keyCount = 0
 
-        package init(prefix: String, fileCount: Int, merging remote: (any OmDirectory)?, logger: Logger) {
+        package init(prefix: String, fileCount: Int, merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) {
             self.logger = logger
             self.remote = remote
             self.prefix = prefix
@@ -54,7 +54,7 @@ public enum S3List {
             xml.append("</Prefix><MaxKeys>1000</MaxKeys><Delimiter>/</Delimiter><IsTruncated>false</IsTruncated>")
         }
 
-        package mutating func appendDirectory(_ state: borrowing OmDirectoryState) {
+        package mutating func appendDirectory(_ state: some OmDirectoryState) {
             guard state.present else { return }
             if remote != nil && !directories.insert(state.name).inserted { return }
             xml.append("\n<CommonPrefixes><Prefix>")
@@ -64,25 +64,24 @@ public enum S3List {
         }
 
         /// A failed local stat leaves the name available for the S3 listing.
-        package nonisolated(nonsending) mutating func appendFile<Payload>(_ entry: OmFileEntry<Payload>, in directory: any OmDirectory) async {
-            if let disk = entry.local {
-                do {
-                    if let metadata = disk.metadata {
-                        appendFile(disk.name, lastModified: metadata.modificationTimestamp, size: metadata.size)
-                        return
-                    }
-                    if let metadata = try await directory.withRetry(disk, { try await $0.getMetadata() }) {
-                        appendFile(disk.name, lastModified: metadata.modificationTimestamp, size: metadata.size)
-                        return
-                    }
-                } catch {
-                    logger.warning("Could not stat \(prefix)\(disk.name): \(error)")
+        nonisolated(nonsending) mutating func appendLocal(_ disk: OmLocalFile, in directory: any OmDirectory<OmLocalFile>) async {
+            do {
+                if let metadata = disk.metadata {
+                    appendFile(disk.name, lastModified: metadata.modificationTimestamp, size: metadata.size)
+                    return
                 }
+                if let metadata = try await directory.withRetry(disk, { try await $0.getMetadata() }) {
+                    appendFile(disk.name, lastModified: metadata.modificationTimestamp, size: metadata.size)
+                    return
+                }
+            } catch {
+                logger.warning("Could not stat \(prefix)\(disk.name): \(error)")
             }
-            if let cloud = entry.remote {
-                let version = cloud.file.currentVersion
-                appendFile(cloud.file.objectName, lastModified: version.lastModified, size: Int64(version.contentLength))
-            }
+        }
+
+        mutating func appendRemote(_ file: OmRemoteFile) {
+            let version = file.currentVersion
+            appendFile(file.objectName, lastModified: version.lastModified, size: Int64(version.contentLength))
         }
 
         private mutating func appendFile(_ name: String, lastModified: Timestamp, size: Int64) {
@@ -121,11 +120,7 @@ public enum S3List {
         package consuming func finish() -> String {
             if let remote {
                 remote.eachChild { appendDirectory($0.state) }
-                remote.eachFile { _, entry in
-                    guard let cloud = entry.remote else { return }
-                    let version = cloud.file.currentVersion
-                    appendFile(cloud.file.objectName, lastModified: version.lastModified, size: Int64(version.contentLength))
-                }
+                remote.eachFile { _, file in appendRemote(file) }
             }
             xml.append("\n<KeyCount>")
             xml.append(String(keyCount))

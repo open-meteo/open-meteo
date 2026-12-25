@@ -15,17 +15,17 @@ import Testing
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.copyItem(atPath: fixture.path, toPath: url.appendingPathComponent("file.om").path)
         let fs = try OmFileSystemManager(paths: ["data": root.path])
-        let entry = try #require(try await fs.file(at: "data/dwd_icon/static/file.om", remote: false)?.local)
+        let entry = try #require(try await fs.localFile(at: "data/dwd_icon/static/file.om"))
         for _ in 0..<2 {
-            let values = try await fs.with(OmFileEntry<OmFileLocalRemoteOmReader>.local(entry)) {
-                try await $0.reader.read()
+            let values = try await entry.with(in: fs) { (file: OmFileLocalRemoteOmReader) in
+                try await file.reader.read()
             }
             #expect(values == [1, 2, 3, 4])
             #expect(entry.metadata == nil)
         }
         let reopened = try #require(try await fs.reopen(entry))
-        let values = try await fs.with(OmFileEntry<OmFileLocalRemoteOmReader>.local(reopened)) {
-            try await $0.reader.read()
+        let values = try await reopened.with(in: fs) { (file: OmFileLocalRemoteOmReader) in
+            try await file.reader.read()
         }
         #expect(values == [1, 2, 3, 4])
         #expect(reopened.metadata == nil)

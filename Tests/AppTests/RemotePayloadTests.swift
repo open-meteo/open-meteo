@@ -476,11 +476,11 @@ struct RemotePayloadTests {
             ], checksHealth: false)
             let fs = try OmFileSystemManager(paths: [:], server: context)
             try await fs.refreshListing("")
-            let file = try #require(try await fs.file(at: "data_run/dwd_icon/latest.json", remote: true)?.remote?.file)
+            let file = try #require(try await fs.remoteFile(at: "data_run/dwd_icon/latest.json"))
             let payload = try #require(await file.resolvePayload(ofType: TestRemotePayload.self, context: context)?.value)
             deleted.withLock { $0 = true }
             try await fs.refreshListing("data_run/dwd_icon/")
-            #expect(try await fs.file(at: "data_run/dwd_icon/latest.json", remote: true)?.remote?.file == nil)
+            #expect(try await fs.remoteFile(at: "data_run/dwd_icon/latest.json") == nil)
             #expect(payload.gate.deletions == 1)
             #expect(try await file.resolvePayload(ofType: TestRemotePayload.self, context: context) == nil)
         } catch {
@@ -520,7 +520,7 @@ struct RemotePayloadTests {
             ], checksHealth: false)
             let fs = try OmFileSystemManager(paths: [:], server: context)
             try await fs.refreshListing("")
-            let file = try #require(try await fs.file(at: "data_run/dwd_icon/latest.json", remote: true)?.remote?.file)
+            let file = try #require(try await fs.remoteFile(at: "data_run/dwd_icon/latest.json"))
             let payload = try #require(await file.resolvePayload(ofType: TestRemotePayload.self, context: context)?.value)
             state.withLock { $0 = (removed: true, hold: true) }
             let updating = Task { try await fs.refreshListing("data_run/dwd_icon/") }
@@ -529,11 +529,11 @@ struct RemotePayloadTests {
             await gate.finish()
             try await updating.value
             #expect(payload.gate.deletions == 1)
-            #expect(try await fs.file(at: "data_run/dwd_icon/latest.json", remote: true)?.remote?.file == nil)
+            #expect(try await fs.remoteFile(at: "data_run/dwd_icon/latest.json") == nil)
             #expect(try await fs.listObjectsXML(path: "data_run/dwd_icon/", localOnly: false).xmlFirst("KeyCount") == "0")
             // A retired actor must not issue another listing, which would block on the gate.
             try await fs.refreshListing("data_run/dwd_icon/")
-            #expect(try await fs.file(at: "data_run/dwd_icon/latest.json", remote: true)?.remote?.file == nil)
+            #expect(try await fs.remoteFile(at: "data_run/dwd_icon/latest.json") == nil)
         } catch {
             await gate.finish()
             await app.http.server.shared.shutdown()
@@ -648,7 +648,7 @@ struct RemotePayloadTests {
 
 private extension OmFileSystemManager {
     func refreshListing(_ prefix: Substring) async throws {
-        if let node = try await directory(prefix, remote: true, refresh: false) {
+        if let node = try await directory(prefix, in: remoteRoot, refresh: false) {
             try await updateRemote(node)
         }
     }
