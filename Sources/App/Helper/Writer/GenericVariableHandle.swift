@@ -39,7 +39,8 @@ struct GenericVariableHandle: Sendable {
     /// Process concurrently
     /// Note: domain is now ignored, because GenericVariableHandle can now domain property. Makes it easier for ensemble mean calculation
     /// If `fullRunSkipMeta` do not generate meta.json for each run
-    static func convert(application: Application, domain domainIgnored: GenericDomain, createNetcdf: Bool, run: Timestamp?, handles: [Self], concurrent: Int, spatialConcurrent: Int = 1, writeUpdateJson: Bool, uploadQueues: [S3UploadQueue], compression: OmCompressionType = .pfor_delta2d_int16, generateFullRun: Bool = true, generateTimeSeries: Bool = true, fullRunSkipMeta: Bool = false, storeFullRunOnDisk: Bool = true, ensembleMeanDomain: (any GenericDomain)? = nil, precipitationProbability: Bool = false) async throws {
+    /// If `compression` is nil, each variable uses its own `omCompression`
+    static func convert(application: Application, domain domainIgnored: GenericDomain, createNetcdf: Bool, run: Timestamp?, handles: [Self], concurrent: Int, spatialConcurrent: Int = 1, writeUpdateJson: Bool, uploadQueues: [S3UploadQueue], compression: OmCompressionType? = nil, generateFullRun: Bool = true, generateTimeSeries: Bool = true, fullRunSkipMeta: Bool = false, storeFullRunOnDisk: Bool = true, ensembleMeanDomain: (any GenericDomain)? = nil, precipitationProbability: Bool = false) async throws {
         let logger = application.logger
         let groups = handles.groupedPreservedOrder(by: {"\($0.domain)"}).map { (_, handles) in
             (domain: handles[0].domain, handles: handles)
@@ -157,7 +158,7 @@ struct GenericVariableHandle: Sendable {
     }
 
     /// Generate time-series optimised files for each variable per run. `/data_run/<domain>/<run>/<variable>.om`
-    static func generateFullRunData(logger: Logger, domain: GenericDomain, run: Timestamp, handles: [Self], concurrent: Int, compression: OmCompressionType, skipMeta: Bool, uploadQueues: [S3UploadQueue] = [], storeOnDisk: Bool = true) async throws {
+    static func generateFullRunData(logger: Logger, domain: GenericDomain, run: Timestamp, handles: [Self], concurrent: Int, compression: OmCompressionType? = nil, skipMeta: Bool, uploadQueues: [S3UploadQueue] = [], storeOnDisk: Bool = true) async throws {
         // Without an upload destination, retain the generated files locally.
         let storeOnDisk = storeOnDisk || uploadQueues.isEmpty
         let fullRunHandles = handles.filter { FullRunsVariables.includes($0.variable.omFileName.file) }
@@ -198,7 +199,7 @@ struct GenericVariableHandle: Sendable {
                     type: Float.self,
                     dimensions: dimensions.map(UInt64.init),
                     chunkDimensions: chunks.map(UInt64.init),
-                    compression: compression,
+                    compression: compression ?? variable.omCompression,
                     scale_factor: variable.scalefactor,
                     add_offset: 0
                 )
@@ -282,7 +283,7 @@ struct GenericVariableHandle: Sendable {
         }
     }
 
-    private static func convertConcurrent(logger: Logger, domain: GenericDomain, createNetcdf: Bool, run: Timestamp?, handles: [Self], onlyGeneratePreviousDays: Bool, concurrent: Int, spatialConcurrent: Int, compression: OmCompressionType, multipartUploadQueues: [S3MultiFileUploadQueue], ensembleMeanDomain: (any GenericDomain)? = nil, precipitationProbability: Bool = false) async throws -> [Self] {
+    private static func convertConcurrent(logger: Logger, domain: GenericDomain, createNetcdf: Bool, run: Timestamp?, handles: [Self], onlyGeneratePreviousDays: Bool, concurrent: Int, spatialConcurrent: Int, compression: OmCompressionType?, multipartUploadQueues: [S3MultiFileUploadQueue], ensembleMeanDomain: (any GenericDomain)? = nil, precipitationProbability: Bool = false) async throws -> [Self] {
         var statisticsHandles = [Self]()
         let groups = handles
             .filter { !onlyGeneratePreviousDays || $0.variable.storePreviousForecast }
@@ -296,7 +297,7 @@ struct GenericVariableHandle: Sendable {
     }
 
     /// Process each variable and update time-series optimised files
-    private static func convertSerial3D(logger: Logger, domain: GenericDomain, createNetcdf: Bool, run: Timestamp?, handles: [Self], spatialConcurrent: Int, onlyGeneratePreviousDays: Bool, compression: OmCompressionType, multipartUploadQueues: [S3MultiFileUploadQueue], ensembleMeanDomain: (any GenericDomain)? = nil, precipitationProbability: Bool = false) async throws -> [Self] {
+    private static func convertSerial3D(logger: Logger, domain: GenericDomain, createNetcdf: Bool, run: Timestamp?, handles: [Self], spatialConcurrent: Int, onlyGeneratePreviousDays: Bool, compression: OmCompressionType?, multipartUploadQueues: [S3MultiFileUploadQueue], ensembleMeanDomain: (any GenericDomain)? = nil, precipitationProbability: Bool = false) async throws -> [Self] {
         var statisticsHandles = [Self]()
         let grid = domain.grid
         let nx = grid.nx
@@ -348,18 +349,18 @@ struct GenericVariableHandle: Sendable {
                 try FileManager.default.createDirectory(atPath: domain.downloadDirectory, withIntermediateDirectories: true)
                 let ncFile = try NetCDF.create(path: "\(domain.downloadDirectory)\(variable.omFileName.file).nc", overwriteExisting: true)
                 try ncFile.setAttribute("TITLE", "\(domain) \(variable)")
-                var ncVariable = try ncFile.createVariable(name: "data", type: Int16.self, dimensions: [
+                var ncVariable = try ncFile.createVariable(name: "data", type: Int32.self, dimensions: [
                     try ncFile.createDimension(name: "time", length: time.count),
                     try ncFile.createDimension(name: "member", length: nMembers),
                     try ncFile.createDimension(name: "LAT", length: grid.ny),
                     try ncFile.createDimension(name: "LON", length: grid.nx)
                 ])
-                // Note: calculating min value and switching to UInt16 improves compression, but requires to scan all data first
+                // 32-bit, because variables such as PM10 do not fit into 16-bit integers after scaling
                 try ncVariable.defineSzip(options: .nearestNeighbor, pixelPerBlock: 16)
                 try ncVariable.defineChunking(chunking: .chunked, chunks: [1, 1, grid.ny, grid.nx])
                 try ncVariable.setAttribute("scale_factor", 1/variable.scalefactor)
                 try ncVariable.setAttribute("add_offset", Float(0))
-                try ncVariable.setAttribute("_FillValue", Int16.max)
+                try ncVariable.setAttribute("_FillValue", Int32.max)
                 for reader in handles {
                     let data = try await reader.reader.read()
                     let nt = reader.time.count
@@ -367,13 +368,13 @@ struct GenericVariableHandle: Sendable {
                     if nt > 1 {
                         let fastSpace = Array2DFastTime(data: data, nLocations: grid.count, nTime: nt).transpose().data
                         try ncVariable.write(
-                            fastSpace.map { $0.isFinite ? Int16($0 * variable.scalefactor) : Int16.max },
+                            fastSpace.map { $0.isFinite ? Int32($0 * variable.scalefactor) : Int32.max },
                             offset: [timeArrayIndex, reader.member, 0, 0],
                             count: [nt, 1, grid.ny, grid.nx]
                         )
                     } else {
                         try ncVariable.write(
-                            data.map { $0.isFinite ? Int16($0 * variable.scalefactor) : Int16.max },
+                            data.map { $0.isFinite ? Int32($0 * variable.scalefactor) : Int32.max },
                             offset: [timeArrayIndex, reader.member, 0, 0],
                             count: [1, 1, grid.ny, grid.nx]
                         )
@@ -395,7 +396,7 @@ struct GenericVariableHandle: Sendable {
                 statisticsWriter = nil
             }
 
-            try await om.updateFromTimeOrientedStreaming3D(variable: variable.omFileName.file, run: run ?? time.range.lowerBound, time: time, scalefactor: variable.scalefactor, compression: compression, onlyGeneratePreviousDays: onlyGeneratePreviousDays, multipartUploadQueues: variableUploadQueues, concurrent: spatialConcurrent, statisticsWriter: statisticsWriter) { yRange, xRange, memberRange in
+            try await om.updateFromTimeOrientedStreaming3D(variable: variable.omFileName.file, run: run ?? time.range.lowerBound, time: time, scalefactor: variable.scalefactor, compression: compression ?? variable.omCompression, onlyGeneratePreviousDays: onlyGeneratePreviousDays, multipartUploadQueues: variableUploadQueues, concurrent: spatialConcurrent, statisticsWriter: statisticsWriter) { yRange, xRange, memberRange in
                 let nLoc = yRange.count * xRange.count
                 var data3d = Array3DFastTime(nLocations: nLoc, nLevel: memberRange.count, nTime: time.count)
                 var readTemp = [Float]()
