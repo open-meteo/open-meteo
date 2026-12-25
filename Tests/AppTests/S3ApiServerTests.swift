@@ -809,11 +809,14 @@ struct LocalFileFallbackTests {
             let remote = OmRemoteFile(directory: "", objectName: name, contentLength: 5, lastModified: .init(0), eTag: "\"test\"")
             node.setFile(remote, for: try #require(node.fileKey(name)))
         }
-        let original = node.files
+        let original = node.snapshot()
         let retired = node.removeContentsRemote(preserveFiles: [.chunk(3), .year(2000)], preserveDirectories: [])
         #expect(Set(retired.map(\.objectName)) == ["chunk_-5.om", "chunk_20.om", "year_2025.om"])
-        #expect(node.files.chunkRange == 3..<4)
-        #expect(node.files.yearRange == 2000..<2001)
+        let updated = node.snapshot()
+        #expect(updated.chunkRange == 3..<4)
+        #expect(updated.yearRange == 2000..<2001)
+        #expect(updated.chunk(20) == nil)
+        #expect(original.chunk(20) != nil)
         #expect(original.yearRange == 2000..<2026)
         #expect(original.chunkRange == -5..<21)
     }

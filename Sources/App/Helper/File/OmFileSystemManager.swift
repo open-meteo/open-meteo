@@ -40,7 +40,7 @@ extension OmFileSystemManager {
         }
     }
 
-    typealias Series<File: OmStoredFile> = OpenMeteoFileTree<File>.VariableFiles
+    typealias Series<File: OmStoredFile> = OpenMeteoFileTree<File>.VariableIndexSnapshot
     typealias Read = (OmFileLocalRemoteOmReader, (file: Range<Int>, array: Range<Int>)) async throws -> Void
 
     /// Read all local coverage first. Only gaps can trigger a listing, and even a
@@ -174,7 +174,7 @@ extension OmFileSystemManager {
         if root.state.ready(now), data.state.ready(now),
            let model = data.children[domain], model.state.ready(now),
            let leaf = model.children[variable.directoryName], leaf.state.ready(now) {
-            return leaf.files
+            return leaf.snapshot()
         }
         try await refresh(root, now)
         try await refresh(data, now)
@@ -182,7 +182,7 @@ extension OmFileSystemManager {
         try await refresh(model, now)
         guard let leaf = model.children[variable.directoryName] else { return nil }
         try await refresh(leaf, now)
-        return leaf.files
+        return leaf.snapshot()
     }
 
     private func staticFiles<File: OmStoredFile>(domain: DomainRegistry, in root: OpenMeteoFileTree<File>?) async throws -> OpenMeteoFileTree<File>.StaticFiles? {

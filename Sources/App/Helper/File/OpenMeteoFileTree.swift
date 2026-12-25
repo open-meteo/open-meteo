@@ -477,47 +477,52 @@ extension OpenMeteoFileTree {
         return Timestamp(year, month, day, hour, minute)
     }
 
-    /// Read snapshots share the directory's dictionaries until a listing changes.
-    struct VariableFiles: Sendable {
-        private(set) var chunks = [Int: File]()
-        private(set) var years = [Int: File]()
-        var master: File?
-        var rolling: File?
-        var seasonalBias: File?
-        private(set) var chunkRange = 0..<0
-        private(set) var yearRange = 0..<0
+    /// One reference pins the entire inventory while a read is suspended.
+    final class VariableIndexSnapshot: Sendable {
+        private let chunks: [Int: File]
+        private let years: [Int: File]
+        let master: File?
+        let rolling: File?
+        let seasonalBias: File?
+        let chunkRange: Range<Int>
+        let yearRange: Range<Int>
+
+        fileprivate init(_ directory: borrowing VariableDirectory) {
+            chunks = directory.chunks
+            years = directory.years
+            master = directory.master
+            rolling = directory.rolling
+            seasonalBias = directory.seasonalBias
+            chunkRange = directory.chunkRange
+            yearRange = directory.yearRange
+        }
 
         func chunk(_ index: Int) -> File? { chunks[index] }
         func year(_ year: Int) -> File? { years[year] }
-
-        fileprivate mutating func setChunk(_ file: File?, at index: Int) {
-            Self.update(file, at: index, in: &chunks, range: &chunkRange)
-        }
-
-        fileprivate mutating func setYear(_ file: File?, at year: Int) {
-            Self.update(file, at: year, in: &years, range: &yearRange)
-        }
-
-        private static func update(_ file: File?, at index: Int,
-                                   in entries: inout [Int: File], range: inout Range<Int>) {
-            entries[index] = file
-            if file != nil {
-                range = range.isEmpty ? index..<(index + 1) : min(range.lowerBound, index)..<max(range.upperBound, index + 1)
-            } else if entries.isEmpty {
-                range = 0..<0
-            } else if index == range.lowerBound, let first = entries.keys.min() {
-                range = first..<range.upperBound
-            } else if index == range.upperBound - 1, let last = entries.keys.max() {
-                range = range.lowerBound..<(last + 1)
-            }
-        }
     }
 
     final class VariableDirectory: OmDirectory {
         var state: File.State
         init(prefix: String) { state = File.State(prefix: prefix) }
 
-        private(set) var files = VariableFiles()
+        fileprivate private(set) var chunks = [Int: File]()
+        fileprivate private(set) var years = [Int: File]()
+        fileprivate private(set) var master: File?
+        fileprivate private(set) var rolling: File?
+        fileprivate private(set) var seasonalBias: File?
+        fileprivate private(set) var chunkRange = 0..<0
+        fileprivate private(set) var yearRange = 0..<0
+
+        // Allocate once on the first read after a change. Each reader then retains
+        // one snapshot instead of retaining the chunk and year dictionaries separately.
+        private var cachedSnapshot: VariableIndexSnapshot?
+
+        func snapshot() -> VariableIndexSnapshot {
+            if let cachedSnapshot { return cachedSnapshot }
+            let result = VariableIndexSnapshot(self)
+            cachedSnapshot = result
+            return result
+        }
 
         enum FileKey: Hashable {
             case master, rolling, seasonalBias
@@ -542,44 +547,60 @@ extension OpenMeteoFileTree {
 
         func getFile(for key: FileKey) -> File? {
             switch key {
-            case .master: return files.master
-            case .rolling: return files.rolling
-            case .seasonalBias: return files.seasonalBias
-            case .chunk(let n): return files.chunks[n]
-            case .year(let n): return files.years[n]
+            case .master: return master
+            case .rolling: return rolling
+            case .seasonalBias: return seasonalBias
+            case .chunk(let n): return chunks[n]
+            case .year(let n): return years[n]
             }
         }
 
         func setFile(_ file: File?, for key: FileKey) {
+            // Drop our reference before mutation so only active readers force a dictionary copy.
+            cachedSnapshot = nil
             switch key {
-            case .master: files.master = file
-            case .rolling: files.rolling = file
-            case .seasonalBias: files.seasonalBias = file
-            case .chunk(let n): files.setChunk(file, at: n)
-            case .year(let n): files.setYear(file, at: n)
+            case .master: master = file
+            case .rolling: rolling = file
+            case .seasonalBias: seasonalBias = file
+            case .chunk(let n): Self.update(file, at: n, in: &chunks, range: &chunkRange)
+            case .year(let n): Self.update(file, at: n, in: &years, range: &yearRange)
+            }
+        }
+
+        private static func update(_ file: File?, at index: Int,
+                                   in entries: inout [Int: File], range: inout Range<Int>) {
+            entries[index] = file
+            if file != nil {
+                range = range.isEmpty ? index..<(index + 1) : min(range.lowerBound, index)..<max(range.upperBound, index + 1)
+            } else if entries.isEmpty {
+                range = 0..<0
+            } else if index == range.lowerBound, let first = entries.keys.min() {
+                range = first..<range.upperBound
+            } else if index == range.upperBound - 1, let last = entries.keys.max() {
+                range = range.lowerBound..<(last + 1)
             }
         }
 
         nonisolated(nonsending) func listObjectsXML(merging remote: (any OmDirectory<OmRemoteFile>)?, logger: Logger) async -> String {
-            var count = files.chunks.count + files.years.count
-            if files.master != nil { count += 1 }
-            if files.rolling != nil { count += 1 }
-            if files.seasonalBias != nil { count += 1 }
+            var count = chunks.count + years.count
+            if master != nil { count += 1 }
+            if rolling != nil { count += 1 }
+            if seasonalBias != nil { count += 1 }
             var listing = S3List.Listing(prefix: state.prefix, fileCount: count, merging: remote, logger: logger)
-            if let master = files.master { await master.appendXML(to: &listing, in: self) }
-            if let rolling = files.rolling { await rolling.appendXML(to: &listing, in: self) }
-            for file in files.chunks.values { await file.appendXML(to: &listing, in: self) }
-            for file in files.years.values { await file.appendXML(to: &listing, in: self) }
-            if let bias = files.seasonalBias { await bias.appendXML(to: &listing, in: self) }
+            if let master { await master.appendXML(to: &listing, in: self) }
+            if let rolling { await rolling.appendXML(to: &listing, in: self) }
+            for file in chunks.values { await file.appendXML(to: &listing, in: self) }
+            for file in years.values { await file.appendXML(to: &listing, in: self) }
+            if let seasonalBias { await seasonalBias.appendXML(to: &listing, in: self) }
             return listing.finish()
         }
 
         func eachFile(_ visit: (FileKey, File) -> Void) {
-            if let master = files.master { visit(.master, master) }
-            if let rolling = files.rolling { visit(.rolling, rolling) }
-            for (index, file) in files.chunks { visit(.chunk(index), file) }
-            for (year, file) in files.years { visit(.year(year), file) }
-            if let bias = files.seasonalBias { visit(.seasonalBias, bias) }
+            if let master { visit(.master, master) }
+            if let rolling { visit(.rolling, rolling) }
+            for (index, file) in chunks { visit(.chunk(index), file) }
+            for (year, file) in years { visit(.year(year), file) }
+            if let seasonalBias { visit(.seasonalBias, seasonalBias) }
         }
     }
 }
