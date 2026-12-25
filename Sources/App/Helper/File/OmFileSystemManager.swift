@@ -24,12 +24,10 @@ extension OmFileSystemManager {
     }
 
     struct Variable: Sendable {
-        let name: String
-        let ensembleMember: Int
-        let previousDay: Int
+        let directoryName: String
 
-        var directoryName: String {
-            var result = name
+        init(name: consuming String, ensembleMember: Int, previousDay: Int) {
+            var result = consume name
             if previousDay > 0 {
                 result += "_previous_day"
                 result += String(previousDay)
@@ -38,7 +36,7 @@ extension OmFileSystemManager {
                 result += "_member"
                 result += ensembleMember.zeroPadded(len: 2)
             }
-            return result
+            directoryName = result
         }
     }
 
@@ -47,7 +45,7 @@ extension OmFileSystemManager {
 
     /// Read all local coverage first. Only gaps can trigger a listing, and even a
     /// remote master file spanning the whole request may only fill those gaps.
-    nonisolated func withChunks(domain: DomainRegistry, variable: Variable, time: TimerangeDt, chunkLength: Int,
+    nonisolated func withChunks(domain: DomainRegistry, variable: borrowing Variable, time: TimerangeDt, chunkLength: Int,
                                 masterTimeRange: Range<Timestamp>?, rolling: Bool, _ read: Read) async throws {
         let requested = time.toIndexTime()
         guard !requested.isEmpty, chunkLength > 0 else { return }
@@ -160,30 +158,29 @@ extension OmFileSystemManager {
         if cursor < end { gaps?.append(cursor..<end) }
     }
 
-    func localFiles(domain: DomainRegistry, variable: Variable) async throws -> Series<OmLocalFile>? {
+    func localFiles(domain: DomainRegistry, variable: borrowing Variable) async throws -> Series<OmLocalFile>? {
         try await files(domain: domain, variable: variable, in: localRoot)
     }
 
-    func remoteFiles(domain: DomainRegistry, variable: Variable) async throws -> Series<OmRemoteFile>? {
+    func remoteFiles(domain: DomainRegistry, variable: borrowing Variable) async throws -> Series<OmRemoteFile>? {
         try await files(domain: domain, variable: variable, in: remoteRoot)
     }
 
     /// Return a copy-on-write snapshot from one inventory without splitting a path.
-    private func files<File: OmStoredFile>(domain: DomainRegistry, variable: Variable, in root: OpenMeteoFileTree<File>?) async throws -> Series<File>? {
+    private func files<File: OmStoredFile>(domain: DomainRegistry, variable: borrowing Variable, in root: OpenMeteoFileTree<File>?) async throws -> Series<File>? {
         let now = Timestamp.now()
-        let name = variable.directoryName
         guard let root else { return nil }
         let data = root.data
         if root.state.ready(now), data.state.ready(now),
            let model = data.children[domain], model.state.ready(now),
-           let leaf = model.children[name], leaf.state.ready(now) {
+           let leaf = model.children[variable.directoryName], leaf.state.ready(now) {
             return leaf.files
         }
         try await refresh(root, now)
         try await refresh(data, now)
         guard let model = data.children[domain] else { return nil }
         try await refresh(model, now)
-        guard let leaf = model.children[name] else { return nil }
+        guard let leaf = model.children[variable.directoryName] else { return nil }
         try await refresh(leaf, now)
         return leaf.files
     }

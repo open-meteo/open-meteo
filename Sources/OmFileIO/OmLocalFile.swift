@@ -158,10 +158,15 @@ package actor OmLocalFile {
 
     private nonisolated func cachedPayload() throws -> (any OmLocalPayload)? {
         try cache.withLock { state in
-            guard let result = state.result else { return nil }
-            let payload = try result.get()
-            state.lastRead = nowSeconds
-            return payload
+            switch state.result {
+            case .success(let payload):
+                state.lastRead = nowSeconds
+                return payload
+            case .failure(let error):
+                throw error
+            case nil:
+                return nil
+            }
         }
     }
 
@@ -174,7 +179,7 @@ package actor OmLocalFile {
         } else {
             value = try await loadPayload(ofType: T.self)
         }
-        guard let payload = value as? T else {
+        guard let payload = (consume value) as? T else {
             fatalError("Payload was not of correct type \(T.self)")
         }
         return payload

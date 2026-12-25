@@ -226,7 +226,7 @@ package struct ForecastBenchmarkQuery: Sendable {
         // Create every variable directory before the first lookup, sharing one real OM file.
         try FileManager.default.createDirectory(atPath: directory + history, withIntermediateDirectories: true)
         for variable in lookupVariables {
-            let path = directory + "ecmwf_ifs025/" + variable.name
+            let path = directory + "ecmwf_ifs025/" + variable.directoryName
             try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
             try FileManager.default.linkItem(atPath: directory + "ecmwf_ifs025/temperature_2m/chunk_1500.om", toPath: path + "/chunk_1500.om")
         }
@@ -236,7 +236,7 @@ package struct ForecastBenchmarkQuery: Sendable {
         let manager = OmFileSystemManager.instance
         let files = try await manager.localFiles(domain: .ecmwf_ifs025, variable: variable)
         let dimensions = try await files?.chunk(1500)?.with(in: manager) { (file: OmFileLocalRemoteOmReader) in file.reader.getDimensionsCount() }
-        guard dimensions == 3 else { throw Failure.missingData(variable.name) }
+        guard dimensions == 3 else { throw Failure.missingData(variable.directoryName) }
     }
 
     package func localLookup() async throws {
