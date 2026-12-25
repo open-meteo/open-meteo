@@ -877,6 +877,12 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
     case chmi_aladin_central_europe_2km
     case chmi_aladin_seamless
 
+    case arso_seamless
+    case arso_aladin_slovenia_4km
+    case arso_aladin_seamless
+    case arso_inca_slovenia_1km
+    case arso_inca_slovenia_1km_30min
+
     case cma_grapes_global
 
     case bom_access_global
@@ -1250,6 +1256,13 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
         default:
             return false
         }
+    }
+
+    private static var arsoIncaDerivationGroup: some RawReaderGroupProtocol {
+        SupplementalReaderGroup(
+            primary: (ArsoDomain.inca_slovenia_1km, ArsoIncaVariable.self),
+            supplemental: (ArsoDomain.inca_slovenia_1km_30min, ArsoInca30MinVariable.self)
+        )
     }
 
     private static var gfsGlobalDerivationGroup: some RawReaderGroupProtocol {
@@ -1856,6 +1869,33 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
             return .init(primary: [
                 .domain(ChmiDomain.aladin_central_europe_2km, ChmiVariable.self),
                 .domain(ChmiDomain.aladin_cz_1km, ChmiSurfaceVariable.self)
+            ], secondary: [
+                .domain(EcmwfDomain.ifs025_ensemble, ProbabilityVariable.self),
+                .domain(EcmwfDomain.ifs025, EcmwfIfsVariable.self),
+                .domain(EcmwfEcpdsDomain.ifs, EcmwfEcdpsIfsVariable.self)
+            ], requirePrimaryCoverage: true)
+        case .arso_aladin_slovenia_4km:
+            return .single(ArsoDomain.aladin_slovenia_4km, ArsoVariable.self)
+        case .arso_inca_slovenia_1km:
+            return .init(
+                primary: [.mixedBeforeDerivation(Self.arsoIncaDerivationGroup)],
+                gridForBoundingBoxRequests: ArsoDomain.inca_slovenia_1km,
+                requirePrimaryCoverage: true
+            )
+        case .arso_inca_slovenia_1km_30min:
+            return .single(ArsoDomain.inca_slovenia_1km_30min, ArsoInca30MinVariable.self)
+        case .arso_aladin_seamless:
+            return .init(primary: [
+                .domain(ArsoDomain.aladin_slovenia_4km, ArsoVariable.self)
+            ], secondary: [
+                .domain(EcmwfDomain.ifs025_ensemble, ProbabilityVariable.self),
+                .domain(EcmwfDomain.ifs025, EcmwfIfsVariable.self),
+                .domain(EcmwfEcpdsDomain.ifs, EcmwfEcdpsIfsVariable.self)
+            ], requirePrimaryCoverage: true)
+        case .arso_seamless:
+            return .init(primary: [
+                .domain(ArsoDomain.aladin_slovenia_4km, ArsoVariable.self),
+                .mixedBeforeDerivation(Self.arsoIncaDerivationGroup)
             ], secondary: [
                 .domain(EcmwfDomain.ifs025_ensemble, ProbabilityVariable.self),
                 .domain(EcmwfDomain.ifs025, EcmwfIfsVariable.self),
