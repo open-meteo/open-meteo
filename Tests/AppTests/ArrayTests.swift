@@ -104,6 +104,15 @@ import Testing
         #expect(arraysEqual([Float(10), 40, 70, .nan].interpolateLinearDegrees(timeOld: time, timeNew: hourly, scalefactor: 1), [10, 20, 30, 40, 50, 60, 70, .nan, .nan, .nan, .nan, .nan], accuracy: 0.0001))
     }
 
+    @Test func ecmwfPrecipitationTypeIsNotBlended() {
+        // Categorical codes from ECMWF IFS 0.25°: 3-hourly source, hourly output
+        let source = TimerangeDt(start: Timestamp(2026, 12, 25), nTime: 5, dtSeconds: 10800)
+        let hourly = TimerangeDt(start: Timestamp(2026, 12, 25), nTime: 13, dtSeconds: 3600)
+        let values: [Float] = [5, 12, 5, 6, 12]
+        let result = values.interpolate(type: EcmwfIfsVariable.precipitation_type.interpolation, timeOld: source, timeNew: hourly, latitude: 0, longitude: 0, scalefactor: 1)
+        #expect(result == [5, 12, 12, 12, 5, 5, 5, 6, 6, 6, 12, 12, 12])
+    }
+
     @Test func hermiteDoesNotExtendIntoMissingIntervals() {
         let source = TimerangeDt(start: Timestamp(0), nTime: 5, dtSeconds: 10800)
         let values: [Float] = [1, 4, 7, .nan, 11]
@@ -124,6 +133,14 @@ import Testing
         let ring: [Float] = [7, .nan, .nan, .nan]
         #expect(ring.interpolateHermiteRing(0, 0) == 7)
         #expect(ring.interpolateHermiteRing(3, 1) == 7)
+    }
+
+    @Test func hermiteRingWrapsNeighbours() {
+        let ring: [Float] = [0, 1, 2, 3]
+        #expect(ring.interpolateHermiteRing(0, 0.5) == 0.25)
+        #expect(ring.interpolateHermiteRing(2, 0.5) == 2.75)
+        #expect(ring.interpolateHermiteRing(3, 0.5) == 1.5)
+        #expect(ring.interpolateHermiteRing(7, 0.5) == 1.5)
     }
 
     @Test func regularGridWeightsAreFractionsOfCellSpacing() throws {

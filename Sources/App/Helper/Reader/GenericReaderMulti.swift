@@ -87,49 +87,50 @@ extension GenericReaderProtocol {
 
 /// Combine multiple independent weather models, that may not have given forecast variable
 struct GenericReaderMultiSameType<Variable: GenericVariableMixable>: GenericReaderOptionalProtocol {
-    let reader: [any GenericReaderOptionalProtocol<Variable>]
+    /// Highest priority first, followed by fallback readers.
+    let readersHighestFirst: [any GenericReaderOptionalProtocol<Variable>]
     let prefetchAllReaders: Bool
     let smoothTransitions: Bool
 
     init(
-        reader: [any GenericReaderOptionalProtocol<Variable>],
+        readersHighestFirst: [any GenericReaderOptionalProtocol<Variable>],
         prefetchAllReaders: Bool = false,
         smoothTransitions: Bool = true
     ) {
-        self.reader = reader
+        self.readersHighestFirst = readersHighestFirst
         self.prefetchAllReaders = prefetchAllReaders
         self.smoothTransitions = smoothTransitions
     }
 
     var modelLat: Float {
-        reader.last?.modelLat ?? .nan
+        readersHighestFirst.first?.modelLat ?? .nan
     }
     var modelLon: Float {
-        reader.last?.modelLon ?? .nan
+        readersHighestFirst.first?.modelLon ?? .nan
     }
     var targetElevation: Float {
-        reader.last?.targetElevation ?? .nan
+        readersHighestFirst.first?.targetElevation ?? .nan
     }
     var modelDtSeconds: Int {
-        reader.last?.modelDtSeconds ?? 3600
+        readersHighestFirst.first?.modelDtSeconds ?? 3600
     }
     var modelElevation: ElevationOrSea {
-        reader.last?.modelElevation ?? .noData
+        readersHighestFirst.first?.modelElevation ?? .noData
     }
 
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {
-        return try await reader.last?.getStatic(type: type)
+        return try await readersHighestFirst.first?.getStatic(type: type)
     }
 
     func releaseCache() {
-        for reader in reader {
+        for reader in readersHighestFirst.reversed() {
             reader.releaseCache()
         }
     }
 
     func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws -> Bool {
         var prefetched = false
-        for reader in reader.reversed() {
+        for reader in readersHighestFirst {
             let accepted = try await reader.prefetchData(variable: variable, time: time)
             prefetched = prefetched || accepted
             if accepted && !prefetchAllReaders {
@@ -146,10 +147,8 @@ struct GenericReaderMultiSameType<Variable: GenericVariableMixable>: GenericRead
     }
 
     func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        // Last reader return highest resolution data. therefore reverse iteration
-        // Integrate now lower resolution models
         var result: DataAndUnit?
-        for r in reader.reversed() {
+        for r in readersHighestFirst {
             guard let d = try await r.get(variable: variable, time: time) else {
                 continue
             }

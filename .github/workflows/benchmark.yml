@@ -1,0 +1,145 @@
+name: Forecast benchmark
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Branch, tag or commit to compare against
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  forecast:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (contains(github.event.pull_request.labels.*.name, 'benchmark') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'benchmark'))
+    concurrency:
+      group: forecast-benchmark-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/open-meteo/docker-container-build-noble:0.1.0@sha256:cf767f50d6034eccfcc499b06e46bc296d60560e36cc2cb0b86e7259bbf6ed30
+    outputs:
+      summary: ${{ steps.compare.outputs.summary }}
+    env:
+      MARCH_SKYLAKE: "TRUE"
+      ENABLE_BENCHMARKS: "1"
+    steps:
+      - name: Check out base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || inputs.base }}
+          persist-credentials: false
+      - name: Restore Swift benchmark build
+        id: build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build
+            !.build/forecast-static
+          key: noble-${{ runner.arch }}-skylake-release-benchmark-v1-${{ hashFiles('.github/workflows/benchmark.yml', 'Package.swift', 'Package.resolved') }}
+      - name: Cache forecast grids and elevations
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/forecast-static/
+          key: forecast-static-v1
+      - name: Measure base
+        run: |
+          swift package --allow-writing-to-directory .benchmarkBaselines/ benchmark baseline update base --target Forecast --no-progress
+          # Resolving the optional dependencies can modify the tracked lockfile.
+          git -c safe.directory="$PWD" restore Package.resolved
+      # Save the base build before the candidate changes it, even if the later regression check fails.
+      - name: Save Swift benchmark build
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build
+            !.build/forecast-static
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
+      - name: Check out candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          # Keep the base measurements and Swift build cache on the same runner.
+          clean: false
+      - name: Measure candidate
+        run: swift package --allow-writing-to-directory .benchmarkBaselines/ benchmark baseline update candidate --target Forecast --no-progress
+      - name: Publish comparison
+        id: compare
+        run: |
+          report=$(mktemp)
+          swift package benchmark baseline compare base candidate --target Forecast --no-progress --quiet --format markdown > "$report"
+          summary=$(awk -f .github/benchmark-summary.awk "$report")
+          {
+            echo '## Benchmark overview'
+            echo
+            echo 'Median change from base to candidate. Negative values mean lower cost. A dash means the metric was unavailable.'
+            echo
+            printf '%s\n\n' "$summary"
+            cat "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo 'summary<<END_REPORT'
+            printf '%s\n' "$summary"
+            echo 'END_REPORT'
+          } >> "$GITHUB_OUTPUT"
+      - name: Check regression thresholds
+        run: |
+          # SwiftPM also reports a threshold improvement as a plugin failure.
+          swift package benchmark baseline check base candidate --target Forecast --no-progress 2>check.log || {
+            cat check.log >&2
+            grep -q 'benchmarkThresholdImprovement' check.log
+          }
+
+  comment:
+    needs: forecast
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' && needs.forecast.outputs.summary != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Update benchmark comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RESULT: ${{ needs.forecast.result }}
+          SUMMARY: ${{ needs.forecast.outputs.summary }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          current=$(gh api "$repo/pulls/$PR" --jq '.head.sha')
+          if [[ "$current" != "$HEAD_SHA" ]]; then exit 0; fi
+
+          body=$(cat <<EOF
+          <!-- forecast-benchmark -->
+          ## Forecast benchmark · $RESULT
+
+          Median change from ${BASE_SHA:0:7} to ${HEAD_SHA:0:7}. Negative values mean lower cost.
+
+          $SUMMARY
+
+          [Full comparison and threshold check]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          EOF
+          )
+          id=$(gh api --paginate "$repo/issues/$PR/comments" --jq '
+            .[] | select(.user.login == "github-actions[bot]" and
+              (.body | startswith("<!-- forecast-benchmark -->"))) | .id')
+          if [[ -n "$id" ]]; then
+            gh api --silent --method PATCH "$repo/issues/comments/$id" -f body="$body"
+          else
+            gh api --silent --method POST "$repo/issues/$PR/comments" -f body="$body"
+          fi
