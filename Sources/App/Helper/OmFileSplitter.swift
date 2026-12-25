@@ -160,15 +160,28 @@ struct OmFileSplitter {
         }
         
         let subring = start ..< indexTime.upperBound
-        for timeChunk in subring.divideRoundedUp(divisor: nTimePerFile).clamped(to: directory.chunkRange) {
-            let fileTime = timeChunk * nTimePerFile ..< (timeChunk + 1) * nTimePerFile
-            guard let offsets = subring.intersect(fileTime: fileTime) else {
-                continue
-            }
-            try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile in
-                try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+        let timeChunks = subring.divideRoundedUp(divisor: nTimePerFile).clamped(to: directory.chunkRange)
+        let prefetchChunks: @Sendable (Range<Int>) async throws -> Void = { chunks in
+            for timeChunk in chunks {
+                let fileTime = timeChunk * nTimePerFile ..< (timeChunk + 1) * nTimePerFile
+                guard let offsets = subring.intersect(fileTime: fileTime) else {
+                    continue
+                }
+                try await directory.withChunk(index: timeChunk, payloadType: OmFileType.self) { omFile in
+                    try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+                }
             }
         }
+        let nParts = min(OpenMeteo.prefetchConcurrentFiles, timeChunks.count)
+        guard nParts > 1 else {
+            return try await prefetchChunks(timeChunks)
+        }
+        // Split the files into contiguous parts with one task per part, not per file,
+        // so a warm cache adds only nParts tasks per call
+        let parts = (0..<nParts).map { i in
+            timeChunks.lowerBound + i * timeChunks.count / nParts ..< timeChunks.lowerBound + (i + 1) * timeChunks.count / nParts
+        }
+        try await parts.foreachConcurrent(nConcurrent: nParts, body: prefetchChunks)
     }
 
     func read2D<Variable: GenericVariable>(variable: Variable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil) async throws -> Array2DFastTime {

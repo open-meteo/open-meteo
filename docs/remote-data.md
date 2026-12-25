@@ -62,8 +62,9 @@ Inventory preloading is optional. It is skipped when estimated queue occupancy a
 | `REMOTE_DATA_PRELOAD_QUEUE_PERCENT` | Maximum estimated pending-queue occupancy after admitting a preload, as an integer from `0` to `100`. Rounded down to whole jobs. `0` allows only jobs that can start immediately; `100` allows the full queue. | `50` |
 | `REMOTE_DATA_PRELOAD_DEADLINE_SECONDS` | Target maximum time an old file may be used while its replacement preloads. Sets the scheduling deadline for inventory preloads; it is not an enforced cutoff or request timeout, so the old file may remain in use longer if preloading has not finished. Set to `0` for an immediate scheduling deadline. | `600` (10 minutes) |
 | `PREFETCH_LOOK_AHEAD` | Number of locations prefetched ahead for multi-location API requests. Set to `0` to disable location prefetching. | `3` |
+| `PREFETCH_CONCURRENT_FILES` | Number of time-series files of one variable prefetched at once. On a network drive, each part can hold a thread while a file opens. | `1` |
 
-The concurrent-fetch, pending-fetch, and HTTP-connection limits must be positive integers. The preload minimum access count must be between `0` and `32767`, matching the 15-bit counter (bit 0 is reserved for the modification flag). The preload maximum age, deadline offset, and location look-ahead must be non-negative integers and may be zero. Set the maximum age to `0` to disable inventory preloading.
+The concurrent-fetch, pending-fetch, HTTP-connection, and concurrent prefetch-file limits must be positive integers. The preload minimum access count must be between `0` and `32767`, matching the 15-bit counter (bit 0 is reserved for the modification flag). The preload maximum age, deadline offset, and location look-ahead must be non-negative integers and may be zero. Set the maximum age to `0` to disable inventory preloading.
 
 ## Multiple Endpoints
 
