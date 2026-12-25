@@ -82,7 +82,7 @@ enum OpenMeteo {
     static let dataBlockCacheInitialized = Atomic(false)
 
     static let dataBlockCache: AtomicCacheCoordinator<MmapFile> = { () -> AtomicCacheCoordinator<MmapFile> in
-        let cacheFile = Environment.get("CACHE_FILE") ?? "\(dataDirectory)/cache.bin"
+        let cacheFile = Environment.get("CACHE_FILE") ?? dataDirectory + "cache.bin"
         let cacheSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("CACHE_SIZE") ?? "10GB")
         let blockSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("BLOCK_SIZE") ?? "64KB")
         let blockCount = cacheSize / (blockSize + 2 * MemoryLayout<Int64>.size)

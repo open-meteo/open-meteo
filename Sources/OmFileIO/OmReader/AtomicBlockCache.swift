@@ -74,6 +74,8 @@ extension AtomicBlockCache where Backend == MmapFile {
                 try self.init(file: fn, blockSize: blockSize, blockCount: blockCount)
                 return
             }
+        } else if let slash = file.lastIndex(of: "/") {
+            try FileManager.default.createDirectory(atPath: String(file[...slash]), withIntermediateDirectories: true)
         }
         let fn = try FileHandle.createNewFile(file: file, size: size, overwrite: true)
         try self.init(file: fn, blockSize: blockSize, blockCount: blockCount)
