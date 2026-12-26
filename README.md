@@ -63,6 +63,7 @@ Apps:
 - [Drizz.li](https://drizz.li) Open-source and statically-hosted weather site that turns Open-Meteo API data into detailed, localized forecasts with custom charts and an embedded weather map.
 - [DroneWeather](https://play.google.com/store/apps/details?id=xyz.droneweather.app) Weather forecasts, satellite count, and KP index for drone pilots.
 - [duskline](https://dusklineweather.pages.dev/) Installable PWA with worldwide search, 10-day forecasts, air quality, NWS alerts for the U.S., and 30 interface languages — no account, no backend, no tracking.
+- [Emergency Monitor](https://emergencymonitor.app/en/) Free live map of emergency calls and official warnings per country, with Open-Meteo forecasts for the local weather.
 - [Emojiton Weather](https://emojiton.com/weather) Get the local weather forecast for your location with fun emoji representations
 - [Enfilade](https://enfilade.guide/en) Hand-edited museum guide that uses the hourly forecast to say whether today or tomorrow is a day for the open-air museums of a city: parks, gardens, cemeteries.
 - [Evaporative Cooler Forecaster](https://SwampCooler.app) Swamp cooler effectiveness forecast with cost & energy savings, Android/iOS app
