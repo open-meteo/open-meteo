@@ -183,6 +183,10 @@ extension InlineArray {
         #expect(arraysEqual(values2.min(by: 3), [1.0, .nan], accuracy: 0.01))
         #expect(arraysEqual(values2.max(by: 2), [2.0, 4.0, .nan], accuracy: 0.01))
         #expect(arraysEqual(values2.max(by: 3), [3.0, .nan], accuracy: 0.01))
+        // A gap at the start or in the middle counts like one at the end
+        let values3: [Float] = [18, .nan, 9.5, .nan, 2, 1, 4, 6, 5]
+        #expect(arraysEqual(values3.min(by: 3), [.nan, .nan, 4], accuracy: 0.01))
+        #expect(arraysEqual(values3.max(by: 3), [.nan, .nan, 6], accuracy: 0.01))
     }
 
     /*func testGribDecode() throws {
