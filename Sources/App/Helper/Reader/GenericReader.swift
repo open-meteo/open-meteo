@@ -187,18 +187,33 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
         (modelLat, modelLon) = domain.grid.getCoordinates(gridpoint: gridpoint.gridpoint)
     }
 
+    /// Copernicus labels each hourly mean at the start of the hour. Evaluate half an hour
+    /// earlier on the stored time axis so that e.g. 12:00 lies between the 11:00 and 12:00 means.
+    func marineInterpolationTimes(_ time: TimerangeDt) -> (source: TimerangeDt, target: TimerangeDt)? {
+        guard omFileSplitter.domain == .meteofrance_currents, !time.range.isEmpty else { return nil }
+        let step = domain.dtSeconds
+        let target = time.add(-step / 2)
+        // Hermite needs one sample before and two after the left bracketing sample.
+        let start = target.range.lowerBound.floor(toNearest: step).add(-step)
+        let lastIndex = (target.range.durationSeconds - 1) / time.dtSeconds
+        let last = target.range.lowerBound.add(lastIndex * time.dtSeconds)
+        let end = last.floor(toNearest: step).add(3 * step)
+        return (TimerangeDt(start: start, to: end, dtSeconds: step), target)
+    }
+
     /// Prefetch data asynchronously. At the time `read` is called, it might already by in the kernel page cache.
     func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {
         guard variable.supportsTimeRange(time.time) else { return }
-        if time.dtSeconds == domain.dtSeconds {
-            try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
-            return
+        let timeRead: TimerangeDt
+        if let marine = marineInterpolationTimes(time.time) {
+            timeRead = marine.source
+        } else if time.dtSeconds == domain.dtSeconds {
+            timeRead = time.time
+        } else if time.dtSeconds > domain.dtSeconds {
+            timeRead = time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: variable.interpolation)
+        } else {
+            timeRead = time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: variable.interpolation)
         }
-
-        let interpolationType = variable.interpolation
-        let timeRead = time.dtSeconds > domain.dtSeconds ?
-            time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: interpolationType) :
-            time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
 
         try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time.with(time: timeRead), run: run)
     }
@@ -227,6 +242,11 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     func readAndInterpolate(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
         guard variable.supportsTimeRange(time.time) else {
             return DataAndUnit(Array(repeating: .nan, count: time.time.count), variable.unit)
+        }
+        if let marine = marineInterpolationTimes(time.time) {
+            let data = try await readRaw(variable: variable, time: time.with(time: marine.source))
+            let instantaneous = data.interpolateHermite(timeOld: marine.source, timeNew: marine.target, scalefactor: variable.scalefactor, bounds: nil)
+            return DataAndUnit(instantaneous, variable.unit)
         }
         if time.dtSeconds == domain.dtSeconds {
             let data = try await readRaw(variable: variable, time: time)

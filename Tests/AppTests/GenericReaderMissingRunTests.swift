@@ -35,6 +35,22 @@ import Vapor
         #expect(reader.modelLon == -75)
     }
 
+    @Test(arguments: [900, 3600, 10800])
+    func marineHourlyMeansAreCentredAtHalfPastTheHour(dt: Int) async throws {
+        let domain = RunFixtureDomain(domainRegistry: .meteofrance_currents)
+        let reader = try await GenericReader<RunFixtureDomain, MfCurrentVariable>(domain: domain, position: 0, options: options())
+        let midnight = Timestamp(2026, 1, 1)
+        let time = TimerangeDt(start: midnight, nTime: 10800 / dt + 1, dtSeconds: dt)
+        let times = try #require(reader.marineInterpolationTimes(time))
+        #expect(times.source == TimerangeDt(start: midnight.subtract(hours: 2), nTime: 7, dtSeconds: 3600))
+        // Samples of t² at half hours from -1.5 to 4.5. Hermite recovers the minimum
+        // at midnight, while a linear interpolation would return 0.25.
+        let data: [Float] = [2.25, 0.25, 0.25, 2.25, 6.25, 12.25, 20.25]
+        let values = data.interpolateHermite(timeOld: times.source, timeNew: times.target, scalefactor: 100, bounds: nil)
+        let expected: [Float] = [0, 0.06, 0.25, 0.56, 1, 1.56, 2.25, 3.06, 4, 5.06, 6.25, 7.56, 9]
+        #expect(values == stride(from: 0, to: expected.count, by: dt / 900).map { expected[$0] })
+    }
+
     @Test func outsideGridStillReturnsNilWithoutRun() async throws {
         let reader = try await GenericReader<RunFixtureDomain, GemVariable>(domain: .init(availability: .failure), lat: -80, lon: 100, elevation: 0, mode: .nearest, options: options())
         #expect(reader == nil)
