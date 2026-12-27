@@ -114,7 +114,7 @@ actor OmSpatialTimestepWriter {
     }
     
     /// Write a single variable to the file
-    func write(member: Int, variable: any GenericVariable, data: [Float], compressionType: OmCompressionType = .pfor_delta2d_int16) async throws {
+    func write(member: Int, variable: any GenericVariable, data: [Float], compressionType: OmCompressionType? = nil) async throws {
         let key = VariableMemberKey(variable: variable, member: member)
         if writtenVariables.contains(key) {
             return
@@ -132,7 +132,7 @@ actor OmSpatialTimestepWriter {
             type: Float.self,
             dimensions: dimensions.map(UInt64.init),
             chunkDimensions: chunks.map(UInt64.init),
-            compression: compressionType,
+            compression: compressionType ?? variable.omCompression,
             scale_factor: variable.scalefactor,
             add_offset: 0
         )
@@ -326,7 +326,7 @@ actor OmSpatialMultistepWriter {
     }
     
     /// Write a single variable to the file
-    func write(time: Timestamp, member: Int, variable: any GenericVariable, data: [Float], compressionType: OmCompressionType = .pfor_delta2d_int16) async throws {
+    func write(time: Timestamp, member: Int, variable: any GenericVariable, data: [Float], compressionType: OmCompressionType? = nil) async throws {
         try await getWriter(time: time).write(member: member, variable: variable, data: data, compressionType: compressionType)
     }
     

@@ -108,6 +108,10 @@ protocol GenericVariable: GenericVariableMixable, Sendable, Hashable {
     /// The scalefactor to compress data
     var scalefactor: Float { get }
 
+    /// Compression used to store this variable. 16-bit integers by default, which can hold values up to `32766 / scalefactor`.
+    /// Larger values are read back as NaN. Variables that can exceed this limit must use `.pfor_delta2d` (32-bit integers).
+    var omCompression: OmCompressionType { get }
+
     /// Kind of interpolation for this variable. Used to interpolate from 1 to 3 hours
     var interpolation: ReaderInterpolation { get }
 
@@ -125,6 +129,8 @@ protocol GenericVariable: GenericVariableMixable, Sendable, Hashable {
 }
 
 extension GenericVariable {
+    var omCompression: OmCompressionType { .pfor_delta2d_int16 }
+
     func supportsTimeRange(_ time: TimerangeDt) -> Bool { true }
 }
 
