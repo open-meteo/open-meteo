@@ -6,6 +6,23 @@ import Testing
 @testable import App
 
 struct ParallelSpatialConversionTests {
+    @Test func explicitTimeAxisWithoutRollingRange() async throws {
+        let buffer = DataAsClass(data: Data())
+        let writer = OmFileWriter(fn: buffer, initialCapacity: 1024)
+        let values = try writer.writeArray(data: [Float(12), 15], dimensions: [1, 1, 2], chunkDimensions: [1, 1, 2],
+                                           compression: .pfor_delta2d_int16, scale_factor: 1, add_offset: 0)
+        let times = try writer.writeArray(data: [1_700_000_000, 1_700_010_800], dimensions: [2], chunkDimensions: [2],
+                                          compression: .pfor_delta2d, scale_factor: 1, add_offset: 0)
+        let root = try writer.write(array: values, name: "", children: [
+            try writer.write(value: 1_700_000_000, name: "forecast_reference_time", children: []),
+            try writer.write(array: times, name: "time", children: [])
+        ])
+        try writer.writeTrailer(rootVariable: root)
+        let payload = try await OmFileLocalRemoteOmReader(backend: buffer)
+        #expect(payload.timestamps == [Timestamp(1_700_000_000), Timestamp(1_700_010_800)])
+        #expect(payload.timeRangeDt == nil)
+    }
+
     @Test
     func collectedTimestepsProduceInterpolatedTimeSeriesHandle() async throws {
         try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
@@ -130,7 +147,7 @@ struct ParallelSpatialConversionTests {
                 #expect(array.getDimensions() == [UInt64(ny), UInt64(nx), 1024])
                 index = timestamp.timeIntervalSince1970 / 3600 % 1024
             } else {
-                let storedTime = try #require(try await reader.getTimeRangeDt())
+                let storedTime = try #require(try await reader.getTimeMetadata().range)
                 index = (timestamp.timeIntervalSince1970 - storedTime.range.lowerBound.timeIntervalSince1970) / 3600
                 #expect(array.getDimensions() == [UInt64(ny), UInt64(nx), UInt64(members), UInt64(storedTime.count)])
             }
@@ -145,7 +162,18 @@ struct ParallelSpatialConversionTests {
                     #expect(values[location * members + member] == expected)
                 }
             }
-            if files[path] == nil { files[path] = try Data(contentsOf: URL(fileURLWithPath: path)) }
+            if files[path] == nil {
+                if members == 1 {
+                    // Both chunks carry the new run and retain the longer forecast tail.
+                    #expect(reader.numberOfChildren == 2)
+                    #expect(try await reader.getChild(name: "forecast_reference_time")?.readScalar() == run.timeIntervalSince1970)
+                    #expect(try await reader.getChild(name: "forecast_last_valid_time")?.readScalar() == run.add(hours: 5).timeIntervalSince1970)
+                    let metadata = try await reader.getTimeMetadata()
+                    #expect(metadata.time == nil)
+                    #expect(metadata.range == nil)
+                }
+                files[path] = try Data(contentsOf: URL(fileURLWithPath: path))
+            }
         }
         // A failed worker must not publish partially rewritten destination files.
         await #expect(throws: Failure.self) {

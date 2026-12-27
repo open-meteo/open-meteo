@@ -68,21 +68,10 @@ extension GenericDomain {
         return "\(dataRunDirectory)\(domainRegistry.rawValue)/"
     }
 
-    /// The the file containing static information for elevation of soil types
+    /// Static elevation and soil fields may be shared across model resolutions.
     func getStaticFile(type: ReaderStaticVariable) async -> (any OmFileReaderArrayProtocol<Float>)? {
-        guard let domainRegistryStatic else {
-            return nil
-        }
-        switch type {
-        case .soilType:
-            return try? await OmFileSystemManager.instance.get(
-                file: OmFileType.staticFile(domain: domainRegistryStatic, variable: "soil_type", chunk: nil)
-            )?.reader
-        case .elevation:
-            return try? await OmFileSystemManager.instance.get(
-                file: OmFileType.staticFile(domain: domainRegistryStatic, variable: "HSURF", chunk: nil)
-            )?.reader
-        }
+        guard let domainRegistryStatic else { return nil }
+        return try? await OmFileSystemManager.instance.getStaticFile(domain: domainRegistryStatic, variable: type)?.reader
     }
 
     /// Meta JSON for time-series data
@@ -100,11 +89,11 @@ extension GenericDomain {
 
     /// Filename of the surface elevation file
     var surfaceElevationFileOm: OmFileType {
-        .staticFile(domain: domainRegistryStatic ?? domainRegistry, variable: "HSURF", chunk: nil)
+        .staticFile(domain: domainRegistryStatic ?? domainRegistry, variable: .elevation)
     }
 
     var soilTypeFileOm: OmFileType {
-        .staticFile(domain: domainRegistryStatic ?? domainRegistry, variable: "soil_type", chunk: nil)
+        .staticFile(domain: domainRegistryStatic ?? domainRegistry, variable: .soilType)
     }
 }
 

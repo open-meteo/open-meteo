@@ -144,7 +144,7 @@ struct GenericVariableHandle: Sendable {
 
     private static func uploadFullRunFile(_ file: OmFileType, fn: FileHandle, queues: [S3MultiFileUploadQueue]) async {
         guard !queues.isEmpty else { return }
-        let objectName = "data_run/\(file.getRelativeFilePath())"
+        let objectName = file.getRelativeFilePathWithData()
         for queue in queues {
             await queue.uploadMultipart(data: fn, objectName: objectName, lastModified: .now())
         }
@@ -152,7 +152,7 @@ struct GenericVariableHandle: Sendable {
 
     private static func uploadFullRunMeta(_ meta: FullRunMetaFile, data: Data, queues: [S3UploadQueue]) async {
         for queue in queues {
-            await queue.upload(data: data, objectName: meta.s3ObjectName, contentType: "application/json", lastModified: .now())
+            await queue.upload(data: data, objectName: meta.getRelativeFilePathWithData(), contentType: "application/json", lastModified: .now())
         }
     }
 
@@ -448,17 +448,6 @@ struct GenericVariableHandle: Sendable {
             await progress.finish()
         }
         return statisticsHandles
-    }
-}
-
-private extension FullRunMetaFile {
-    var s3ObjectName: String {
-        switch self {
-        case .latest(let domain):
-            return "data_run/\(domain.rawValue)/latest.json"
-        case .run(let domain, let run):
-            return "data_run/\(domain.rawValue)/\(run.format_directoriesYYYYMMddhhmm)/meta.json"
-        }
     }
 }
 

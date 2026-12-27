@@ -16,18 +16,8 @@ public extension UInt64 {
     
     /// If self is a FNV hash, hash another string into it
     func addFnv1aHash(_ other: String) -> UInt64 {
-        return other.withContiguousStorageIfAvailable({ ptr in
-            var hash = self
-            for byte in UnsafeRawBufferPointer(ptr) {
-                hash = hash.addFnv1aHash(UInt64(byte))
-            }
-            return hash
-        }) ?? {
-            var hash = self
-            for byte in other.utf8 {
-                hash = hash.addFnv1aHash(UInt64(byte))
-            }
-            return hash
-        }()
+        other.utf8.withContiguousStorageIfAvailable { bytes in
+            bytes.reduce(self) { $0.addFnv1aHash(UInt64($1)) }
+        } ?? other.utf8.reduce(self) { $0.addFnv1aHash(UInt64($1)) }
     }
 }
