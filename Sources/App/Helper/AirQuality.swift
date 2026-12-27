@@ -88,7 +88,13 @@ enum UnitedStatesAirQuality {
     @inlinable static func indexSo2(so2: Float, so2_24h_mean: Float) -> Float {
         let x1 = so2 >= 305 ? 4 : so2_HourlyThresholds.positionExtrapolated(of: so2)
         let x2 = so2_24HourlyThresholds.positionExtrapolated(of: so2_24h_mean)
-        return x1.isNaN ? scale(x2) : scale(x1)
+        if x1.isNaN {
+            return scale(x2)
+        }
+        if x2.isNaN {
+            return scale(x1)
+        }
+        return scale(max(x1, x2))
     }
 
     /// Accept 24h running mean
