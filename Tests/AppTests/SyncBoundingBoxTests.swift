@@ -6,6 +6,7 @@ import Logging
 import ReducedLatLon
 import Synchronization
 @testable import OmFileIO
+import Vapor
 
 @Suite struct SyncBoundingBoxTests {
     /// 15 x 12 cells of one degree, south-west corner at 0N 0E
@@ -22,6 +23,15 @@ import Synchronization
         #expect(throws: (any Error).self) { try BoundingBoxWGS84(commaSeparated: "35,x,36,140,150") }
         #expect(throws: (any Error).self) { try BoundingBoxWGS84(commaSeparated: "35,x,36,140") }
         #expect(throws: (any Error).self) { try BoundingBoxWGS84(commaSeparated: "35,,36,140") }
+    }
+
+    @Test func leadingSpaceAllowsNegativeFirstCoordinate() throws {
+        var input = CommandInput(arguments: ["sync", "ecmwf_ifs025", "temperature_2m", "--bounding-box", " -56.5,-76.5,-17.0,-66.0"])
+        let signature = try SyncCommand.Signature(from: &input)
+        let box = try BoundingBoxWGS84(commaSeparated: #require(signature.boundingBox))
+        #expect(input.arguments.isEmpty)
+        #expect(box.latitude == -56.5 ..< -17.0)
+        #expect(box.longitude == -76.5 ..< -66.0)
     }
 
     /// Rows and columns of the kept cells

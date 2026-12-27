@@ -60,7 +60,7 @@ struct SyncCommand: AsyncCommand {
         @Option(name: "year", help: "Download one year or a range of years (e.g. 2000-2005)")
         var year: String?
 
-        @Option(name: "bounding-box", help: "Only keep data inside a box 'lat1,lon1,lat2,lon2'. Chunks holding no cell inside the box are written as NaN")
+        @Option(name: "bounding-box", help: "Only keep data inside a box 'lat1,lon1,lat2,lon2'. If lat1 is negative, quote the box with a leading space, e.g. ' -56.5,-76.5,-17.0,-66.0'. Chunks holding no cell inside the box are written as NaN")
         var boundingBox: String?
 
         @Option(name: "polygon", help: "Only keep data inside a WGS84 polygon like --bounding-box, as a GeoJSON MultiPolygon coordinates array '[[[[lon,lat],...]],...]' (outer rings counter-clockwise, holes clockwise), or @path to a file holding it. Cannot be combined with --bounding-box")
