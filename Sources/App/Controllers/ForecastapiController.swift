@@ -1204,38 +1204,40 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
             .init(primary: primary, secondary: [.domain(precipitationProb, ProbabilityVariable.self)])
         }
 
-        static func makeDomainReaders(
+        static func appendDomainReaders(
             sources: [Source], lat: Float, lon: Float, elevation: Float,
-            mode: GridSelectionMode, options: GenericReaderOptions
-        ) async throws -> (readers: [any GenericReaderOptionalProtocol<ForecastVariable>], elevation: Float, unavailableRun: ForecastApiError?, hasAvailableRun: Bool) {
+            mode: GridSelectionMode, options: GenericReaderOptions, to readers: inout [any GenericReaderOptionalProtocol<ForecastVariable>]
+        ) async throws -> (elevation: Float, unavailableRun: ForecastApiError?, hasAvailableRun: Bool) {
             var elevation = elevation
             var unavailableRun: ForecastApiError?
             var hasAvailableRun = false
-            let readers: [any GenericReaderOptionalProtocol<ForecastVariable>] = try await sources.reversed().asyncCompactMap { source in
+            for source in sources.reversed() {
                 do {
                     let result = try await source.makeReader(lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
                     // Successful construction can return nil outside the grid, but the run exists.
                     hasAvailableRun = true
-                    guard let result else { return nil }
+                    guard let result else { continue }
                     if elevation.isNaN {
                         elevation = result.elevation
                     }
-                    return result.reader
+                    readers.append(result.reader)
                 } catch let error as ForecastApiError {
                     guard case .modelRunUnavailable = error else { throw error }
                     unavailableRun = unavailableRun ?? error
-                    return nil
                 }
-            }.reversed()
-            return (readers, elevation, unavailableRun, hasAvailableRun)
+            }
+            return (elevation, unavailableRun, hasAvailableRun)
         }
 
         func getReaders(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> ForecastReaderResult? {
-            let forecast = try await Self.makeDomainReaders(sources: primary, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+            // Resolve elevation and build the mixer in the same order, highest priority first.
+            var readers = [any GenericReaderOptionalProtocol<ForecastVariable>]()
+            readers.reserveCapacity(primary.count + secondary.count)
+            let forecast = try await Self.appendDomainReaders(sources: primary, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options, to: &readers)
             if !forecast.hasAvailableRun, let error = forecast.unavailableRun { throw error }
-            if requirePrimaryCoverage && forecast.readers.isEmpty { return nil }
-            let supplemental = try await Self.makeDomainReaders(sources: secondary, lat: lat, lon: lon, elevation: forecast.elevation, mode: mode, options: options)
-            return MultiDomains.hourlyToMultiSameType(supplemental.readers + forecast.readers, prefetchAllReaders: prefetchAllReaders, smoothTransitions: smoothTransitions)
+            if requirePrimaryCoverage && readers.isEmpty { return nil }
+            _ = try await Self.appendDomainReaders(sources: secondary, lat: lat, lon: lon, elevation: forecast.elevation, mode: mode, options: options, to: &readers)
+            return MultiDomains.hourlyToMultiSameType(readersHighestFirst: readers, prefetchAllReaders: prefetchAllReaders, smoothTransitions: smoothTransitions)
         }
     }
 
@@ -1962,21 +1964,21 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
                 elevation = reader.modelElevation.numeric
             }
             return reader
-        }.reversed()
+        }
         guard !readers.isEmpty else { return (nil, nil, nil, nil) }
-        let daily = GenericReaderMultiSameType<ForecastVariableDaily>(reader: readers, prefetchAllReaders: true)
+        let daily = GenericReaderMultiSameType<ForecastVariableDaily>(readersHighestFirst: readers, prefetchAllReaders: true)
         return (nil, daily, nil, nil)
     }
 
     static func hourlyToMultiSameType(
-        _ readers: [any GenericReaderOptionalProtocol<ForecastVariable>],
+        readersHighestFirst readers: [any GenericReaderOptionalProtocol<ForecastVariable>],
         prefetchAllReaders: Bool = false,
         smoothTransitions: Bool = true
     ) -> ForecastReaderResult? {
         guard readers.count > 0 else {
             return nil
         }
-        let hourly = GenericReaderMultiSameType<ForecastVariable>(reader: readers, prefetchAllReaders: prefetchAllReaders, smoothTransitions: smoothTransitions)
+        let hourly = GenericReaderMultiSameType<ForecastVariable>(readersHighestFirst: readers, prefetchAllReaders: prefetchAllReaders, smoothTransitions: smoothTransitions)
         return (hourly, hourly.makeDailyAggregator(), nil, nil)
     }
 
@@ -1984,7 +1986,8 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
         _ readers: [(any GenericReaderOptionalProtocol<ForecastVariable>)?],
         prefetchAllReaders: Bool = false
     ) -> ForecastReaderResult? {
-        return hourlyToMultiSameType(readers.compactMap { $0 }, prefetchAllReaders: prefetchAllReaders)
+        // Best-match lists are declared lowest priority first. Skip nils in mixer order.
+        return hourlyToMultiSameType(readersHighestFirst: readers.reversed().compactMap { $0 }, prefetchAllReaders: prefetchAllReaders)
     }
 
     // best_match may change its model selection over time, so native ICON intentionally takes priority here.
@@ -2000,20 +2003,24 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
         } else {
             primary = [.domain(domain, IconVariable.self)]
         }
-        let forecast = try await DomainReaderMapping.makeDomainReaders(sources: primary, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-        guard !forecast.readers.isEmpty else {
+        var readers = [any GenericReaderOptionalProtocol<ForecastVariable>]()
+        readers.reserveCapacity(primary.count + 1)
+        let forecast = try await DomainReaderMapping.appendDomainReaders(sources: primary, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options, to: &readers)
+        guard !readers.isEmpty else {
             if let error = forecast.unavailableRun { throw error }
             return nil
         }
-        var secondary: [DomainReaderMapping.Source] = []
-        if let modelLevel = native.modelLevelDomain {
-            if let modelLevelGrid = try? await modelLevel.load() {
-                secondary.append(.domain(modelLevelGrid, IconModelLevelVariable.self))
+        // Model levels take priority but need the elevation resolved by the surface readers.
+        if let modelLevel = native.modelLevelDomain, let modelLevelGrid = try? await modelLevel.load() {
+            do {
+                if let reader = try await modelLevelGrid.makeDerivedHourly(variableType: IconModelLevelVariable.self, lat: lat, lon: lon, elevation: forecast.elevation, mode: mode, options: options) {
+                    readers.insert(reader, at: 0)
+                }
+            } catch ForecastApiError.modelRunUnavailable {
+                // Surface data remains usable without the optional model-level run.
             }
         }
-        let supplemental = try await DomainReaderMapping.makeDomainReaders(sources: secondary, lat: lat, lon: lon, elevation: forecast.elevation, mode: mode, options: options)
-        let readers = forecast.readers + supplemental.readers
-        return GenericReaderMultiSameType<ForecastVariable>(reader: readers, prefetchAllReaders: true, smoothTransitions: false)
+        return GenericReaderMultiSameType<ForecastVariable>(readersHighestFirst: readers, prefetchAllReaders: true, smoothTransitions: false)
     }
 
     func getReaders(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions, biasCorrection: Bool, include15Min: Bool) async throws -> ForecastReaderResult? {
@@ -2252,8 +2259,8 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
             
             let ec46weekly = try await EcmwfSeasDomain.ec46_weekly.makeWeeklyDeriverCached(variableType: EcmwfEC46VariableWeekly.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
                         
-            let hourly = GenericReaderMultiSameType<ForecastVariable>(reader: [seas6hourly, ec46hourly])
-            let daily = GenericReaderMultiSameType<ForecastVariableDaily>(reader: [seas6hourlyToDaily, seas5daily, ec46hourlyToDaily])
+            let hourly = GenericReaderMultiSameType<ForecastVariable>(readersHighestFirst: [ec46hourly, seas6hourly])
+            let daily = GenericReaderMultiSameType<ForecastVariableDaily>(readersHighestFirst: [ec46hourlyToDaily, seas5daily, seas6hourlyToDaily])
             return (hourly, daily, ec46weekly, seas6monthly)
         case .ecmwf_seas5, .ecmwf_seas5_ensemble_mean:
             let isEnsembleMean = self == .ecmwf_seas5_ensemble_mean
@@ -2266,7 +2273,7 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
             
             let seas6monthly = try await EcmwfSeasDomain.seas5_monthly.makeMonthlyDeriverCached(variableType: EcmwfSeasVariableMonthly.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)!
             
-            let daily = GenericReaderMultiSameType<ForecastVariableDaily>(reader: [seas6hourlyToDaily, seas5daily])
+            let daily = GenericReaderMultiSameType<ForecastVariableDaily>(readersHighestFirst: [seas5daily, seas6hourlyToDaily])
             return (seas6hourly, daily, nil, seas6monthly)
         case .ecmwf_ec46, .ecmwf_ec46_ensemble_mean:
             let isEnsembleMean = self == .ecmwf_ec46_ensemble_mean
@@ -2328,14 +2335,14 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
             if (90...).contains(lon) { // Himawari on 140°
                 let reader = try await JaxaHimawariDomain.himawari_10min.makeDerivedHourly(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
                 let reader70e = try await JaxaHimawariDomain.himawari_70e_10min.makeDerivedHourly(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-                let hourly = GenericReaderMultiSameType<ForecastVariable>(reader: [reader, reader70e].compactMap({$0}))
+                let hourly = GenericReaderMultiSameType<ForecastVariable>(readersHighestFirst: [reader70e, reader].compactMap({$0}))
                 return (hourly, hourly.makeDailyAggregator(), nil, nil)
             }
             return (nil, nil, nil, nil)
         case .jma_jaxa_himawari:
             let reader = try await JaxaHimawariDomain.himawari_10min.makeDerivedHourly(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
               let redaer70e = try await JaxaHimawariDomain.himawari_70e_10min.makeDerivedHourly(variableType: JaxaHimawariVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
-            let hourly = GenericReaderMultiSameType<ForecastVariable>(reader: [reader, redaer70e].compactMap({$0}))
+            let hourly = GenericReaderMultiSameType<ForecastVariable>(readersHighestFirst: [redaer70e, reader].compactMap({$0}))
             return (hourly, hourly.makeDailyAggregator(), nil, nil)
         case .arpae_cosmo_seamless, .arpae_cosmo_2i, .arpae_cosmo_2i_ruc, .arpae_cosmo_5m:
             throw ForecastApiError.generic(message: "ARPAE COSMO models are not available anymore")
@@ -2357,7 +2364,7 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
         }
         let coordinate = gridForBoundingBoxRequests.grid.getCoordinates(gridpoint: gridpoint)
         var unavailableRun: ForecastApiError?
-        let readers: [any GenericReaderOptionalProtocol<ForecastVariable>] = try await mapping.primary.asyncCompactMap { source in
+        let readers: [any GenericReaderOptionalProtocol<ForecastVariable>] = try await mapping.primary.reversed().asyncCompactMap { source in
             do {
                 switch source {
                 case .domain(let domain, let variable):
@@ -2369,13 +2376,14 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
                 }
             } catch let error as ForecastApiError {
                 guard case .modelRunUnavailable = error else { throw error }
-                unavailableRun = unavailableRun ?? error
+                // Preserve the first unavailable run in declaration order.
+                unavailableRun = error
                 return nil
             }
         }
         if readers.isEmpty, let error = unavailableRun { throw error }
         // Keep an empty reader so an unmapped output cell still produces null forecast columns.
-        let hourly = GenericReaderMultiSameType<ForecastVariable>(reader: readers, prefetchAllReaders: mapping.prefetchAllReaders, smoothTransitions: mapping.smoothTransitions)
+        let hourly = GenericReaderMultiSameType<ForecastVariable>(readersHighestFirst: readers, prefetchAllReaders: mapping.prefetchAllReaders, smoothTransitions: mapping.smoothTransitions)
         return (hourly, hourly.makeDailyAggregator(), nil, nil)
     }
 

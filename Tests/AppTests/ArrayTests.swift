@@ -135,6 +135,14 @@ import Testing
         #expect(ring.interpolateHermiteRing(3, 1) == 7)
     }
 
+    @Test func hermiteRingWrapsNeighbours() {
+        let ring: [Float] = [0, 1, 2, 3]
+        #expect(ring.interpolateHermiteRing(0, 0.5) == 0.25)
+        #expect(ring.interpolateHermiteRing(2, 0.5) == 2.75)
+        #expect(ring.interpolateHermiteRing(3, 0.5) == 1.5)
+        #expect(ring.interpolateHermiteRing(7, 0.5) == 1.5)
+    }
+
     @Test func regularGridWeightsAreFractionsOfCellSpacing() throws {
         let grid = RegularGrid(nx: 3, ny: 2, latMin: 0, lonMin: 0, dx: 0.25, dy: 0.5)
         let point = try #require(grid.findPointInterpolated(lat: 0.125, lon: 0.375))
