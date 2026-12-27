@@ -272,7 +272,7 @@ struct OmFileSplitter {
         let (processChunkY, processChunkX) = spatialReadChunkDimensions
         // print("Chunks [\(processChunkY),\(processChunkX)] nTimePerFile=\(nTimePerFile) chunknLocations=\(chunknLocations)")
         
-        let readers = writers.map { (read: $0.read, offsets: $0.offsets, skip: $0.skip) }
+        let readers = writers.map { (read: $0.read?.asArray(of: Float.self), offsets: $0.offsets, skip: $0.skip) }
         let blocks = (0..<UInt64(ny)).chunks(ofCount: processChunkY).flatMap { y in
             (0..<UInt64(nx)).chunks(ofCount: processChunkX).map { x in (y: y, x: x) }
         }
@@ -292,7 +292,7 @@ struct OmFileSplitter {
             var merged = [[Float]]()
             for reader in readers {
                 var fileData = [Float](repeating: .nan, count: yRange.count * xRange.count * nTimePerFile * nMembers)
-                if let omRead = reader.read?.asArray(of: Float.self) {
+                if let omRead = reader.read {
                     // Read existing data for a range of locations
                     let nDimensions = omRead.getDimensionsCount()
                     switch nDimensions {
@@ -387,8 +387,9 @@ struct OmFileSplitter {
         try readFile.createDirectory()
         
         // May not exist on first download
-        let omRead = try? await OmFileReader(mmapFile: readFile.getFilePath())
-        let readTime = try await omRead?.getTimeMetadata().range
+        let reader = try? await OmFileReader(mmapFile: readFile.getFilePath())
+        let readTime = try await reader?.getTimeMetadata().range
+        let omRead = reader?.asArray(of: Float.self)
         
         /// Total timerange expanded by `retainDays`
         /// `start`takes the run with hour 0 and subtracts retainDays. This is important to retain the correct time for GFS late runs.
@@ -446,7 +447,7 @@ struct OmFileSplitter {
             // Each worker owns its history/merge buffer, including the NaN regions
             // outside the old file's time range.
             var fileData = [Float](repeating: .nan, count: yRange.count * xRange.count * fileTime.count * nMembers)
-            if let omRead = omRead?.asArray(of: Float.self), let readOffsets {
+            if let omRead, let readOffsets {
                 // Read existing data for a range of locations
                 let nDimensions = omRead.getDimensionsCount()
                 switch nDimensions {
