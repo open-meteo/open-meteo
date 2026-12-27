@@ -110,6 +110,7 @@ Apps:
 - [The Weather](https://weather.jamesdinovo.com) A detailed, installable, progressive web application
 - [truthclimate](https://www.truthclimate.com) Discover how weather and climate changed all around the world.
 - [Typhoon](https://archisman-panigrahi.github.io/typhoon) A stylish weather app for GNU/Linux that acts as a desktop widget
+- [Ullr Says](https://ullrsays.com/) Free "ski today, call in sick, or stay home?" verdicts for 90 ski areas in the western US and Canada, from Open-Meteo summit and base forecasts.
 - [UVI Today](https://uvi.today) UV index forecasts with WHO sun protection guidelines, using CAMS air quality data via Open-Meteo.
 - [Weather Please](https://github.com/ggaidelevicius/weather-please/) Clean and minimal new tab replacement for browsers
 - - [Deniz Hava Pro](https://havadeniz.com) Free marine weather and workability planning for ports, breakwaters and offshore operations (TR/EN/AR)
