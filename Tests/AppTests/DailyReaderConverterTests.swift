@@ -29,6 +29,31 @@ import Testing
         #expect(reader.prefetches.map(\.time) == [expectedTime, dailyTime.with(dtSeconds: modelDt)])
     }
 
+    @Test(arguments: [3600, 10800, 21600], [ForecastVariableDaily.temperature_2m_min, .temperature_2m_max])
+    func missingTemperatureIntervalsFallBackByDay(modelDt: Int, variable: ForecastVariableDaily) async throws {
+        let reader = FixtureReader(modelDtSeconds: modelDt, start: start)
+        let converter = DailyReaderConverter<FixtureReader, ForecastVariableDaily>(reader: reader)
+        let minimum = variable == .temperature_2m_min
+        reader.missingTimes = Array(dailyTime.with(dtSeconds: modelDt).time.add(modelDt).prefix(86400 / modelDt))
+
+        let result = try #require(await converter.get(variable: variable, time: dailyTime))
+        #expect(result.data == (minimum ? [1, -2] : [23, 32]))
+        #expect(result.unit == .celsius)
+        #expect(reader.reads.last?.variable == "temperature_2m")
+        #expect(reader.reads.last?.time == dailyTime.with(dtSeconds: 3600))
+
+        // A gap inside a day must not silently discard the preceding intervals.
+        reader.missingTimes = [start.add(hours: 12)]
+        let partial = try #require(await converter.get(variable: variable, time: dailyTime))
+        #expect(partial.data == (minimum ? [1, -2] : [23, 32]))
+
+        reader.missingTimes.append(start.add(hours: 36))
+        reader.missingHourly = true
+        let missing = try #require(await converter.get(variable: variable, time: dailyTime))
+        #expect(missing.data.count == 2)
+        #expect(missing.data.allSatisfy { $0.isNaN })
+    }
+
     @Test(arguments: [3600, 10800, 21600], [ForecastVariableDaily.precipitation_sum, .shortwave_radiation_sum])
     func sumsUseUnshiftedHoursForBackwardsCompatibility(modelDt: Int, variable: ForecastVariableDaily) async throws {
         let reader = FixtureReader(modelDtSeconds: modelDt, start: start)
@@ -75,6 +100,7 @@ import Testing
         let start: Timestamp
         var reads: [(variable: String, time: TimerangeDtAndSettings)] = []
         var prefetches: [(variable: String, time: TimerangeDtAndSettings)] = []
+        var missingHourly = false
         var missingTimes: [Timestamp] = []
 
         init(modelDtSeconds: Int, start: Timestamp) {
@@ -87,8 +113,20 @@ import Testing
         func get(variable: ForecastVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
             reads.append((variable.rawValue, time))
             switch variable.rawValue {
-            case "temperature_2m_min":
+            case "temperature_2m":
                 let values: [Float] = time.time.map { timestamp in
+                    if missingHourly { return .nan }
+                    if timestamp == start { return 1 }
+                    if timestamp == start.add(hours: 23) { return 23 }
+                    return 10
+                }
+                return DataAndUnit(values, .celsius)
+            case "temperature_2m_min", "temperature_2m_max":
+                let values: [Float] = time.time.map { timestamp in
+                    if missingTimes.contains(timestamp) { return .nan }
+                    if variable.rawValue == "temperature_2m_max" {
+                        return timestamp == start.add(hours: 48) ? 32 : 15
+                    }
                     if timestamp == start { return -100 }
                     if timestamp == start.add(hours: 24) { return -5 }
                     if timestamp == start.add(hours: 48) { return -2 }
