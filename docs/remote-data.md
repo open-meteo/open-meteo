@@ -17,6 +17,12 @@ Pass these settings as container environment variables or add them to `/etc/defa
 
 The backend must support S3 directory listings and HTTP range requests. Remote directory URLs must end in `/data/`. You can also use your own [synchronized Open-Meteo servers](./sync-command.md).
 
+## Combining local files and remote data
+
+Open-Meteo keeps separate local and S3 inventories. A time-series request reads the available local files first. If they cover the request, the read needs no S3 listing. When files are missing, remote archives or chunks can fill the gaps without overwriting local results.
+
+If a variable has local chunks, the last local chunk sets the forecast cutoff. Later remote chunks cannot extend it. For example, with local chunks 1 and 3, S3 can supply chunk 2 while chunk 4 stays unavailable. A variable with no local files can be read entirely from S3.
+
 ## Local Cache
 
 Remote reads fetch the required portions of compressed OM files and store them in a local block cache. Repeated requests reuse cached blocks. Concurrent readers share outstanding fetches, and adjacent queued blocks can be merged into larger reads within an 8 MiB range.

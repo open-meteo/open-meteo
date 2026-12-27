@@ -56,17 +56,14 @@ public struct IsoDate: Codable, Sendable, Equatable {
         return day.zeroPadded(len: 2)
     }
 
-    /// Init form unxtimestamp
+    /// Convert Unix seconds to UTC.
     public init(timeIntervalSince1970: Int) {
-        var time = timeIntervalSince1970
-        var t = tm()
-        gmtime_r(&time, &t)
-        // day of year = Int(t.tm_yday+1)
-        // day of week = Int(t.tm_wday)
-        self.init(year: Int(t.tm_year + 1900), month: Int(t.tm_mon + 1), day: Int(t.tm_mday))
+        let timestamp = Timestamp(timeIntervalSince1970)
+        let date = timestamp.utcDate
+        self.init(year: Int(date.year), month: Int(date.month), day: Int(date.day))
     }
 
-    /// Decode from `2022-12-23`
+    /// Parse a calendar date in `yyyy-MM-dd` format, e.g. `2022-12-23`.
     public init(fromIsoString str: String) throws {
         guard str.count == 10, str[4..<5] == "-", str[7..<8] == "-" else {
             throw TimeError.InvalidDateFromat
@@ -74,7 +71,7 @@ public struct IsoDate: Codable, Sendable, Equatable {
         guard let year = Int32(str[0..<4]), let month = Int32(str[5..<7]), let day = Int32(str[8..<10]) else {
             throw TimeError.InvalidDateFromat
         }
-        guard year >= 1900, year <= 2050, month >= 1, month <= 12, day >= 1, day <= daysInMonth(year: Int(year), month: Int(month)) else {
+        guard year >= 1900, year <= 2050, month >= 1, month <= 12, day >= 1, day <= Timestamp.daysInMonth(year: Int(year), month: Int(month)) else {
             throw TimeError.InvalidDate
         }
         self.date = year * 10000 + month * 100 + day
@@ -82,6 +79,7 @@ public struct IsoDate: Codable, Sendable, Equatable {
 }
 
 public extension IsoDate {
+    /// Parse repeated or comma-separated dates, e.g. `2022-12-23,2022-12-24`.
     static func load(commaSeparated: [String]) throws -> [IsoDate] {
         try commaSeparated.flatMap { s in
             try s.split(separator: ",").map { date in

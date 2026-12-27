@@ -1,50 +1,32 @@
-# ================================
-# Build image contains swift compiler and libraries like netcdf or eccodes
-# ================================
-FROM ghcr.io/open-meteo/docker-container-build:0.0.10 AS build
+FROM ghcr.io/open-meteo/docker-container-build-noble:0.1.0@sha256:cf767f50d6034eccfcc499b06e46bc296d60560e36cc2cb0b86e7259bbf6ed30 AS build
 WORKDIR /build
+ENV ENABLE_PARQUET=TRUE MARCH_SKYLAKE=TRUE
 
-# First just resolve dependencies.
-# This creates a cached layer that can be reused
-# as long as your Package.swift/Package.resolved
-# files do not change.
-COPY ./Package.* ./
-RUN ENABLE_PARQUET=TRUE swift package resolve
+# Keep dependency resolution cached across source changes.
+COPY Package.swift Package.resolved ./
+RUN --mount=type=cache,target=/root/.cache/org.swift.swiftpm,sharing=locked \
+    swift package resolve
 
-# Copy entire repo into container
-COPY . .
+COPY Plugins/ Plugins/
+COPY Tools/GitVersionGenerator/ Tools/GitVersionGenerator/
+COPY Sources/ Sources/
+COPY Tests/ Tests/
+RUN swift build -c release --product openmeteo-api
 
-# Compile with optimizations
-RUN ENABLE_PARQUET=TRUE MARCH_SKYLAKE=TRUE swift build -c release
-
-
-# ================================
-# Run image contains swift runtime libraries, netcdf, eccodes, cdo and cds utilities
-# ================================
-FROM ghcr.io/open-meteo/docker-container-run:0.0.17
-
+FROM ghcr.io/open-meteo/docker-container-run-noble:1.0.0@sha256:9eb8a3390b0a8aa7b589ef9e29e0cb6627233e2436bc651183e90d8202e7de80 AS runtime
 ENV ICU_TIMEZONE_FILES_DIR=/usr/share/zoneinfo-icu/44/le
 
-# Create a openmeteo user and group with /app as its home directory
-RUN useradd --user-group --create-home --system --skel /dev/null --home-dir /app openmeteo
-
-# Switch to the new home directory
+RUN useradd --system --user-group --create-home --home-dir /app --skel /dev/null openmeteo \
+    && install -d -o openmeteo -g openmeteo /app/data
 WORKDIR /app
 
-# Copy build artifacts
-COPY --from=build --chown=openmeteo:openmeteo /build/.build/release/openmeteo-api /app
-RUN mkdir -p /app/Resources
-# COPY --from=build --chown=openmeteo:openmeteo /build/Resources /app/Resources
-COPY --from=build --chown=openmeteo:openmeteo /build/.build/release/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources /app/Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources
-COPY --from=build --chown=openmeteo:openmeteo /build/Public /app/Public
+COPY --from=build /build/.build/release/openmeteo-api ./
+# Use the package databases directly because SwiftPM's bundle layout varies by toolchain.
+COPY --from=build /build/.build/checkouts/SwiftTimeZoneLookup/Sources/SwiftTimeZoneLookup/Resources/timezone*.bin ./Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources/
+COPY Public/ Public/
 
-# Attach a volumne
-RUN mkdir /app/data && chown openmeteo:openmeteo /app/data
-VOLUME /app/data
-
-# Ensure all further commands run as the openmeteo user
 USER openmeteo:openmeteo
-
-# Start the service when the image is run, default to listening on 8080 in production environment 
+VOLUME ["/app/data"]
+EXPOSE 8080
 ENTRYPOINT ["./openmeteo-api"]
 CMD ["serve", "--env", "production", "--hostname", "0.0.0.0", "--port", "8080"]

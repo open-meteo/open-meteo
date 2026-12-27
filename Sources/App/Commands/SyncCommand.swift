@@ -403,9 +403,9 @@ struct SyncCommand: AsyncCommand {
                 fatalError("could not get variable from string")
             }
             let variable = remoteDirectory[remoteDirectory.index(after: variablePos)..<remoteDirectory.index(before: remoteDirectory.endIndex)]
-            let isPreviousDay = variable.contains("_previous_day")
-            let isPressureLevel = variable.contains("hPa")
-            let isSurface = !isPressureLevel && !variable.contains("_previous_day")
+            let isPreviousDay = variable.rangeFast(of: "_previous_day") != nil
+            let isPressureLevel = variable.rangeFast(of: "hPa") != nil
+            let isSurface = !isPressureLevel && !isPreviousDay
             let wholeDirectory = downloadAllVariables ||
                     (downloadAllButPressureOncePerDay && (!isPressureLevel || downloadPressureNow)) ||
                     (downloadAllPressureLevel && isPressureLevel) ||
@@ -715,7 +715,7 @@ extension Array where Element == S3List.ListV2File {
             }
             let last = file.name.lastIndex(of: "/") ?? file.name.startIndex
             let name = file.name[file.name.index(after: last)..<file.name.endIndex]
-            if name.starts(with: "master_") || name.starts(with: "linear_bias_seasonal") || name.starts(with: "rolling") {
+            if name == "master_0.om" || name.starts(with: "linear_bias_seasonal") || name.starts(with: "rolling") {
                 return true
             }
             if name.starts(with: "year_"), let year = Int(name[name.index(name.startIndex, offsetBy: 5)..<(name.lastIndex(of: ".") ?? name.endIndex)]) {

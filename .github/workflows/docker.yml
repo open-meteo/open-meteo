@@ -29,14 +29,14 @@ jobs:
       packages: write # push the image to ghcr.io
     steps:
       - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v6.3.2
+        uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
       - name: Login to Amazon ECR
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2.2.0
+        uses: aws-actions/amazon-ecr-login@v2.2.1
         with:
             registry-type: public
       -
@@ -160,14 +160,14 @@ jobs:
       - build
     steps:
       - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v6.3.2
+        uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
       - name: Login to Amazon ECR
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2.2.0
+        uses: aws-actions/amazon-ecr-login@v2.2.1
         with:
             registry-type: public
       -

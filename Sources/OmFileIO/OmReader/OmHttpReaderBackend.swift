@@ -55,13 +55,10 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
         guard let contentLength = headResponse.headers["Content-Length"].first.flatMap(Int.init) else {
             throw OmHttpReaderBackendError.contentLengthMissing
         }
-        guard
-            let lastModifiedString = headResponse.headers["Last-Modified"].first,
-            let lastModified = DateFormatter.httpLastModifiedFormater.date(from: lastModifiedString)?.toTimestamp()
-        else {
+        guard let lastModifiedString = headResponse.headers["Last-Modified"].first else {
             throw OmHttpReaderBackendError.lastModifiedMissing
         }
-        
+        let lastModified = try lastModifiedString.parseLastModifiedDate()
         guard let eTag = headResponse.headers["ETag"].first else {
             throw OmHttpReaderBackendError.eTagMissing
         }
@@ -138,16 +135,5 @@ public final class OmHttpReaderBackend: OmFileReaderBackend, Sendable {
 extension ByteBuffer: @retroactive ContiguousBytes {
     public func withUnsafeBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
         try self.withUnsafeReadableBytes(body)
-    }
-}
-
-extension DateFormatter {
-    /// rfc1123
-    static var httpLastModifiedFormater: DateFormatter {
-        let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        fmt.timeZone = TimeZone(secondsFromGMT: 0)
-        fmt.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        return fmt
     }
 }

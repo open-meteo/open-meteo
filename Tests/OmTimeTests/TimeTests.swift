@@ -3,7 +3,37 @@ import Foundation
 import Testing
 
 @Suite struct TimeTests {
+    @Test func utcCalendarBoundaries() {
+        #expect(Timestamp(-1).iso8601_YYYY_MM_dd_HH_mm_ss == "1969-12-31T23:59:59")
+        #expect(Timestamp(-86_401).toIsoDateTime().date == 19691230235959)
+        #expect(Timestamp(-86_400).toComponents().date == 19691231)
+        #expect(Timestamp(-1).weekday == .wednesday)
+        #expect(Timestamp(0).weekday == .thursday)
+        #expect(Timestamp(-2_203_891_201).toComponents().date == 19000228)
+        #expect(Timestamp(-2_203_891_200).toComponents().date == 19000301)
+        #expect(Timestamp(951_782_400).toComponents().date == 20000229)
+        #expect(Timestamp(4_107_542_399).toComponents().date == 21000228)
+        #expect(Timestamp(4_107_542_400).toComponents().date == 21000301)
+        #expect(Timestamp(13_574_563_200).toComponents().date == 24000229)
+    }
+
+    @Test func utcDateAtInt32YearLimits() {
+        let first = Timestamp(-67_768_100_567_971_200).utcDate
+        let last = Timestamp(67_767_976_233_532_799).utcDate
+        #expect(first.year == Int32.min && first.month == 1 && first.day == 1)
+        #expect(last.year == Int32.max && last.month == 12 && last.day == 31)
+    }
+
+    @Test func utcDateAtUnixLimits() {
+        // Shift by whole 400-year cycles to verify dates outside the packed ISO types' range.
+        let first = Timestamp(Int.min).utcDateComponents
+        let last = Timestamp(Int.max - 1).utcDateComponents
+        #expect(first.year == -292_277_022_657 && first.month == 1 && first.day == 27)
+        #expect(last.year == 292_277_026_596 && last.month == 12 && last.day == 4)
+    }
+
     @Test func timeFormats() throws {
+        #expect(Timestamp(0).lastModifiedHttpDateFormat == "Thu, 01 Jan 1970 00:00:00 GMT")
         #expect(try Timestamp.from(yyyymmdd: "20211123").format_YYYYMMddHH == "2021112300")
         #expect(try Timestamp.from(yyyymmdd: "2021112323").format_YYYYMMddHH == "2021112323")
         #expect(try Timestamp.from(yyyymmdd: "20211123235958").iso8601_YYYY_MM_dd_HH_mm == "2021-11-23T23:59")

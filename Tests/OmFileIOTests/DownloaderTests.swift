@@ -13,6 +13,53 @@ import Darwin
 #endif
 
 @Suite(.serialized) struct DownloaderTests {
+    @Test func hexEncoding() {
+        #expect(Data([0, 1, 15, 16, 171, 255]).hex == "00010f10abff")
+        #expect(Data().sha256Hex == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        #expect(Data("abc".utf8).sha256Hex == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+
+    @Test func signingDateAtMidnight() throws {
+        let signer = AWSSigner(accessKey: "key", secretKey: "secret", region: "us-west-2", service: "s3")
+        for (seconds, expected) in [(1_704_067_199.75, "20231231T235959Z"), (1_704_067_200.0, "20240101T000000Z")] {
+            var request = HTTPClientRequest(url: "https://example.com/test")
+            try signer.sign(request: &request, now: Date(timeIntervalSince1970: seconds))
+            #expect(request.headers.first(name: "x-amz-date") == expected)
+            let authorization = try #require(request.headers.first(name: "Authorization"))
+            #expect(authorization.contains("Credential=key/\(expected.prefix(8))/us-west-2/s3/aws4_request"))
+        }
+    }
+
+    @Test func rangeFast() throws {
+        for prefix in ["", "x", "temperature_2m", "relative_humidity_2m"] {
+            for tail in ["", "_previous_day2_extra"] {
+                let input = prefix + "_previous_day" + tail
+                let match = try #require(input.rangeFast(of: "_previous_day"))
+                #expect(input[..<match.lowerBound] == prefix)
+                #expect(input[match.upperBound...] == tail)
+            }
+        }
+        let overlapping = "aaaaab" + String(repeating: "a", count: 32)
+        #expect(overlapping.rangeFast(of: "aaab")?.lowerBound == overlapping.index(overlapping.startIndex, offsetBy: 2))
+        #expect(overlapping.rangeFast(of: "abba") == nil)
+        #expect("short".rangeFast(of: "_previous_day") == nil)
+        #expect("abc".rangeFast(of: "") == nil)
+        let unicode = "🌦️\0temperature_2m"
+        let match = try #require(unicode.rangeFast(of: "\0temperature"))
+        #expect(unicode[match.upperBound...] == "_2m")
+    }
+
+    @Test func rangeFastOnSubstring() throws {
+        let input = "☀️://first://second"
+        let first = try #require(input.rangeFast(of: "://"))
+        let second = try #require(input[first.upperBound...].rangeFast(of: "://"))
+        #expect(input[first.upperBound..<second.lowerBound] == "first")
+        #expect(input[first.upperBound..<second.lowerBound].rangeFast(of: "://") == nil)
+        #expect(input[first.upperBound..<second.upperBound].rangeFast(of: "://") == second)
+        #expect(input.utf8[first.upperBound..<second.upperBound].rangeFast(of: "://") == second)
+        #expect(input[input.endIndex...].rangeFast(of: "://") == nil)
+    }
+
     @Test func chunkedDownloadUsesListingMetadataWithoutHead() async throws {
         let client = HTTPClient(eventLoopGroupProvider: .singleton)
         defer { let _ = client.shutdown() }
@@ -58,6 +105,12 @@ import Darwin
         
         try signer.verify(url: url, method: .GET, headers: request.headers, payloadHashSha256: Data().sha256Hex, now: Date(timeIntervalSince1970: 12345))
         
+        // SigV4 accepts exactly 15 minutes of clock skew, including subsecond checks.
+        try signer.verify(url: url, method: .GET, headers: request.headers, payloadHashSha256: Data().sha256Hex, now: Date(timeIntervalSince1970: 13245))
+        #expect(throws: AWSSigner.SigningError.requestDateOutOfRange) {
+            try signer.verify(url: url, method: .GET, headers: request.headers, payloadHashSha256: Data().sha256Hex, now: Date(timeIntervalSince1970: 13245.5))
+        }
+
         request.headers.replaceOrAdd(name: "Authorization", value: "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/19700101/us-west-2/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=d88b4ffeba0ad306663853a7280ffeda745d25ead6c775ab59af84a272dc853b")
         #expect(throws: AWSSigner.SigningError.invalidSignature) {
             try signer.verify(url: url, method: .GET, headers: request.headers, payloadHashSha256: Data().sha256Hex, now: Date(timeIntervalSince1970: 12345))

@@ -19,6 +19,25 @@ enum ChmiSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVaria
     case precipitation
     case rain
     case snowfall_water_equivalent
+    /**
+     Most frequent precipitation type over the previous hour (`PRECIP_TYPE`, GRIB parameter 230 `ptypef1h`), stored as published.
+     Not available at forecast hour 0. Codes as documented by ČHMÚ in `Popis_obsahu.xlsx`
+     (https://opendata.chmi.cz/meteorology/weather/nwp_aladin/):
+     0 = No precipitation
+     1 = Rain, 201 = Intermittent rain
+     3 = Freezing rain
+     5 = Dry snow, 205 = Intermittent dry snow
+     6 = Wet snow, 206 = Intermittent wet snow
+     7 = Mixed precipitation, 207 = Intermittent mixed precipitation
+     8 = Ice pellets
+     9 = Graupel, small hail
+     10 = Hail
+     11 = Drizzle
+     12 = Freezing drizzle
+     193 = Wet snow with rain (sleet), 213 = Intermittent wet snow with rain
+     Intermittent: present for less than 5/6 of the hour.
+     */
+    case precipitation_type
     case snow_depth_water_equivalent
     case shortwave_radiation
     case direct_radiation
@@ -61,6 +80,8 @@ enum ChmiSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVaria
             return 10
         case .precipitation, .rain, .snowfall_water_equivalent:
             return 10
+        case .precipitation_type:
+            return 1
         case .snow_depth_water_equivalent:
             return 1
         case .shortwave_radiation, .direct_radiation:
@@ -92,6 +113,8 @@ enum ChmiSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVaria
             return .hermite(bounds: nil)
         case .precipitation, .rain, .snowfall_water_equivalent:
             return .backwards_sum
+        case .precipitation_type:
+            return .backwards
         case .snow_depth_water_equivalent:
             return .linear
         case .shortwave_radiation:
@@ -125,6 +148,8 @@ enum ChmiSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVaria
             return .hectopascal
         case .precipitation, .rain, .snowfall_water_equivalent:
             return .millimetre
+        case .precipitation_type:
+            return .dimensionless
         case .snow_depth_water_equivalent:
             return .millimetre
         case .shortwave_radiation, .direct_radiation:

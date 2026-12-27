@@ -7,8 +7,6 @@ import OmFileIO
 /// Application environment settings. Remote backend, cache, and prefetch configuration
 /// is documented in `docs/remote-data.md` at the repository root.
 enum OpenMeteo {
-    static let remotePressureLevelsOnly = Environment.get("REMOTE_PRESSURE_LEVELS_ONLY") == "true"
-
     /// HTTP/1 connection limit per remote host, with headroom for metadata and health checks.
     static let remoteDataHTTPConnections: Int = {
         guard let value = Int(Environment.get("REMOTE_DATA_HTTP_CONNECTIONS") ?? "16"), value > 0 else {
@@ -92,7 +90,7 @@ enum OpenMeteo {
     static let dataBlockCacheInitialized = Atomic(false)
 
     static let dataBlockCache: AtomicCacheCoordinator<MmapFile> = { () -> AtomicCacheCoordinator<MmapFile> in
-        let cacheFile = Environment.get("CACHE_FILE") ?? "\(dataDirectory)/cache.bin"
+        let cacheFile = Environment.get("CACHE_FILE") ?? dataDirectory + "cache.bin"
         let cacheSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("CACHE_SIZE") ?? "10GB")
         let blockSize = try! ByteSizeParser.parseSizeStringToBytes(Environment.get("BLOCK_SIZE") ?? "64KB")
         let blockCount = cacheSize / (blockSize + 2 * MemoryLayout<Int64>.size)

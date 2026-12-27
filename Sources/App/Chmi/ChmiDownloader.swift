@@ -65,6 +65,7 @@ struct ChmiDownload: AsyncCommand {
         .init(token: "SURFPREC_TOTAL", variable: .surface(.precipitation), multiplyAdd: nil, isAccumulated: true),
         .init(token: "SURFRAINFALL", variable: .surface(.rain), multiplyAdd: nil, isAccumulated: true),
         .init(token: "SURFSNOWFALL", variable: .surface(.snowfall_water_equivalent), multiplyAdd: nil, isAccumulated: true),
+        .init(token: "PRECIP_TYPE", variable: .surface(.precipitation_type), multiplyAdd: nil, isAccumulated: false),
         .init(token: "SURFRESERV_NEIGE", variable: .surface(.snow_depth_water_equivalent), multiplyAdd: nil, isAccumulated: false),
         .init(token: "SURFRF_SHORT_DO", variable: .surface(.shortwave_radiation), multiplyAdd: (1.0 / 3600.0, 0), isAccumulated: true),
         .init(token: "SURF_RAYT_DIR", variable: .surface(.direct_radiation), multiplyAdd: (1.0 / 3600.0, 0), isAccumulated: true),

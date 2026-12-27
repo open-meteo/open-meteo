@@ -1,70 +1,120 @@
+name: Build Ubuntu package
+
 on:
   workflow_dispatch:
-
-name: Build ubuntu package as artifact
+    inputs:
+      ubuntu:
+        description: Ubuntu release
+        type: choice
+        default: noble
+        options:
+          - noble
+          - jammy
+      debug:
+        description: Build in debug mode
+        type: boolean
+        default: false
+      parquet:
+        description: Enable Parquet support
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: dpkg-manual-${{ inputs.ubuntu }}
+  queue: max
+
 env:
-  swift_package_resolve: swift package resolve
-  swift_build: MARCH_SKYLAKE=TRUE swift build -c release -Xswiftc -g -Xswiftc -static-stdlib
-  swift_test: swift test
-  cache_version: 2
+  MARCH_SKYLAKE: 'TRUE'
+  CONFIGURATION: ${{ inputs.debug && 'debug' || 'release' }}
+  ENABLE_PARQUET: ${{ inputs.parquet && 'TRUE' || 'FALSE' }}
+  PACKAGE: openmeteo-api_0.0.0_${{ inputs.ubuntu }}${{ inputs.debug && '_debug' || '' }}_amd64.deb
 
 jobs:
-  linux:
-    runs-on: ubuntu-22.04
-    container: ghcr.io/open-meteo/docker-container-build:0.0.10@sha256:7455e7fcf7013373bce410b3683112977cd1be5260c9927ef5278a5337c05598
-    name: Linux
-    steps:
-    - name: Get Swift Version
-      id: get-swift-version
-      run: echo "version=$(swift -version | head -n 1 | sed s/,// )" >> $GITHUB_OUTPUT
-      shell: bash
+  # Keep the image digests literal so Plumber can verify both pins.
+  noble:
+    if: inputs.ubuntu == 'noble'
+    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    container: ghcr.io/open-meteo/docker-container-build-noble:0.1.0@sha256:cf767f50d6034eccfcc499b06e46bc296d60560e36cc2cb0b86e7259bbf6ed30
+    env:
+      DISTRO_DEPENDENCIES: '-d libnetcdf19t64 -d "tzdata-icu >= 2026e"'
+    steps: &build_steps
     - uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
-    - name: Copy Swift Backtrace
-      run: cp /usr/libexec/swift/linux/swift-backtrace-static ./swift-backtrace
-    - name: Cache resolved dependencies
-      id: cache-resolved-dependencies
+    - name: Cache Swift build
       uses: actions/cache@v6.1.0
       with:
-        path: |
-          .build
-          Package.resolved
-        key: ${{ runner.os }}-${{ steps.get-swift-version.outputs.version }}-${{ env.cache_version }}-spm-deps-${{ hashFiles('Package.swift', 'Package.resolved') }}
-        restore-keys: |
-          ${{ runner.os }}-${{ steps.get-swift-version.outputs.version }}-${{ env.cache_version }}-spm-deps-
-    - name: Resolve dependencies
-      if: steps.cache-resolved-dependencies.outputs.cache-hit != 'true'
-      run: ${{ env.swift_package_resolve }}
-    - name: Build
+        path: .build
+        key: ${{ inputs.ubuntu }}-${{ runner.arch }}-skylake-${{ env.CONFIGURATION }}-${{ inputs.parquet && 'parquet' || 'standard' }}-v3-${{ hashFiles('.github/workflows/build_ubuntu.yml', 'Package.swift', 'Package.resolved') }}
+    - name: Detect Parquet runtime dependency
+      if: inputs.parquet
+      id: parquet
+      shell: bash
       run: |
-        ${{ env.swift_build }}
-        mkdir Resources
-        cp .build/release/openmeteo-api openmeteo-api
-        cp -r .build/release/*.resources Resources/
+        # Arrow releases change the package name, e.g. gir1.2-parquet-27.0.
+        gir=$(dpkg-query -W -f='${Package}\n' 'gir1.2-parquet-*')
+        [[ "$gir" =~ ^gir1\.2-parquet-[0-9]+\.[0-9]+$ ]] || exit 1
+        echo "dependency=-d $gir" >> "$GITHUB_OUTPUT"
+    - name: Build and stage package files
+      run: |
+        swift build -c "$CONFIGURATION" --product openmeteo-api -Xswiftc -g -Xswiftc -static-stdlib
+        cp ".build/$CONFIGURATION/openmeteo-api" openmeteo-api
+        cp /usr/libexec/swift/linux/swift-backtrace-static swift-backtrace
+        install -Dm644 -t Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources .build/checkouts/SwiftTimeZoneLookup/Sources/SwiftTimeZoneLookup/Resources/timezone*.bin
     - name: Package
       uses: docker://docker.io/gravitl/github-action-fpm@sha256:b014037fd7e75023872d5ab7bc5e86bb93ffb99e5c65918fbcc8caa243464473
       with:
         args: './build'
-        # -d swiftlang-slim -d libeccodes0
-        fpm_opts: '-s dir -t deb -n openmeteo-api -v 0.0.0 -d "tzdata >= 2026e" -d libnetcdf19 -d libeccodes0 --deb-systemd-enable --deb-systemd-auto-start --deb-systemd build/openmeteo.slice --deb-systemd build/openmeteo-sync.service --deb-systemd build/openmeteo-api.service  --deb-systemd build/openmeteo-api2.service  --deb-systemd build/openmeteo-api3.service --deb-default build/openmeteo-api.env --before-install build/openmeteo-before-install.sh --before-upgrade build/openmeteo-before-install.sh build/openmeteo-notify.sh=/usr/local/bin/ openmeteo-api=/usr/local/bin/ swift-backtrace=/usr/local/bin/ Public=/var/lib/openmeteo-api Resources=/var/lib/openmeteo-api'
-    - name: Rename deb file
-      run: mv openmeteo-api_0.0.0_amd64.deb openmeteo-api_0.0.0_jammy_amd64.deb
-    # - name: 'Upload Artifact'
-    #   uses: actions/upload-artifact@v4
-    #   with:
-    #     name: openmeteo-api_0.0.0_jammy_amd64.deb
-    #     path: openmeteo-api_0.0.0_jammy_amd64.deb
-    #     retention-days: 14
-    - name: 'Upload Artifact to CDN'
+        fpm_opts: >-
+          -s dir -t deb -n openmeteo-api -v 0.0.0
+          -d "tzdata >= 2026e" -d libeccodes0
+          ${{ env.DISTRO_DEPENDENCIES }}
+          ${{ steps.parquet.outputs.dependency }}
+          --deb-systemd-enable --deb-systemd-auto-start
+          --deb-systemd build/openmeteo.slice
+          --deb-systemd build/openmeteo-sync.service
+          --deb-systemd build/openmeteo-api.service
+          --deb-systemd build/openmeteo-api2.service
+          --deb-systemd build/openmeteo-api3.service
+          --deb-default build/openmeteo-api.env
+          --before-install build/openmeteo-before-install.sh
+          --before-upgrade build/openmeteo-before-install.sh
+          build/openmeteo-notify.sh=/usr/local/bin/
+          openmeteo-api=/usr/local/bin/
+          swift-backtrace=/usr/local/bin/
+          Public=/var/lib/openmeteo-api
+          Resources=/var/lib/openmeteo-api
+
+    - name: Verify Debian package
+      shell: bash
       run: |
-        curl --request PUT \
-          --url https://storage.bunnycdn.com/dpkg-manual/openmeteo-api_0.0.0_jammy_amd64.deb \
-          --header 'AccessKey: ${{ secrets.ftp_password_dpkg_manual }}' \
+        mv "openmeteo-api_0.0.0_amd64.deb" "$PACKAGE"
+        dpkg-deb --info "$PACKAGE"
+        dpkg-deb --contents "$PACKAGE"
+        files=$(dpkg-deb --fsys-tarfile "$PACKAGE" | tar -tf - | sed 's|^\./||')
+        resources=var/lib/openmeteo-api/Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources
+        for file in usr/local/bin/openmeteo-api usr/local/bin/swift-backtrace "$resources/timezone16.bin" "$resources/timezone21.bin"; do
+          grep -Fxq "$file" <<< "$files" || { echo "::error::Missing $file in $PACKAGE"; exit 1; }
+        done
+    - name: Upload package to CDN
+      env:
+        ACCESS_KEY: ${{ secrets.ftp_password_dpkg_manual }}
+      run: |
+        curl --fail-with-body --retry 3 --retry-delay 5 \
+          --upload-file "$PACKAGE" \
+          --header "AccessKey: $ACCESS_KEY" \
           --header 'Content-Type: application/octet-stream' \
-          --header 'accept: application/json'  \
-          --data-binary "@openmeteo-api_0.0.0_jammy_amd64.deb"
+          "https://storage.bunnycdn.com/dpkg-manual/$PACKAGE"
+
+  jammy:
+    if: inputs.ubuntu == 'jammy'
+    timeout-minutes: 45
+    runs-on: ubuntu-22.04
+    container: ghcr.io/open-meteo/docker-container-build:0.0.13@sha256:84debebe72af4e0ff7595bc8565be5df538e66d0035d95c60b5b40e18d37667d
+    env:
+      DISTRO_DEPENDENCIES: '-d libnetcdf19'
+    steps: *build_steps

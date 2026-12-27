@@ -63,7 +63,7 @@ public enum S3Uploader {
         let initiateResponse = try await client.executeRetry(initiateRequest, logger: logger, deadline: .minutes(60), timeoutPerRequest: .seconds(60))
         guard
             let initiateXml = try await initiateResponse.readStringImmutable(upTo: 1024*1024),
-            let uploadId = initiateXml.xmlValue(tag: "UploadId") else {
+            let uploadId = initiateXml.xmlFirst("UploadId").map(String.init) else {
             throw S3UploaderError.missingUploadId
         }
         let timeInitiateRequest = Double(DispatchTime.now().uptimeNanoseconds - timeInitiateRequestStart) / 1_000_000_000
@@ -297,13 +297,4 @@ enum S3UploaderError: Error {
     case unexpectedEndOfFile
     case missingUploadId
     case missingETag(partNumber: Int)
-}
-
-fileprivate extension String {
-    /// Extract the text content of the first occurrence of `<tag>…</tag>` in an XML string.
-    func xmlValue(tag: String) -> String? {
-        guard let start = range(of: "<\(tag)>"),
-              let end = range(of: "</\(tag)>") else { return nil }
-        return String(self[start.upperBound..<end.lowerBound])
-    }
 }

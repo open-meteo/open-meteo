@@ -106,7 +106,7 @@ extension String {
     }
 
     var asUrlGetQueryForLogging: Substring {
-        guard let schemaIndex = firstRange(of: "://"),
+        guard let schemaIndex = rangeFast(of: "://"),
               let queryStart = self[schemaIndex.upperBound...].firstIndex(of: "/") else {
             return Substring(self)
         }

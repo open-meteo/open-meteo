@@ -275,12 +275,10 @@ extension Array where Element == Float {
         let solarHours = (firstMissing - 1)..<(lastMissing + 1)
         let sLow = solarHours.lowerBound
         let sun = ClearSkySolarFactorCache.geometry(time: time, hours: solarHours)
+        var cache: ClearSkySolarFactorCache?
         for (location, gridpoint) in locationRange.enumerated() {
-            // Allocate one cache only when a member has a gap to fill.
-            lazy var solar: ClearSkySolarFactorCache = {
-                let (lat, lon) = grid.getCoordinates(gridpoint: gridpoint)
-                return ClearSkySolarFactorCache(sun: sun, latitude: lat, longitude: lon, direct: direct)
-            }()
+            // Reset only for grid points with gaps. All members share the same factors.
+            lazy var solar = ClearSkySolarFactorCache.forPoint(gridpoint, grid: grid, sun: sun, direct: direct, reusing: &cache)
             for member in 0..<nMembers {
                 let offset = (location * nMembers + member) * nTime
                 guard let first = (0..<nTime).first(where: { !self[offset + $0].isNaN }) else { continue }
@@ -351,12 +349,10 @@ extension Array where Element == Float {
         let solarHours = Swift.max(0, firstMissing - padding)..<Swift.min(nTime, lastMissing + 1 + padding)
         let sLow = solarHours.lowerBound
         let sun = ClearSkySolarFactorCache.geometry(time: time, hours: solarHours)
+        var cache: ClearSkySolarFactorCache?
         for (location, gridpoint) in locationRange.enumerated() {
-            // Allocate one cache only when a member has a gap to fill.
-            lazy var solar: ClearSkySolarFactorCache = {
-                let (lat, lon) = grid.getCoordinates(gridpoint: gridpoint)
-                return ClearSkySolarFactorCache(sun: sun, latitude: lat, longitude: lon, direct: direct)
-            }()
+            // Reset only for grid points with gaps. All members share the same factors.
+            lazy var solar = ClearSkySolarFactorCache.forPoint(gridpoint, grid: grid, sun: sun, direct: direct, reusing: &cache)
             for member in 0..<nMembers {
                 let offset = (location * nMembers + member) * nTime
                 // Infer the first averaging interval from the first two samples.
@@ -444,10 +440,11 @@ extension Array where Element == Float {
 }
 
 /// Lazy clear-sky calculations used by solar interpolation.
-private struct ClearSkySolarFactorCache {
+/// Reference semantics keep the factor buffer unique when accessed through a lazy local variable.
+private final class ClearSkySolarFactorCache {
     typealias Sun = Zensun.SolarIntegral.ClearSkyStep
     private let sun: [Sun]
-    private let location: Zensun.SolarIntegral.Location
+    private var location: Zensun.SolarIntegral.Location
     private let direct: Bool
     private var cache: [Float]
 
@@ -459,15 +456,31 @@ private struct ClearSkySolarFactorCache {
         }
     }
 
-    init(sun: [Sun], latitude: Float, longitude: Float, direct: Bool) {
+    static func forPoint(
+        _ gridpoint: Int, grid: any Gridable, sun: [Sun], direct: Bool,
+        reusing previous: inout ClearSkySolarFactorCache?
+    ) -> ClearSkySolarFactorCache {
+        let (lat, lon) = grid.getCoordinates(gridpoint: gridpoint)
+        let location = Zensun.SolarIntegral.Location(latitude: lat, longitude: lon)
+        if let previous {
+            previous.location = location
+            previous.cache.withUnsafeMutableBufferPointer { $0.update(repeating: .nan) }
+            return previous
+        }
+        let result = ClearSkySolarFactorCache(sun: sun, location: location, direct: direct)
+        previous = result
+        return result
+    }
+
+    private init(sun: [Sun], location: Zensun.SolarIntegral.Location, direct: Bool) {
         self.direct = direct
         self.sun = sun
-        self.location = Zensun.SolarIntegral.Location(latitude: latitude, longitude: longitude)
+        self.location = location
         self.cache = [Float](repeating: .nan, count: sun.count)
     }
 
     // Normalize the daylight integral by the full step, including any darkness.
-    mutating func factor(_ index: Int) -> Float {
+    func factor(_ index: Int) -> Float {
         if !cache[index].isNaN { return cache[index] }
         let value = sun[index].factor(at: location, direct: direct)
         cache[index] = value
@@ -479,7 +492,7 @@ private struct ClearSkySolarFactorCache {
         return Zensun.SolarIntegral(location: location, step: geometry.step).horizontalLimit(denominator: geometry.denominator)
     }
 
-    mutating func clearness(_ value: Float, end: Int, count: Int) -> Float {
+    func clearness(_ value: Float, end: Int, count: Int) -> Float {
         var sum: Float = 0
         for index in (end + 1 - count)...end { sum += factor(index) }
         return Zensun.SolarIntegral.clearnessIndex(value, factor: sum / Float(count))

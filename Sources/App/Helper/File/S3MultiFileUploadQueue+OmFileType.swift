@@ -7,7 +7,7 @@ extension S3MultiFileUploadQueue {
             return !excludeRollingFiles
         case .domainChunk(_, _, _, _, _, let previousDay) where previousDay > 0:
             return !endpoint.isDefaultOpenMeteoOrAws
-        case .domainChunk, .staticFile, .run:
+        case .domainChunk, .staticFile, .demLatitudeLine, .run:
             return true
         }
     }

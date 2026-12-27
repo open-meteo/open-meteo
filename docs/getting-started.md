@@ -1,6 +1,6 @@
 # Getting Started
 
-This guide explains how to self-host the Open-Meteo Weather API using either Docker or the prebuilt packages for Ubuntu 22.04 (Jammy Jellyfish). It assumes familiarity with Linux server administration and weather models.
+This guide explains how to self-host the Open-Meteo Weather API using either Docker or prebuilt packages for Ubuntu 22.04 (Jammy) and 24.04 (Noble). It assumes familiarity with Linux server administration and weather models.
 
 ## System Architecture
 
@@ -69,16 +69,14 @@ curl "http://127.0.0.1:8080/v1/forecast?latitude=47.1&longitude=8.4&models=ecmwf
 
 ## Installing the Ubuntu Package
 
-On Ubuntu 22.04 (Jammy Jellyfish), you can install the prebuilt package through APT:
+On amd64 systems running Ubuntu 22.04 (Jammy) or 24.04 (Noble), use the [repository installer](../scripts/install.sh) to configure APT. It detects your Ubuntu release and installs the embedded public key for the Open-Meteo repository only.
 
 ```bash
-sudo gpg --keyserver hkps://keys.openpgp.org --no-default-keyring --keyring /usr/share/keyrings/openmeteo-archive-keyring.gpg  --recv-keys E6D9BD390F8226AE
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/openmeteo-archive-keyring.gpg] https://apt.open-meteo.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/openmeteo-api.list
-
+curl -fsSL https://raw.githubusercontent.com/open-meteo/open-meteo/main/scripts/install.sh | sudo bash
 sudo apt update
 sudo apt install openmeteo-api
 
-# Edit /etc/default/openmeteo-api.env and uncomment
+# To fetch weather data on demand, uncomment these lines in /etc/default/openmeteo-api.env
 # REMOTE_DATA_DIRECTORY=https://openmeteo.s3.amazonaws.com/data/
 # CACHE_SIZE=8GB
 
@@ -99,8 +97,6 @@ sudo journalctl -u openmeteo-api.service
 
 By default, port 8080 is bound to `127.0.0.1` and is **not** accessible from other hosts. To expose it directly, set `API_BIND="0.0.0.0:8080"` in `/etc/default/openmeteo-api.env` and restart the service. For production deployments, use a reverse proxy such as nginx to provide TLS and access controls.
 
-> [!NOTE]
-> The Open-Meteo APT repository currently supports Ubuntu 22.04 only.
 
 ## Performance
 

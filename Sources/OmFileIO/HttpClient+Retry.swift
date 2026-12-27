@@ -4,6 +4,7 @@ import AsyncHTTPClient
 import NIOCore
 import Logging
 import NIOHTTP1
+import OmTime
 
 public enum CurlErrorNonRetry: NonRetryError {
     case unauthorized
@@ -144,7 +145,7 @@ public extension HTTPClient {
                 let info = try await handle.info()
                 var headers = HTTPHeaders()
                 headers.add(name: "content-length", value: "\(info.size)")
-                headers.add(name: "Last-Modified", value: DateFormatter.httpLastModifiedFormater.string(from: Date(timeIntervalSince1970: TimeInterval(info.lastDataModificationTime.seconds))))
+                headers.add(name: "Last-Modified", value: Timestamp(Int(info.lastDataModificationTime.seconds)).lastModifiedHttpDateFormat)
                 let response = HTTPClientResponse(status: .ok, headers: headers, body: .stream(handle.readChunks()))
                 return try await body(response)
             }
@@ -382,7 +383,7 @@ extension String {
     // If there is no schema (no "://"), return nil.
     // Replaces schema "s3://" with "https://". On 127.0.0.1 regular http is used
     public func extractSchemaUserNamePasswordCleanUrl() -> (schema: Substring, user: Substring?, password: Substring?, url: String)? {
-        guard let schemeRange = self.range(of: "://") else {
+        guard let schemeRange = self.rangeFast(of: "://") else {
             return nil
         }
         let schema = self[..<schemeRange.lowerBound]

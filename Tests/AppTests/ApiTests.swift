@@ -4,6 +4,17 @@ import Testing
 import VaporTesting
 
 @Suite struct ApiTests {
+    @Test func commaSeparatedParameters() throws {
+        #expect(["", ",,,", ","].commaSeparatedFieldCount == 0)
+        #expect([",47.5,,", "", "-1.25,1e2,", "0", "1"].commaSeparatedFieldCount == 5)
+        #expect(try Float.load(commaSeparated: [",47.5,,", "", "-1.25,1e2,"]) == [47.5, -1.25, 100])
+        #expect(try Int.load(commaSeparated: ["+3,-2", ",,0"]) == [3, -2, 0])
+        let variables = try ForecastVariable.load(commaSeparated: ["temperature_2m,", ",wind_speed_10m,temperature_850hPa"])
+        #expect(variables.map(\.rawValue) == ["temperature_2m", "wind_speed_10m", "temperature_850hPa"])
+        #expect(throws: DecodingError.self) { try Int.load(commaSeparated: ["1", "2,invalid,3"]) }
+        #expect(throws: DecodingError.self) { try ForecastVariable.load(commaSeparated: ["temperature_2m,unknown"]) }
+    }
+
     /*@Test func generateS3SyncCommands() throws {
         for domain in DomainRegistry.allCases {
             let d = domain.rawValue

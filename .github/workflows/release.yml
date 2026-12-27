@@ -3,96 +3,201 @@ on:
     tags:
       - '*.*.*'
 
-name: Upload Release Asset
+name: Publish Jammy and Noble APT repository
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: publish-ubuntu-apt
+  queue: max
 
 env:
-  swift_package_resolve: swift package resolve
-  swift_build: MARCH_SKYLAKE=TRUE swift build -c release -Xswiftc -g -Xswiftc -static-stdlib
-  swift_test: swift test
-  cache_version: 2
+  MARCH_SKYLAKE: 'TRUE'
+  JAMMY_PACKAGE: openmeteo-api_${{ github.ref_name }}_jammy_amd64.deb
+  NOBLE_PACKAGE: openmeteo-api_${{ github.ref_name }}_noble_amd64.deb
 
 jobs:
-  linux:
+  jammy:
+    timeout-minutes: 45
     runs-on: ubuntu-22.04
-    container: ghcr.io/open-meteo/docker-container-build:0.0.10@sha256:7455e7fcf7013373bce410b3683112977cd1be5260c9927ef5278a5337c05598
-    name: Linux
+    container: ghcr.io/open-meteo/docker-container-build:0.0.13@sha256:84debebe72af4e0ff7595bc8565be5df538e66d0035d95c60b5b40e18d37667d
+    env:
+      # reprepro shares one pool across distributions and keys files by package version.
+      DEB_VERSION: ${{ github.ref_name }}+ubuntu22.04
     steps:
-    - name: Get Swift Version
-      id: get-swift-version
-      run: echo "version=$(swift -version | head -n 1 | sed s/,// )" >> $GITHUB_OUTPUT
-      shell: bash
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Copy Swift Backtrace
-      run: cp /usr/libexec/swift/linux/swift-backtrace-static ./swift-backtrace
-    #- name: Get runtime library
-    #  uses: wei/curl@v1
-    #  with:
-    #    args: -o libswiftlang_5.8-1.0.0-ubuntu-jammy_amd64.deb https://archive.swiftlang.xyz/repos/ubuntu/pool/main/libs/libswiftlang/libswiftlang_5.8-1.0.0-ubuntu-jammy_amd64.deb # https://apt.open-meteo.com/pool/main/s/swiftlang-slim/swiftlang-slim_5.7.1-01-ubuntu-jammy_amd64.deb
-    - name: Cache resolved dependencies
-      id: cache-resolved-dependencies
-      uses: actions/cache@v6
+    - name: Cache Swift build
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          .build
-          Package.resolved
-        key: ${{ runner.os }}-${{ steps.get-swift-version.outputs.version }}-${{ env.cache_version }}-spm-deps-${{ hashFiles('Package.swift', 'Package.resolved') }}
-        restore-keys: |
-          ${{ runner.os }}-${{ steps.get-swift-version.outputs.version }}-${{ env.cache_version }}-spm-deps-
-    - name: Resolve dependencies
-      if: steps.cache-resolved-dependencies.outputs.cache-hit != 'true'
-      run: ${{ env.swift_package_resolve }}
-    - name: Build
+        path: .build
+        key: jammy-${{ runner.arch }}-skylake-release-standard-v3-${{ hashFiles('.github/workflows/release.yml', 'Package.swift', 'Package.resolved') }}
+    - name: Validate release version
+      shell: bash
       run: |
-        ${{ env.swift_build }}
-        mkdir Resources
+        [[ "$GITHUB_REF_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+~-][a-zA-Z0-9.+~-]+)?$ ]] || exit 1
+    - name: Build and stage package files
+      run: |
+        swift build -c release --product openmeteo-api -Xswiftc -g -Xswiftc -static-stdlib
         cp .build/release/openmeteo-api openmeteo-api
-        cp -r .build/release/*.resources Resources/
+        cp /usr/libexec/swift/linux/swift-backtrace-static swift-backtrace
+        install -Dm644 -t Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources .build/checkouts/SwiftTimeZoneLookup/Sources/SwiftTimeZoneLookup/Resources/timezone*.bin
     - name: Package
       uses: docker://docker.io/gravitl/github-action-fpm@sha256:b014037fd7e75023872d5ab7bc5e86bb93ffb99e5c65918fbcc8caa243464473
       with:
         args: './build'
-        # -d swiftlang-slim -d libeccodes0
-        fpm_opts: '-s dir -t deb -n openmeteo-api -v ${{github.ref_name}} -d "tzdata >= 2026e" -d libnetcdf19 -d libeccodes0 --deb-systemd-enable --deb-systemd-auto-start --deb-systemd build/openmeteo.slice --deb-systemd build/openmeteo-sync.service --deb-systemd build/openmeteo-api.service  --deb-systemd build/openmeteo-api2.service  --deb-systemd build/openmeteo-api3.service --deb-default build/openmeteo-api.env --before-install build/openmeteo-before-install.sh --before-upgrade build/openmeteo-before-install.sh build/openmeteo-notify.sh=/usr/local/bin/ openmeteo-api=/usr/local/bin/ swift-backtrace=/usr/local/bin/ Public=/var/lib/openmeteo-api Resources=/var/lib/openmeteo-api'
-    - name: Rename deb file
-      run: mv openmeteo-api_${{github.ref_name}}_amd64.deb openmeteo-api_${{github.ref_name}}_jammy_amd64.deb
-    - name: Release
-      uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
+        fpm_opts: >-
+          -s dir -t deb -n openmeteo-api -v ${{ env.DEB_VERSION }}
+          -d "tzdata >= 2026e" -d libeccodes0
+          -d libnetcdf19
+          --deb-systemd-enable --deb-systemd-auto-start
+          --deb-systemd build/openmeteo.slice
+          --deb-systemd build/openmeteo-sync.service
+          --deb-systemd build/openmeteo-api.service
+          --deb-systemd build/openmeteo-api2.service
+          --deb-systemd build/openmeteo-api3.service
+          --deb-default build/openmeteo-api.env
+          --before-install build/openmeteo-before-install.sh
+          --before-upgrade build/openmeteo-before-install.sh
+          build/openmeteo-notify.sh=/usr/local/bin/
+          openmeteo-api=/usr/local/bin/
+          swift-backtrace=/usr/local/bin/
+          Public=/var/lib/openmeteo-api
+          Resources=/var/lib/openmeteo-api
+
+    - name: Verify Debian package
+      shell: bash
+      run: |
+        mv "openmeteo-api_${DEB_VERSION}_amd64.deb" "$JAMMY_PACKAGE"
+        dpkg-deb --info "$JAMMY_PACKAGE"
+        dpkg-deb --contents "$JAMMY_PACKAGE"
+        files=$(dpkg-deb --fsys-tarfile "$JAMMY_PACKAGE" | tar -tf - | sed 's|^\./||')
+        resources=var/lib/openmeteo-api/Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources
+        for file in usr/local/bin/openmeteo-api usr/local/bin/swift-backtrace "$resources/timezone16.bin" "$resources/timezone21.bin"; do
+          grep -Fxq "$file" <<< "$files" || { echo "::error::Missing $file in $JAMMY_PACKAGE"; exit 1; }
+        done
+    - name: Stage package for APT publication
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        allowUpdates: true
-        omitBodyDuringUpdate: true
-        omitNameDuringUpdate: true
-        omitDraftDuringUpdate: true
-        omitPrereleaseDuringUpdate: true
-        generateReleaseNotes: true
-        artifacts: 'openmeteo-api_${{github.ref_name}}_jammy_amd64.deb'
-        draft: true
-    - name: Create APT repository
+        name: deb-jammy
+        path: ${{ env.JAMMY_PACKAGE }}
+        if-no-files-found: error
+        retention-days: 1
+
+  noble:
+    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    container: ghcr.io/open-meteo/docker-container-build-noble:0.1.0@sha256:cf767f50d6034eccfcc499b06e46bc296d60560e36cc2cb0b86e7259bbf6ed30
+    env:
+      # reprepro shares one pool across distributions and keys files by package version.
+      DEB_VERSION: ${{ github.ref_name }}+ubuntu24.04
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Cache Swift build
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .build
+        key: noble-${{ runner.arch }}-skylake-release-standard-v3-${{ hashFiles('.github/workflows/release.yml', 'Package.swift', 'Package.resolved') }}
+    - name: Validate release version
+      shell: bash
+      run: |
+        [[ "$GITHUB_REF_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+~-][a-zA-Z0-9.+~-]+)?$ ]] || exit 1
+    - name: Build and stage package files
+      run: |
+        swift build -c release --product openmeteo-api -Xswiftc -g -Xswiftc -static-stdlib
+        cp .build/release/openmeteo-api openmeteo-api
+        cp /usr/libexec/swift/linux/swift-backtrace-static swift-backtrace
+        install -Dm644 -t Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources .build/checkouts/SwiftTimeZoneLookup/Sources/SwiftTimeZoneLookup/Resources/timezone*.bin
+    - name: Package
+      uses: docker://docker.io/gravitl/github-action-fpm@sha256:b014037fd7e75023872d5ab7bc5e86bb93ffb99e5c65918fbcc8caa243464473
+      with:
+        args: './build'
+        fpm_opts: >-
+          -s dir -t deb -n openmeteo-api -v ${{ env.DEB_VERSION }}
+          -d "tzdata >= 2026e" -d libeccodes0
+          -d libnetcdf19t64 -d "tzdata-icu >= 2026e"
+          --deb-systemd-enable --deb-systemd-auto-start
+          --deb-systemd build/openmeteo.slice
+          --deb-systemd build/openmeteo-sync.service
+          --deb-systemd build/openmeteo-api.service
+          --deb-systemd build/openmeteo-api2.service
+          --deb-systemd build/openmeteo-api3.service
+          --deb-default build/openmeteo-api.env
+          --before-install build/openmeteo-before-install.sh
+          --before-upgrade build/openmeteo-before-install.sh
+          build/openmeteo-notify.sh=/usr/local/bin/
+          openmeteo-api=/usr/local/bin/
+          swift-backtrace=/usr/local/bin/
+          Public=/var/lib/openmeteo-api
+          Resources=/var/lib/openmeteo-api
+
+    - name: Verify Debian package
+      shell: bash
+      run: |
+        mv "openmeteo-api_${DEB_VERSION}_amd64.deb" "$NOBLE_PACKAGE"
+        dpkg-deb --info "$NOBLE_PACKAGE"
+        dpkg-deb --contents "$NOBLE_PACKAGE"
+        files=$(dpkg-deb --fsys-tarfile "$NOBLE_PACKAGE" | tar -tf - | sed 's|^\./||')
+        resources=var/lib/openmeteo-api/Resources/SwiftTimeZoneLookup_SwiftTimeZoneLookup.resources
+        for file in usr/local/bin/openmeteo-api usr/local/bin/swift-backtrace "$resources/timezone16.bin" "$resources/timezone21.bin"; do
+          grep -Fxq "$file" <<< "$files" || { echo "::error::Missing $file in $NOBLE_PACKAGE"; exit 1; }
+        done
+    - name: Stage package for APT publication
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: deb-noble
+        path: ${{ env.NOBLE_PACKAGE }}
+        if-no-files-found: error
+        retention-days: 1
+
+  publish:
+    needs: [jammy, noble]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - name: Download verified packages
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: deb-*
+        merge-multiple: true
+    - name: Add Jammy package to APT repository
       uses: patrick-zippenfenig/apt-repo-action@e85e1d4747cec9707a8b2affdc96afb4173ff2dd # master
       with:
         repo_supported_arch: amd64
-        repo_supported_version: jammy
-        file: 'openmeteo-api_${{github.ref_name}}_jammy_amd64.deb'
+        repo_supported_version: |
+          jammy
+          noble
+        file: ${{ env.JAMMY_PACKAGE }}
         file_target_version: jammy
         public_key: ${{ secrets.GPG_PUBLIC }}
         private_key: ${{ secrets.GPG_PRIVATE }}
         key_passphrase: ${{ secrets.GPG_SECRET }}
-    - name: Get eccodes
-      run: curl -L https://github.com/patrick-zippenfenig/ecCodes-ubuntu/releases/download/2.41.0/libeccodes0_2.41.0_jammy_amd64.deb -o libeccodes0_2.41.0_jammy_amd64.deb
-    - name: Create APT repository
+    - name: Add Noble package to APT repository
       uses: patrick-zippenfenig/apt-repo-action@e85e1d4747cec9707a8b2affdc96afb4173ff2dd # master
       with:
         repo_supported_arch: amd64
-        repo_supported_version: jammy
-        file: 'libeccodes0_2.41.0_jammy_amd64.deb'
-        file_target_version: jammy
+        repo_supported_version: |
+          jammy
+          noble
+        file: ${{ env.NOBLE_PACKAGE }}
+        file_target_version: noble
         public_key: ${{ secrets.GPG_PUBLIC }}
         private_key: ${{ secrets.GPG_PRIVATE }}
         key_passphrase: ${{ secrets.GPG_SECRET }}
+    - name: Verify both signed APT indexes before uploading
+      shell: bash
+      run: |
+        for dist in jammy noble; do
+          index="repo/dists/$dist/main/binary-amd64/Packages"
+          test -f "repo/dists/$dist/InRelease"
+          if [[ "$dist" == jammy ]]; then package=$JAMMY_PACKAGE; else package=$NOBLE_PACKAGE; fi
+          hash=$(sha256sum "$package" | cut -d' ' -f1)
+          grep -Fx "SHA256: $hash" "$index"
+        done
     - name: Upload to FTP
       # Pinned here and kept out of actions.lock: upstream has a branch and a tag named
       # v4.4.0, and the runner refuses a lockfile entry for a name that is both.
@@ -104,4 +209,10 @@ jobs:
         local-dir: './repo/'
         server-dir: 'aaa/../'
     - name: Purge APT CDN cache
-      run: "curl --request POST --url https://api.bunny.net/pullzone/884852/purgeCache --header 'AccessKey: ${{ secrets.bunny_api_key }}' --header 'content-type: application/json'"
+      env:
+        ACCESS_KEY: ${{ secrets.bunny_api_key }}
+      run: |
+        curl --fail-with-body --retry 3 --request POST \
+          --header "AccessKey: $ACCESS_KEY" \
+          --header 'Content-Type: application/json' \
+          https://api.bunny.net/pullzone/884852/purgeCache

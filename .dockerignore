@@ -1,2 +1,11 @@
-.build/
-.swiftpm/
+# Only send package inputs and public assets to the builder.
+**
+!Package.swift
+!Package.resolved
+!Plugins/
+!Tools/
+Tools/*
+!Tools/GitVersionGenerator/
+!Sources/
+!Tests/
+!Public/

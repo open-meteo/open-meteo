@@ -243,7 +243,7 @@ struct SyncDownloadTests {
                 let url = URL(fileURLWithPath: files[index].path)
                 #expect(try Data(contentsOf: url) == payloads[index])
                 let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-                #expect(date == ISO8601DateFormatter().date(from: "2026-06-01T12:00:00Z"))
+                #expect(date == Timestamp(2026, 6, 1, 12).toDate())
                 #expect(!FileManager.default.fileExists(atPath: files[index].path + "~"))
             }
             let result = observed.withLock { $0 }
