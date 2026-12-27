@@ -154,10 +154,11 @@ enum Meteorology {
         var out = [Float]()
         out.reserveCapacity(first.rh.count)
         for i in first.rh.indices {
-            var maxCC: Float = 0
+            // Ignore missing levels, but keep NaN when all levels are missing.
+            var maxCC = Float.nan
             for (rh, rhCrit) in levels {
                 let cc = cloudCover(relativeHumidity: rh[i], rhCrit: rhCrit)
-                if cc > maxCC { maxCC = cc }
+                maxCC = Float.maximum(maxCC, cc)
             }
             out.append(maxCC)
         }
