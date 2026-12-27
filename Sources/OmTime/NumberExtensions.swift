@@ -207,12 +207,16 @@ public extension RandomAccessCollection where Element == Float, Index == Int {
         assert(self.count != 0)
         assert(0 <= fraction && fraction <= 1)
 
-        if fraction == 0 { return self[i % count] }
-        if fraction == 1 { return self[(i + 1) % count] }
-        let A = self[(i - 1 + count) % count]
-        let B = self[i % count]
-        let C = self[(i + 1) % count]
-        let D = self[(i + 2) % count]
+        // Solar lookups already supply an index in the ring. Only wrap the neighbours
+        // that actually cross its boundary.
+        let current = (0..<count).contains(i) ? i : i.moduloPositive(count)
+        if fraction == 0 { return self[current] }
+        let next = current + 1 == count ? 0 : current + 1
+        if fraction == 1 { return self[next] }
+        let A = self[current == 0 ? count - 1 : current - 1]
+        let B = self[current]
+        let C = self[next]
+        let D = self[next + 1 == count ? 0 : next + 1]
 
         let a = -A / 2.0 + (3.0 * B) / 2.0 - (3.0 * C) / 2.0 + D / 2.0
         let b = A - (5.0 * B) / 2.0 + 2.0 * C - D / 2.0

@@ -68,21 +68,10 @@ extension GenericDomain {
         return "\(dataRunDirectory)\(domainRegistry.rawValue)/"
     }
 
-    /// The the file containing static information for elevation of soil types
+    /// Static elevation and soil fields may be shared across model resolutions.
     func getStaticFile(type: ReaderStaticVariable) async -> (any OmFileReaderArrayProtocol<Float>)? {
-        guard let domainRegistryStatic else {
-            return nil
-        }
-        switch type {
-        case .soilType:
-            return try? await OmFileSystemManager.instance.get(
-                file: OmFileType.staticFile(domain: domainRegistryStatic, variable: "soil_type", chunk: nil)
-            )?.reader
-        case .elevation:
-            return try? await OmFileSystemManager.instance.get(
-                file: OmFileType.staticFile(domain: domainRegistryStatic, variable: "HSURF", chunk: nil)
-            )?.reader
-        }
+        guard let domainRegistryStatic else { return nil }
+        return try? await OmFileSystemManager.instance.getStaticFile(domain: domainRegistryStatic, variable: type)?.reader
     }
 
     /// Meta JSON for time-series data
@@ -100,11 +89,11 @@ extension GenericDomain {
 
     /// Filename of the surface elevation file
     var surfaceElevationFileOm: OmFileType {
-        .staticFile(domain: domainRegistryStatic ?? domainRegistry, variable: "HSURF", chunk: nil)
+        .staticFile(domain: domainRegistryStatic ?? domainRegistry, variable: .elevation)
     }
 
     var soilTypeFileOm: OmFileType {
-        .staticFile(domain: domainRegistryStatic ?? domainRegistry, variable: "soil_type", chunk: nil)
+        .staticFile(domain: domainRegistryStatic ?? domainRegistry, variable: .soilType)
     }
 }
 
@@ -118,6 +107,10 @@ protocol GenericVariable: GenericVariableMixable, Sendable, Hashable {
 
     /// The scalefactor to compress data
     var scalefactor: Float { get }
+
+    /// Compression used to store this variable. 16-bit integers by default, which can hold values up to `32766 / scalefactor`.
+    /// Larger values are read back as NaN. Variables that can exceed this limit must use `.pfor_delta2d` (32-bit integers).
+    var omCompression: OmCompressionType { get }
 
     /// Kind of interpolation for this variable. Used to interpolate from 1 to 3 hours
     var interpolation: ReaderInterpolation { get }
@@ -136,6 +129,8 @@ protocol GenericVariable: GenericVariableMixable, Sendable, Hashable {
 }
 
 extension GenericVariable {
+    var omCompression: OmCompressionType { .pfor_delta2d_int16 }
+
     func supportsTimeRange(_ time: TimerangeDt) -> Bool { true }
 }
 

@@ -753,35 +753,42 @@ extension InlineArray {
     }
 
     @Test func mfWaveGrid() {
-        // Note: Grid is moved by dx/2 dy/2
         let grid = MfWaveDomain.mfwave.grid
         var coord = grid.findPoint(lat: 36.16667, lon: -0.83333333)!
         var pos = grid.getCoordinates(gridpoint: coord)
         // i=x (i=2150, j=1394) 0.0292969 (x=-0.8333333, y=36.16667)
         #expect(coord == 1394 * grid.nx + 2150)
-        #expect(pos.latitude.isApproximatelyEqual(to: 36.208336, absoluteTolerance: 0.0005))
-        #expect(pos.longitude.isApproximatelyEqual(to: -0.7916565, absoluteTolerance: 0.0005))
+        #expect(pos.latitude.isApproximatelyEqual(to: 36.16667, absoluteTolerance: 0.0005))
+        #expect(pos.longitude.isApproximatelyEqual(to: -0.83333333, absoluteTolerance: 0.0005))
 
         // (i-3486, j-778) -0.0556641 (x=110.5, y=-15.16667)
         coord = grid.findPoint(lat: -15.16667, lon: 110.5)!
         pos = grid.getCoordinates(gridpoint: coord)
-        #expect(coord == 777 * grid.nx + 3485)
-        #expect(pos.latitude.isApproximatelyEqual(to: -15.208336, absoluteTolerance: 0.0005))
-        #expect(pos.longitude == 110.45836)
+        #expect(coord == 778 * grid.nx + 3486)
+        #expect(pos.latitude.isApproximatelyEqual(to: -15.16667, absoluteTolerance: 0.0005))
+        #expect(pos.longitude == 110.5)
 
         // (i-714, j-1230) 0.0146484 (x=-120.5, y=22.5)
         coord = grid.findPoint(lat: 22.5, lon: -120.5)!
         pos = grid.getCoordinates(gridpoint: coord)
-        #expect(coord == 1230 * grid.nx + 713)
-        #expect(pos.latitude.isApproximatelyEqual(to: 22.541664, absoluteTolerance: 0.0005))
-        #expect(pos.longitude == -120.54166)
+        #expect(coord == 1230 * grid.nx + 714)
+        #expect(pos.latitude.isApproximatelyEqual(to: 22.5, absoluteTolerance: 0.0005))
+        #expect(pos.longitude == -120.5)
 
         // (i=4278, j=1170) -0.321289 (x=176.5, y=17.5)
         coord = grid.findPoint(lat: 17.5, lon: 176.5)!
         pos = grid.getCoordinates(gridpoint: coord)
-        #expect(coord == 1170 * grid.nx + 4277)
-        #expect(pos.latitude.isApproximatelyEqual(to: 17.541664, absoluteTolerance: 0.0005))
-        #expect(pos.longitude == 176.45836)
+        #expect(coord == 1170 * grid.nx + 4278)
+        #expect(pos.latitude.isApproximatelyEqual(to: 17.5, absoluteTolerance: 0.0005))
+        #expect(pos.longitude == 176.5)
+
+        // Copernicus files start at 80°S 180°W and end at 90°N 179.9167°E
+        let first = grid.getCoordinates(gridpoint: 0)
+        #expect(first.latitude == -80)
+        #expect(first.longitude == -180)
+        let last = grid.getCoordinates(gridpoint: grid.count - 1)
+        #expect(last.latitude.isApproximatelyEqual(to: 90, absoluteTolerance: 0.0005))
+        #expect(last.longitude.isApproximatelyEqual(to: 179.91667, absoluteTolerance: 0.0005))
     }
 
     @Test func stereographicIconMCH1() {

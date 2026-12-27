@@ -88,10 +88,11 @@ public enum Zensun {
             var width: Float { upper - lower }
 
             init(_ timestamp: Timestamp, dtSeconds: Int) {
-                let colatitude = (90 - timestamp.getSunDeclination()).degreesToRadians
+                let position = Zensun.sunPosition.position(timestamp)
+                let colatitude = (90 - position.declination).degreesToRadians
                 cosSun = cos(colatitude)
                 sinSun = sin(colatitude)
-                equationOfTime = timestamp.getSunEquationOfTime()
+                equationOfTime = position.equationOfTime / 60
                 let hour = timestamp.hourWithFraction
                 lower = (-15 * (hour - 12 + equationOfTime)).degreesToRadians
                 upper = (-15 * (hour - Float(dtSeconds) / 3600 - 12 + equationOfTime)).degreesToRadians

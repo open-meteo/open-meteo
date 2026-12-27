@@ -64,6 +64,17 @@ import Testing
         #expect(Meteorology.relativeHumidityToCloudCover(relativeHumidity: 95, pressureHPa: 200) == 59.17517)
     }
 
+    @Test func cloudCoverFromRHWithMissingLevels() {
+        let cover = Meteorology.cloudCoverFromRH([
+            (rh: [.nan, .nan, 100, 50], rhCrit: 0.75),
+            (rh: [.nan, 50, .nan, 93.75], rhCrit: 0.75)
+        ])
+        #expect(cover[0].isNaN)
+        #expect(cover[1] == 0)
+        #expect(cover[2] == 100)
+        #expect(cover[3] == 50)
+    }
+
     @Test func elevationFromPressure() {
         #expect(Meteorology.elevation(sealevelPressure: 1020, surfacePressure: 806, temperature_2m: 0.1) == 1926.2726)
     }

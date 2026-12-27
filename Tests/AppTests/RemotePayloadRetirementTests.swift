@@ -29,8 +29,8 @@ struct RemotePayloadRetirementTests {
                     _ = cache.cache.set(key: cache.calculateCacheKey(fileKey: newBackend.cacheKey, block: 0), value: $0)
                 }
             }
-            let old = try await OmFileLocalRemoteOmReader(remoteFile: oldReader)
-            let new = try await OmFileLocalRemoteOmReader(remoteFile: newReader)
+            let old = try await OmFileLocalRemoteOmReader(backend: oldReader)
+            let new = try await OmFileLocalRemoteOmReader(backend: newReader)
             if sameRevision {
                 try await new.preloadBackground(from: old)
                 return

@@ -30,7 +30,7 @@ struct OmEnsembleStatisticsWriter {
                 type: Float.self,
                 dimensions: [UInt64(domain.grid.ny), UInt64(domain.grid.nx), UInt64(time.count)],
                 chunkDimensions: [1, UInt64(chunkLocations), UInt64(time.count)],
-                compression: .pfor_delta2d_int16,
+                compression: variable.omCompression,
                 scale_factor: variable.scalefactor,
                 add_offset: 0
             )

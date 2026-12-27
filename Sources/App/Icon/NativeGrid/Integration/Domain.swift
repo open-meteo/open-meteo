@@ -173,7 +173,7 @@ extension IconNativeDomains {
         }
 
         let artifactPath = "\(staticDirectory)grid.bin"
-        let coordinatesFile = OmFileType.staticFile(domain: registry, variable: "coordinates")
+        let coordinatesFile = OmFileType.staticFile(domain: registry, variable: .coordinates)
         let generated: (grid: IconNativeGrid, coordinatesGenerated: Bool)
         do {
             generated = try IconNativeGrid.Generator.generateAndPublish(

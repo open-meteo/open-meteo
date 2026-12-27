@@ -104,25 +104,27 @@ struct DailyReaderConverter<Reader: GenericReaderOptionalProtocol, DailyVariable
                 return nil
             }
             return DataAndUnit(data.data.mean(by: stepsModel), data.unit)
-        case .minTwo(let variable, let b):
-            // Interval extrema describe the preceding model timestep, including the interval ending at the next midnight.
+        case .minTwo(let interval, let hourly), .maxTwo(let interval, let hourly):
+            let minimum = if case .minTwo = variable.aggregation { true } else { false }
+            // Interval extrema cover the preceding timestep, including the one ending at the next midnight.
             let timeInterval = timeModel.with(time: timeModel.time.add(modelDtSeconds))
-            if let data = try await reader.get(variable: variable, time: timeInterval) {
-                return DataAndUnit(data.data.min(by: stepsModel), data.unit)
+            let intervals = try await reader.get(variable: interval, time: timeInterval)
+            var daily = [Float]()
+            daily.reserveCapacity(timeDaily.time.count)
+            var needsHourly = false
+            for day in 0..<timeDaily.time.count {
+                let value = intervals.map { Self.extreme($0.data, day: day, steps: stepsModel, minimum: minimum) } ?? .nan
+                daily.append(value)
+                if value.isNaN { needsHourly = true }
             }
-            guard let data = try await reader.get(variable: b, time: time1h) else {
-                return nil
+            // Historical coverage can start partway through a request. Keep complete days' subhourly peaks.
+            if needsHourly, let temperatures = try await reader.get(variable: hourly, time: time1h) {
+                for day in daily.indices where daily[day].isNaN {
+                    daily[day] = Self.extreme(temperatures.data, day: day, steps: 24, minimum: minimum)
+                }
+                return DataAndUnit(daily, temperatures.unit)
             }
-            return DataAndUnit(data.data.min(by: 24), data.unit)
-        case .maxTwo(let variable, let b):
-            let timeInterval = timeModel.with(time: timeModel.time.add(modelDtSeconds))
-            if let data = try await reader.get(variable: variable, time: timeInterval) {
-                return DataAndUnit(data.data.max(by: stepsModel), data.unit)
-            }
-            guard let data = try await reader.get(variable: b, time: time1h) else {
-                return nil
-            }
-            return DataAndUnit(data.data.max(by: 24), data.unit)
+            return intervals.map { DataAndUnit(daily, $0.unit) }
         case .sum(let variable):
             // Keep aggregating hours 00–23 for backwards compatibility with historical results,
             // even though accumulations describe the preceding model timestep.
@@ -161,6 +163,18 @@ struct DailyReaderConverter<Reader: GenericReaderOptionalProtocol, DailyVariable
         }
     }
     
+    private static func extreme(_ values: [Float], day: Int, steps: Int, minimum: Bool) -> Float {
+        let start = day * steps
+        guard steps > 0, start + steps <= values.count else { return .nan }
+        var result = values[start]
+        guard !result.isNaN else { return .nan }
+        for value in values[(start + 1)..<(start + steps)] {
+            guard !value.isNaN else { return .nan }
+            result = minimum ? min(result, value) : max(result, value)
+        }
+        return result
+    }
+
     func prefetchData(variable: DailyVariable, time timeDaily: TimerangeDtAndSettings) async throws -> Bool {
         let modelDtSeconds = max(3600, reader.modelDtSeconds)
         let time = timeDaily.with(dtSeconds: modelDtSeconds)
