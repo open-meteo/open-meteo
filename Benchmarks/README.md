@@ -90,7 +90,7 @@ For pull requests from this repository, CI updates one benchmark comment with th
 | Median per iteration | Allowed increase |
 |---|---:|
 | Instructions, when available | 3% |
-| Allocation count | 5% |
+| Allocation count | 10% |
 | Allocated bytes | 5% |
 | CPU time | 15% |
 

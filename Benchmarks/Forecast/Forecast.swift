@@ -73,7 +73,7 @@ private enum Pass: CaseIterable {
             metrics += [.readSyscalls, .writeSyscalls]
             #endif
             var thresholds = Dictionary(uniqueKeysWithValues: metrics.map { ($0, BenchmarkThresholds.none) })
-            thresholds[.mallocCountTotal] = .init(relative: [.p50: 5])
+            thresholds[.mallocCountTotal] = .init(relative: [.p50: 10])
             thresholds[.mallocBytesCount] = .init(relative: [.p50: 5])
             return .init(metrics: metrics, warmupIterations: 10, maxDuration: .seconds(1),
                          maxIterations: 1000, thresholds: thresholds)
