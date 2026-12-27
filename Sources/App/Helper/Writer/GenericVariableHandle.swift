@@ -296,6 +296,50 @@ struct GenericVariableHandle: Sendable {
         return statisticsHandles
     }
 
+    static func writeNetcdf(path: String, handles: [Self], time: TimerangeDt, nMembers: Int, compression: OmCompressionType) async throws {
+        // NetCDF uses linear scaling even for logarithmic OM data, which can exceed Int16.
+        if compression == .pfor_delta2d_int16 {
+            try await writeNetcdf(path: path, handles: handles, time: time, nMembers: nMembers, type: Int16.self)
+        } else {
+            try await writeNetcdf(path: path, handles: handles, time: time, nMembers: nMembers, type: Int32.self)
+        }
+    }
+
+    private static func writeNetcdf<T: FixedWidthInteger & NetcdfConvertible>(path: String, handles: [Self], time: TimerangeDt, nMembers: Int, type: T.Type) async throws {
+        guard let first = handles.first else { return }
+        let domain = first.domain
+        let grid = domain.grid
+        let variable = first.variable
+        let scalefactor = variable.scalefactor
+        let ncFile = try NetCDF.create(path: path, overwriteExisting: true)
+        try ncFile.setAttribute("TITLE", "\(domain) \(variable)")
+        var ncVariable = try ncFile.createVariable(name: "data", type: type, dimensions: [
+            try ncFile.createDimension(name: "time", length: time.count),
+            try ncFile.createDimension(name: "member", length: nMembers),
+            try ncFile.createDimension(name: "LAT", length: grid.ny),
+            try ncFile.createDimension(name: "LON", length: grid.nx)
+        ])
+        try ncVariable.defineSzip(options: .nearestNeighbor, pixelPerBlock: 16)
+        try ncVariable.defineChunking(chunking: .chunked, chunks: [1, 1, grid.ny, grid.nx])
+        try ncVariable.setAttribute("scale_factor", 1 / scalefactor)
+        try ncVariable.setAttribute("add_offset", Float(0))
+        try ncVariable.setAttribute("_FillValue", T.max)
+        for handle in handles {
+            let data = try await handle.reader.read()
+            let nt = handle.time.count
+            let timeArrayIndex = time.index(of: handle.time.range.lowerBound)!
+            let fastSpace = nt > 1 ? Array2DFastTime(data: data, nLocations: grid.count, nTime: nt).transpose().data : data
+            let packed = fastSpace.map { value in
+                T(exactly: (value * scalefactor).rounded(.towardZero)) ?? T.max
+            }
+            try ncVariable.write(
+                packed,
+                offset: [timeArrayIndex, handle.member, 0, 0],
+                count: [nt, 1, grid.ny, grid.nx]
+            )
+        }
+    }
+
     /// Process each variable and update time-series optimised files
     private static func convertSerial3D(logger: Logger, domain: GenericDomain, createNetcdf: Bool, run: Timestamp?, handles: [Self], spatialConcurrent: Int, onlyGeneratePreviousDays: Bool, compression: OmCompressionType?, multipartUploadQueues: [S3MultiFileUploadQueue], ensembleMeanDomain: (any GenericDomain)? = nil, precipitationProbability: Bool = false) async throws -> [Self] {
         var statisticsHandles = [Self]()
@@ -343,43 +387,14 @@ struct GenericVariableHandle: Sendable {
             )
             // let nLocationsPerChunk = om.nLocationsPerChunk
 
+            let effectiveCompression = compression ?? variable.omCompression
+
             // Create netcdf file for debugging
             if createNetcdf && !onlyGeneratePreviousDays {
                 logger.info("Generating NetCDF file for \(variable)")
                 try FileManager.default.createDirectory(atPath: domain.downloadDirectory, withIntermediateDirectories: true)
-                let ncFile = try NetCDF.create(path: "\(domain.downloadDirectory)\(variable.omFileName.file).nc", overwriteExisting: true)
-                try ncFile.setAttribute("TITLE", "\(domain) \(variable)")
-                var ncVariable = try ncFile.createVariable(name: "data", type: Int32.self, dimensions: [
-                    try ncFile.createDimension(name: "time", length: time.count),
-                    try ncFile.createDimension(name: "member", length: nMembers),
-                    try ncFile.createDimension(name: "LAT", length: grid.ny),
-                    try ncFile.createDimension(name: "LON", length: grid.nx)
-                ])
-                // 32-bit, because variables such as PM10 do not fit into 16-bit integers after scaling
-                try ncVariable.defineSzip(options: .nearestNeighbor, pixelPerBlock: 16)
-                try ncVariable.defineChunking(chunking: .chunked, chunks: [1, 1, grid.ny, grid.nx])
-                try ncVariable.setAttribute("scale_factor", 1/variable.scalefactor)
-                try ncVariable.setAttribute("add_offset", Float(0))
-                try ncVariable.setAttribute("_FillValue", Int32.max)
-                for reader in handles {
-                    let data = try await reader.reader.read()
-                    let nt = reader.time.count
-                    let timeArrayIndex = time.index(of: reader.time.range.lowerBound)!
-                    if nt > 1 {
-                        let fastSpace = Array2DFastTime(data: data, nLocations: grid.count, nTime: nt).transpose().data
-                        try ncVariable.write(
-                            fastSpace.map { $0.isFinite ? Int32($0 * variable.scalefactor) : Int32.max },
-                            offset: [timeArrayIndex, reader.member, 0, 0],
-                            count: [nt, 1, grid.ny, grid.nx]
-                        )
-                    } else {
-                        try ncVariable.write(
-                            data.map { $0.isFinite ? Int32($0 * variable.scalefactor) : Int32.max },
-                            offset: [timeArrayIndex, reader.member, 0, 0],
-                            count: [1, 1, grid.ny, grid.nx]
-                        )
-                    }
-                }
+                let path = "\(domain.downloadDirectory)\(variable.omFileName.file).nc"
+                try await writeNetcdf(path: path, handles: handles, time: time, nMembers: nMembers, compression: effectiveCompression)
             }
 
             let progress = TransferAmountTracker(logger: logger, totalSize: nx * ny * time.count * nMembers * MemoryLayout<Float>.size, name: "Convert \(variable.rawValue)\(nMembersStr) \(time.prettyString())")
@@ -396,7 +411,7 @@ struct GenericVariableHandle: Sendable {
                 statisticsWriter = nil
             }
 
-            try await om.updateFromTimeOrientedStreaming3D(variable: variable.omFileName.file, run: run ?? time.range.lowerBound, time: time, scalefactor: variable.scalefactor, compression: compression ?? variable.omCompression, onlyGeneratePreviousDays: onlyGeneratePreviousDays, multipartUploadQueues: variableUploadQueues, concurrent: spatialConcurrent, statisticsWriter: statisticsWriter) { yRange, xRange, memberRange in
+            try await om.updateFromTimeOrientedStreaming3D(variable: variable.omFileName.file, run: run ?? time.range.lowerBound, time: time, scalefactor: variable.scalefactor, compression: effectiveCompression, onlyGeneratePreviousDays: onlyGeneratePreviousDays, multipartUploadQueues: variableUploadQueues, concurrent: spatialConcurrent, statisticsWriter: statisticsWriter) { yRange, xRange, memberRange in
                 let nLoc = yRange.count * xRange.count
                 var data3d = Array3DFastTime(nLocations: nLoc, nLevel: memberRange.count, nTime: time.count)
                 var readTemp = [Float]()
