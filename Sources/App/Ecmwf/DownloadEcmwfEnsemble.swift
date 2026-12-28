@@ -215,6 +215,7 @@ extension DownloadEcmwfCommand {
                         if let fma = metadata.variable.multiplyAdd(domain: domain, dtSeconds: dtSeconds) {
                             data.data.multiplyAdd(multiply: fma.multiply, add: fma.add)
                         }
+                        metadata.variable.clampNegativeAmounts(&data.data)
                         let processTime = processStart.timeElapsedSeconds()
                         decoded.append((metadata.variable, field.member, step, data.data, processTime))
                     }

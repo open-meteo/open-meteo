@@ -343,6 +343,7 @@ struct DownloadEcmwfCommand: AsyncCommand {
                     if let fma = variable.multiplyAdd(domain: domain, dtSeconds: dtSeconds) {
                         grib2d.array.data.multiplyAdd(multiply: fma.multiply, add: fma.add)
                     }
+                    variable.clampNegativeAmounts(&grib2d.array.data)
                     
                     // Keep relative humidity in memory to generate total cloud cover files
                     if variable.gribName == "r" && domain.requiresCloudCoverFromHumidity {

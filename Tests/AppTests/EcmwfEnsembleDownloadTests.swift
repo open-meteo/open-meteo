@@ -38,4 +38,21 @@ struct EcmwfEnsembleDownloadTests {
         #expect(!EcmwfVariable.wind_gusts_10m.matches(entry("10u")))
     }
 
+    @Test func negativeDeaccumulatedAmountsAreZero() async {
+        // Cumulative precipitation in mm. The second value drops by 0.1 due to GRIB packing
+        let deaverager = GribDeaverager()
+        var first = Array2D(data: [5.5, 5.5, 5.5], nx: 3, ny: 1)
+        var second = Array2D(data: [5.4, 7.5, .nan], nx: 3, ny: 1)
+        _ = await deaverager.deaccumulateIfRequired(variable: "tp", member: 0, stepType: "accum", startStep: 0, currentStep: 3, array2d: &first)
+        _ = await deaverager.deaccumulateIfRequired(variable: "tp", member: 0, stepType: "accum", startStep: 0, currentStep: 6, array2d: &second)
+        for variable in [EcmwfVariable.precipitation, .showers, .snowfall_water_equivalent] {
+            var data = second.data
+            variable.clampNegativeAmounts(&data)
+            #expect(Array(data[0..<2]) == [0, 2])
+            #expect(data[2].isNaN)
+        }
+        var temperature: [Float] = [-3]
+        EcmwfVariable.temperature_2m.clampNegativeAmounts(&temperature)
+        #expect(temperature == [-3])
+    }
 }
