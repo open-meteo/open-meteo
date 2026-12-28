@@ -135,7 +135,8 @@ enum IconSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVaria
     case snow_depth
 
     /// Ceiling is that height above MSL (in m), where the large scale cloud coverage (more precise: scale and sub-scale, but without the convective contribution) first exceeds 50% when starting from ground.
-    // case ceiling // not in global
+    /// Stored in metres above ground. Only icon-eu + d2, not in global.
+    case cloud_ceiling
 
     /// Sensible heat net flux at surface (average since model start)
     case sensible_heat_flux
@@ -222,6 +223,7 @@ enum IconSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVaria
         case .cloud_cover_high: return 1
         case .convective_cloud_top: return 0.1
         case .convective_cloud_base: return 0.1
+        case .cloud_ceiling: return 0.1
         case .precipitation: return 10
         case .weather_code: return 1
         case .wind_v_component_10m: return 10
@@ -281,6 +283,7 @@ enum IconSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVaria
         case .cloud_cover_high: return .percentage
         case .convective_cloud_top: return .metre
         case .convective_cloud_base: return .metre
+        case .cloud_ceiling: return .metre
         case .precipitation: return .millimetre
         case .weather_code: return .wmoCode
         case .wind_v_component_10m: return .metrePerSecond
@@ -356,6 +359,8 @@ enum IconSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVaria
             return .hermite(bounds: 0...10e9)
         case .convective_cloud_base:
             return .hermite(bounds: 0...10e9)
+        case .cloud_ceiling:
+            return .linear
         case .pressure_msl:
             return .hermite(bounds: nil)
         case .precipitation:

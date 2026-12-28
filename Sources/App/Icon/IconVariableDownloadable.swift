@@ -41,6 +41,16 @@ extension IconSurfaceVariable: IconVariableDownloadable {
             break
         }
     }
+
+    /// DWD publishes `CEILING` above sea level. Store it above ground like `cloud_ceiling` of other models.
+    /// Without a ceiling the field holds the height of the uppermost searched model level, 15.5 km or more above sea level
+    /// in ICON-EU and ICON-D2, while real ceilings end below 14.5 km. Those points are stored as NaN.
+    func convertCloudHeightToAboveGround(data: inout [Float], elevation: [Float]) {
+        for i in data.indices {
+            let terrain = elevation[i] <= -999 ? 0 : elevation[i]
+            data[i] = data[i].isNaN || data[i] >= 15_000 || terrain.isNaN ? .nan : max(data[i] - terrain, 0)
+        }
+    }
 }
 
 extension IconPressureVariable: IconVariableDownloadable {

@@ -354,6 +354,8 @@ enum IconDownloadDomains: String, StringEnumHashable, CaseIterable, Sendable {
         case .convective_cloud_base:
             let shallowOrDeepConvectionBase = (self == .iconD2 || self == .iconD2Ruc) ? "hbas_sc" : "hbas_con"
             return (shallowOrDeepConvectionBase, "single-level", nil)
+        case .cloud_ceiling:
+            return [IconDownloadDomains.iconEu, .iconD2, .iconD2Ruc].contains(self) ? ("ceiling", "single-level", nil) : nil // not in icon global
         case .precipitation: return ("tot_prec", "single-level", nil)
         case .weather_code: return ("ww", "single-level", nil)
         case .wind_v_component_10m: return ("v_10m", "single-level", nil)
