@@ -8,13 +8,18 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
     func gribIndexName(for domain: NbmDomain, timestep: Int, run: Int) -> String? {
         // Six-hour accumulations end at 00, 06, 12 and 18 UTC.
         let relTime = timestep + run % 6
+        // CAPE, visibility and surface temperature keep their UTC-aligned
+        // three-hour schedule during the CONUS hourly extension.
+        let isExtraHourlyStep = domain == .nbm_conus && timestep > 36 && relTime % 3 != 0
 
         switch self {
         case .temperature_2m:
             return ":TMP:2 m above ground:\(timestep) hour fcst:"
         case .surface_temperature:
+            if isExtraHourlyStep { return nil }
             return ":TMP:surface:\(timestep) hour fcst:"
         case .cape:
+            if isExtraHourlyStep { return nil }
             return ":CAPE:surface:\(timestep) hour fcst:"
         case .shortwave_radiation:
             guard NbmDomain.solarIntervalHours(forecastHour: timestep, run: run) != nil else { return nil }
@@ -49,7 +54,9 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
         case .wind_gusts_10m:
             return ":GUST:10 m above ground:\(timestep) hour fcst:"
         case .visibility:
-            return timestep > 78 ? nil : ":VIS:surface:\(timestep) hour fcst:"
+            // CONUS VIS ends at the last six-hour UTC boundary at or before forecast hour 80.
+            let lastVisibilityHour = domain == .nbm_conus ? 80 - (run + 80) % 6 : 78
+            return isExtraHourlyStep || timestep > lastVisibilityHour ? nil : ":VIS:surface:\(timestep) hour fcst:"
         case .thunderstorm_probability:
             if timestep > 36 {
                 return relTime % 6 != 0 || relTime >= 192 ? nil : ":TSTM:surface:\(timestep - 6)-\(timestep) hour acc fcst:probability forecast"

@@ -40,6 +40,30 @@ import Testing
         #expect(NbmSurfaceVariable.thunderstorm_probability.gribIndexName(for: .nbm_conus, timestep: 37, run: 0) == nil)
     }
 
+    @Test(arguments: [NbmSurfaceVariable.cape, .visibility, .surface_temperature])
+    func skipExtraHourlySteps(_ variable: NbmSurfaceVariable) {
+        #expect(variable.gribIndexName(for: .nbm_conus, timestep: 36, run: 1) != nil)
+        for hour in [37, 38, 40, 41, 43, 44, 46, 47] {
+            #expect(variable.gribIndexName(for: .nbm_conus, timestep: hour, run: 0) == nil)
+        }
+        for hour in [39, 42, 45, 48] {
+            #expect(variable.gribIndexName(for: .nbm_conus, timestep: hour, run: 0) != nil)
+        }
+        #expect(variable.gribIndexName(for: .nbm_conus, timestep: 47, run: 1) != nil)
+        #expect(variable.gribIndexName(for: .nbm_conus, timestep: 48, run: 1) == nil)
+    }
+
+    @Test func visibilityCutoffByCycle() {
+        let visibility = NbmSurfaceVariable.visibility
+        let lastHours = [78, 77, 76, 75, 80, 79]
+        for run in 0..<24 {
+            let last = lastHours[run % 6]
+            #expect(visibility.gribIndexName(for: .nbm_conus, timestep: last, run: run) != nil)
+            #expect(visibility.gribIndexName(for: .nbm_conus, timestep: last + 3, run: run) == nil)
+        }
+        #expect(visibility.gribIndexName(for: .nbm_alaska, timestep: 80, run: 4) == nil)
+    }
+
     @Test func solarForecastIntervals() {
         let solar = NbmSurfaceVariable.shortwave_radiation
         #expect(solar.gribIndexName(for: .nbm_conus, timestep: 37, run: 0) == nil)
