@@ -33,8 +33,16 @@ extension DownloadEcmwfCommand {
         let member: Int
     }
 
+    func downloadEnsemble(application: Application, signature: Signature, download: Download, base: String, run: Timestamp, concurrent: Int, downloadConcurrent: Int, uploadQueues: [S3UploadQueue]) async throws {
+        if download.domain.isWam01 {
+            try await downloadWaveVariables(application: application, signature: signature, domain: download.domain, base: base, run: run, variables: download.waveVariables, concurrent: concurrent, downloadConcurrent: downloadConcurrent, uploadQueues: uploadQueues)
+        } else {
+            try await downloadEnsembleVariables(application: application, signature: signature, domain: download.domain, base: base, run: run, variables: download.variables, concurrent: concurrent, downloadConcurrent: downloadConcurrent, uploadQueues: uploadQueues)
+        }
+    }
+
     /// Cache and index complete GRIB files, then assemble time series for conversion.
-    func downloadEnsembleVariables(application: Application, signature: Signature, domain: EcmwfDomain, base: String, run: Timestamp, variables: [EcmwfVariable], concurrent: Int, downloadConcurrent: Int, uploadQueues: [S3UploadQueue]) async throws {
+    private func downloadEnsembleVariables(application: Application, signature: Signature, domain: EcmwfDomain, base: String, run: Timestamp, variables: [EcmwfVariable], concurrent: Int, downloadConcurrent: Int, uploadQueues: [S3UploadQueue]) async throws {
         let variables = domain == .ifs01_ensemble || domain == .ifs01_ensemble_pressure_levels || domain == .ifs025_ensemble
             ? variables.filter {
                 switch $0 {
@@ -355,7 +363,7 @@ extension DownloadEcmwfCommand {
         }
     }
 
-    func downloadWaveVariables(application: Application, signature: Signature, domain: EcmwfDomain, base: String, run: Timestamp, variables: [EcmwfWaveVariable], concurrent: Int, downloadConcurrent: Int, uploadQueues: [S3UploadQueue]) async throws {
+    private func downloadWaveVariables(application: Application, signature: Signature, domain: EcmwfDomain, base: String, run: Timestamp, variables: [EcmwfWaveVariable], concurrent: Int, downloadConcurrent: Int, uploadQueues: [S3UploadQueue]) async throws {
         let logger = application.logger
         let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: 5.5, chunkSizeMB: EcmwfOpenDataSource.fullFileChunkSizeMB(base: base), retryUnauthorized: true, prepareRequest: EcmwfAzureAccess.prepareRequest(base: base, client: application.dedicatedHttpClient))
         let hours = domain.getDownloadForecastSteps(run: run.hour).filter { $0 <= (signature.maxForecastHour ?? Int.max) }

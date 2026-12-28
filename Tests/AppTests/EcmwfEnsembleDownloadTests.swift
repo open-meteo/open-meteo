@@ -3,6 +3,26 @@ import Testing
 
 struct EcmwfEnsembleDownloadTests {
 
+    @Test func downloadDomainsPreserveOrderAndSelectDomainVariables() throws {
+        let chain = try DownloadEcmwfCommand.downloadDomains(domains: "ifs01, wam01,ifs01_pressure_levels,ifs01_ensemble,wam01_ensemble,ifs01_ensemble_pressure_levels", onlyVariables: nil)
+        #expect(chain.map(\.domain) == [.ifs01, .wam01, .ifs01_pressure_levels, .ifs01_ensemble, .wam01_ensemble, .ifs01_ensemble_pressure_levels])
+        #expect(chain.allSatisfy { $0.usesEnsembleDownloader })
+        for offset in [0, 3] {
+            #expect(chain[offset].variables.contains(.temperature_2m))
+            #expect(!chain[offset].variables.contains(.temperature_500hPa))
+            #expect(chain[offset + 1].waveVariables.contains(.wave_height))
+            #expect(chain[offset + 2].variables.contains(.temperature_500hPa))
+            #expect(!chain[offset + 2].variables.contains(.temperature_2m))
+        }
+    }
+
+    @Test(arguments: ["", "ifs01,", "ifs01,,wam01", "ifs01,unknown", "ifs01,ifs01", "ifs01,wam01_ensemble_mean", "ifs01,ifs04"])
+    func invalidDownloadDomains(domains: String) {
+        #expect(throws: (any Error).self) {
+            try DownloadEcmwfCommand.downloadDomains(domains: domains, onlyVariables: nil)
+        }
+    }
+
     @Test func highResolutionFilesSeparateAtmosphereAndWaves() {
         let run = Timestamp(2026, 11, 24)
         let base = "https://example.com/"
