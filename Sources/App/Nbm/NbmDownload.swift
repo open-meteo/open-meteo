@@ -147,7 +147,11 @@ struct NbmDownload: AsyncCommand {
         defer { Process.alarm(seconds: 0) }
 
         let includePrecipitation = variables.contains { $0 as? NbmSurfaceVariable == .precipitation }
-        var forecastHours = domain.forecastHours(run: run.hour, includePrecipitation: includePrecipitation)
+        let includeSnowDepth = variables.contains { $0 as? NbmSurfaceVariable == .snow_depth }
+        var forecastHours = domain.forecastHours(run: run.hour, includePrecipitation: includePrecipitation, includeSnowDepth: includeSnowDepth)
+        if includeSnowDepth && variables.count == 1 {
+            forecastHours.removeAll { !domain.hasSnowDepth(forecastHour: $0, run: run.hour) }
+        }
         if let maxForecastHour {
             forecastHours = forecastHours.filter({ $0 <= maxForecastHour })
         }
@@ -226,13 +230,15 @@ struct NbmGribField: CurlIndexedVariable {
 
     static func select(variables: [any NbmVariableDownloadable], domain: NbmDomain, timestep: Int, run: Int) -> [Self] {
         let extended = domain.hasExtendedHourlyPrecipitation(run: run) && timestep > domain.sharedHourlyHorizon
-        let precipitationOnly = extended && !domain.isRegularForecastHour(timestep, run: run)
-        let needsSnow = !precipitationOnly && variables.contains { $0 as? NbmSurfaceVariable == .snowfall_water_equivalent }
+        let regular = domain.isRegularForecastHour(timestep, run: run)
+        // Extra Alaska steps through f048 are scheduled only for snow depth.
+        let extraVariable: NbmSurfaceVariable = extended ? .precipitation : .snow_depth
+        let needsSnow = regular && variables.contains { $0 as? NbmSurfaceVariable == .snowfall_water_equivalent }
         var fields = [Self]()
-        fields.reserveCapacity(precipitationOnly ? 1 : variables.count + 1)
+        fields.reserveCapacity(regular ? variables.count + 1 : 1)
         for variable in variables {
             let surface = variable as? NbmSurfaceVariable
-            if precipitationOnly && surface != .precipitation { continue }
+            if !regular && surface != extraVariable { continue }
             guard let name = variable.gribIndexName(for: domain, timestep: timestep, run: run) else { continue }
             let snowInput = surface == .snowfall || surface == .snowfall_water_equivalent || surface == .snowfall_height || (surface == .precipitation && !extended)
             fields.append(Self(variable: variable, gribIndexName: name, useForSnow: needsSnow && snowInput, writeOutput: surface != .snowfall_water_equivalent))

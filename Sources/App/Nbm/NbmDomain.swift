@@ -79,11 +79,17 @@ enum NbmDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
         return validHour % (validHour <= 192 ? 3 : 6) == 0
     }
 
-    func forecastHours(run: Int, includePrecipitation: Bool = true) -> [Int] {
+    /// Both grids publish hourly SNOD through f048. Only 01/07/13/19 UTC runs
+    /// continue on the regular schedule, excluding precipitation-only files.
+    func hasSnowDepth(forecastHour: Int, run: Int) -> Bool {
+        forecastHour <= 48 || (run % 6 == 1 && isRegularForecastHour(forecastHour, run: run))
+    }
+
+    func forecastHours(run: Int, includePrecipitation: Bool = true, includeSnowDepth: Bool = true) -> [Int] {
         if includePrecipitation && hasExtendedHourlyPrecipitation(run: run) {
             return Array(1...264)
         }
-        return (1...264).filter { isRegularForecastHour($0, run: run) }
+        return (1...264).filter { isRegularForecastHour($0, run: run) || (includeSnowDepth && hasSnowDepth(forecastHour: $0, run: run)) }
     }
 
     var levels: [Int] {

@@ -29,7 +29,7 @@ import Testing
             #expect(hours.dropFirst(48).allSatisfy { ($0 + run) % 3 == 0 })
         }
         #expect(Array(NbmDomain.nbm_conus.forecastHours(run: 1, includePrecipitation: false).dropFirst(48).prefix(3)) == [50, 53, 56])
-        #expect(Array(NbmDomain.nbm_alaska.forecastHours(run: 0).dropFirst(35).prefix(3)) == [36, 39, 42])
+        #expect(Array(NbmDomain.nbm_alaska.forecastHours(run: 0, includeSnowDepth: false).dropFirst(35).prefix(3)) == [36, 39, 42])
     }
 
     @Test func extendedPrecipitationOnlySteps() {
@@ -41,6 +41,28 @@ import Testing
             #expect(fields.first?.useForSnow == false)
         }
         #expect(NbmDomain.nbm_alaska.forecastHours(run: 1).last == 263)
+    }
+
+    @Test func snowDepthUsesInstantaneousSurfaceField() throws {
+        let depth = NbmSurfaceVariable.snow_depth
+        let fields = NbmGribField.select(variables: NbmSurfaceVariable.allCases, domain: .nbm_conus, timestep: 48, run: 0)
+        let field = try #require(fields.first { $0.variable as? NbmSurfaceVariable == depth })
+        #expect(field.matches(indexLine: "151:130095223:d=2026122800:SNOD:surface:48 hour fcst:"))
+        #expect(!field.matches(indexLine: "152:131353935:d=2026122800:SNOD:surface:48 hour fcst:prob >0.00254:prob fcst 255/255"))
+        #expect(field.writeOutput && !field.useForSnow)
+        #expect(depth.unit == .metre)
+        #expect(depth.multiplyAdd(domain: .nbm_conus) == nil)
+        #expect(depth.gribIndexName(for: .nbm_conus, timestep: 51, run: 0) == nil)
+        for run in [1, 7, 13, 19] {
+            #expect(depth.gribIndexName(for: .nbm_conus, timestep: 49, run: run) == nil)
+            #expect(depth.gribIndexName(for: .nbm_conus, timestep: 263, run: run) == ":SNOD:surface:263 hour fcst:")
+        }
+    }
+
+    @Test func alaskaHourlySnowDepth() {
+        #expect(NbmDomain.nbm_alaska.forecastHours(run: 0).prefix(48).elementsEqual(1...48))
+        let fields = NbmGribField.select(variables: NbmSurfaceVariable.allCases, domain: .nbm_alaska, timestep: 37, run: 0)
+        #expect(fields.map(\.gribIndexName) == [":SNOD:surface:37 hour fcst:"])
     }
 
     @Test func hourlyPrecipitationAndSixHourSnow() {

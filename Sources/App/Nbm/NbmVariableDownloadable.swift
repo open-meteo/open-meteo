@@ -41,6 +41,9 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
             return ":WDIR:10 m above ground:\(timestep) hour fcst:"
         case .wind_direction_80m:
             return ":WDIR:80 m above ground:\(timestep) hour fcst:"
+        case .snow_depth:
+            guard domain.hasSnowDepth(forecastHour: timestep, run: run) else { return nil }
+            return ":SNOD:surface:\(timestep) hour fcst:"
         case .snowfall_water_equivalent:
             // This is liquid ratio which is converted to snowfall water equivalent while downloading
             return ":SNOWLR:surface:\(timestep) hour fcst:"

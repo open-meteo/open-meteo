@@ -12,6 +12,7 @@ enum NbmSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariab
     case wind_direction_10m
     case wind_speed_80m
     case wind_direction_80m
+    case snow_depth
     case snowfall
     case snowfall_water_equivalent
     case snowfall_height
@@ -55,6 +56,7 @@ enum NbmSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariab
         case .wind_speed_10m, .wind_speed_80m: return 10
         case .wind_direction_10m, .wind_direction_80m: return 1
         case .surface_temperature: return 20
+        case .snow_depth: return 100 // Store metres at centimetre resolution.
         case .snowfall: return 100
         case .wind_gusts_10m: return 10
         // case .pressure_msl: return 10
@@ -98,7 +100,7 @@ enum NbmSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariab
             return .backwards
         case .rain_probability, .freezing_rain_probability, .ice_pellets_probability, .snowfall_probability:
             return .linear
-        case .snowfall_height:
+        case .snow_depth, .snowfall_height:
             return .linear
         }
     }
@@ -118,7 +120,7 @@ enum NbmSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariab
         case .visibility: return .metre
         case .precipitation_probability, .thunderstorm_probability, .rain_probability, .freezing_rain_probability, .ice_pellets_probability, .snowfall_probability:
             return .percentage
-        case .snowfall_height:
+        case .snow_depth, .snowfall_height:
             return .metre
         }
     }
