@@ -25,7 +25,7 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
             guard NbmDomain.solarIntervalHours(forecastHour: timestep, run: run) != nil else { return nil }
             return ":DSWRF:surface:\(timestep) hour fcst:"
         case .precipitation:
-            if timestep > domain.lastHourlyPrecipitationHour {
+            if timestep > domain.sharedHourlyHorizon && !domain.hasExtendedHourlyPrecipitation(run: run) {
                 return relTime % 6 != 0 ? nil : ":APCP:surface:\(timestep - 6)-\(timestep) hour acc fcst:"
             }
             return ":APCP:surface:\(timestep - 1)-\(timestep) hour acc fcst:"
@@ -47,7 +47,7 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
         case .snowfall_height:
             return ":SNOWLVL:0 m above mean sea level:\(timestep) hour fcst:"
         case .snowfall:
-            if timestep > domain.lastHourlyPrecipitationHour {
+            if timestep > domain.sharedHourlyHorizon {
                 return relTime % 6 != 0 ? nil : ":ASNOW:surface:\(timestep - 6)-\(timestep) hour acc fcst:"
             }
             return ":ASNOW:surface:\(timestep - 1)-\(timestep) hour acc fcst:"
@@ -71,7 +71,7 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
             }
             return ":TSTM:surface:\(timestep - hours)-\(timestep) hour acc fcst:probability forecast"
         case .precipitation_probability:
-            if timestep > domain.lastHourlyPrecipitationHour {
+            if timestep > domain.sharedHourlyHorizon {
                 return relTime % 6 != 0 ? nil : ":APCP:surface:\(timestep - 6)-\(timestep) hour acc fcst:prob >0.254:prob fcst 255/255"
             }
             return ":APCP:surface:\(timestep - 1)-\(timestep) hour acc fcst:prob >0.254:prob fcst 255/255"

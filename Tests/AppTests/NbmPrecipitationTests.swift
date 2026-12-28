@@ -19,13 +19,37 @@ import Testing
     @Test func conusCyclesRemainAlignedToUTC() {
         for run in 0..<24 {
             let hours = NbmDomain.nbm_conus.forecastHours(run: run)
+            if [1, 7, 13, 19].contains(run) {
+                #expect(hours == Array(1...264))
+                continue
+            }
             #expect(Array(hours.prefix(48)) == Array(1...48))
             #expect(hours.last == 264 - run % 6)
             #expect(zip(hours, hours.dropFirst()).allSatisfy { $0 < $1 })
             #expect(hours.dropFirst(48).allSatisfy { ($0 + run) % 3 == 0 })
         }
-        #expect(Array(NbmDomain.nbm_conus.forecastHours(run: 1).dropFirst(48).prefix(3)) == [50, 53, 56])
+        #expect(Array(NbmDomain.nbm_conus.forecastHours(run: 1, includePrecipitation: false).dropFirst(48).prefix(3)) == [50, 53, 56])
         #expect(Array(NbmDomain.nbm_alaska.forecastHours(run: 0).dropFirst(35).prefix(3)) == [36, 39, 42])
+    }
+
+    @Test func extendedPrecipitationOnlySteps() {
+        for hour in [49, 192, 194, 264] {
+            let fields = NbmGribField.select(variables: NbmSurfaceVariable.allCases, domain: .nbm_conus, timestep: hour, run: 1)
+            #expect(fields.count == 1)
+            #expect(fields.first?.gribIndexName == ":APCP:surface:\(hour - 1)-\(hour) hour acc fcst:")
+            #expect(fields.first?.writeOutput == true)
+            #expect(fields.first?.useForSnow == false)
+        }
+        #expect(NbmDomain.nbm_alaska.forecastHours(run: 1).last == 263)
+    }
+
+    @Test func hourlyPrecipitationAndSixHourSnow() {
+        let fields = NbmGribField.select(variables: NbmSurfaceVariable.allCases, domain: .nbm_conus, timestep: 53, run: 7)
+        let amounts = fields.filter { $0.variable as? NbmSurfaceVariable == .precipitation }
+        #expect(amounts.filter(\.writeOutput).map(\.gribIndexName) == [":APCP:surface:52-53 hour acc fcst:"])
+        #expect(amounts.filter(\.useForSnow).map(\.gribIndexName) == [":APCP:surface:47-53 hour acc fcst:"])
+        #expect(fields.contains { $0.gribIndexName == ":ASNOW:surface:47-53 hour acc fcst:" && $0.useForSnow })
+        #expect(fields.contains { $0.gribIndexName == ":APCP:surface:47-53 hour acc fcst:prob >0.254:prob fcst 255/255" })
     }
 
     @Test func useHourlyAmountsUntilHour48() {

@@ -52,8 +52,8 @@ enum NbmDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
         return 1
     }
 
-    /// NBM v5 publishes hourly precipitation through hour 48 over CONUS.
-    var lastHourlyPrecipitationHour: Int {
+    /// Hourly coverage shared by precipitation, snowfall and precipitation probability.
+    var sharedHourlyHorizon: Int {
         switch self {
         case .nbm_conus: return 48
         case .nbm_alaska: return 36
@@ -68,14 +68,22 @@ enum NbmDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
         return min(3, forecastHour - 36)
     }
 
-    func forecastHours(run: Int) -> [Int] {
-        // Longer steps are aligned to UTC, not to the cycle's initialization hour.
-        let hourly = lastHourlyPrecipitationHour
-        let firstThreeHourly = hourly + 3 - run % 3
-        let firstSixHourly = 192 - run % 6
-        return Array(1...hourly)
-            + Array(stride(from: firstThreeHourly, to: firstSixHourly, by: 3))
-            + Array(stride(from: firstSixHourly, through: 264 - run % 6, by: 6))
+    /// The 01, 07, 13 and 19 UTC CONUS core runs include one-hour APCP through f264.
+    func hasExtendedHourlyPrecipitation(run: Int) -> Bool {
+        self == .nbm_conus && run % 6 == 1
+    }
+
+    func isRegularForecastHour(_ hour: Int, run: Int) -> Bool {
+        if hour <= sharedHourlyHorizon { return true }
+        let validHour = hour + run % 6
+        return validHour % (validHour <= 192 ? 3 : 6) == 0
+    }
+
+    func forecastHours(run: Int, includePrecipitation: Bool = true) -> [Int] {
+        if includePrecipitation && hasExtendedHourlyPrecipitation(run: run) {
+            return Array(1...264)
+        }
+        return (1...264).filter { isRegularForecastHour($0, run: run) }
     }
 
     var levels: [Int] {
