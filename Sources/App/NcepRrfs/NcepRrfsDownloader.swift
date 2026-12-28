@@ -130,6 +130,9 @@ struct NcepRrfsDownloader: AsyncCommand {
                             await snow?.set(variable: .fraction, timestamp: time, member: member, data: array)
                             return
                         }
+                        if variable.rawValue == "temperature_2m" {
+                            await snow?.set(variable: .temperature, timestamp: time, member: member, data: array)
+                        }
                         if let components = variable.windComponents {
                             try await wind.ingest(variable.gribInput.parameter == "UGRD" ? .u(array) : .v(array), member: member,
                                                   outSpeed: components.speed, outDirection: components.direction, writer: timestepWriter)
@@ -189,7 +192,7 @@ struct NcepRrfsDownloader: AsyncCommand {
                         let timestep = try await writer.getWriter(time: run.add(hours: hour))
                         // The reduced ensemble supplies CPOFP; deterministic products
                         // write native TSNOWP through the accumulation path above.
-                        try await snow.calculateSnowfallAmount(precipitation: .precipitation, frozen_precipitation_percent: .fraction,
+                        try await snow.calculateSnowfallAmount(precipitation: .precipitation, frozen_precipitation_percent: .fraction, temperature_2m: .temperature,
                             outVariable: NcepRrfsEnsembleSurfaceVariable.snowfall_water_equivalent, writer: timestep)
                     }
                 }
@@ -232,7 +235,7 @@ private actor NcepRrfsAccumulatedFields {
     func grouped() -> [[(NcepRrfsDownloadVariable, Array2D)]] { Array(Dictionary(grouping: fields, by: { $0.0.variable.rawValue }).values) }
 }
 
-private enum NcepRrfsSnowInput: Hashable, Sendable { case precipitation, fraction }
+private enum NcepRrfsSnowInput: Hashable, Sendable { case precipitation, fraction, temperature }
 private enum NcepRrfsSolarTotal: Hashable, Sendable { case instant, average }
 
 private enum NcepRrfsError: Error {

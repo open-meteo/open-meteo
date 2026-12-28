@@ -273,7 +273,7 @@ struct GfsDownload: AsyncCommand {
             let handles = try await (0...(maxForecastHour ?? 18)).asyncFlatMap { forecastHour in
                 logger.info("Downloading forecastHour \(forecastHour)")
 
-                /// Keep variables in memory. Precip + Frozen percent to calculate snowfall
+                /// Keep variables in memory. Precip + Frozen percent + temperature to calculate snowfall
                 let inMemory = VariablePerMemberStorage<GfsSurfaceField>()
 
                 let variables: [GfsDownloadVariable] = (variables.flatMap({ v in
@@ -302,7 +302,7 @@ struct GfsDownload: AsyncCommand {
                     }
 
                     if case .surface(let surface) = variable.variable.downloadField {
-                        if [GfsSurfaceField.precipitation, .frozen_precipitation_percent].contains(surface) {
+                        if [GfsSurfaceField.precipitation, .frozen_precipitation_percent, .temperature_2m].contains(surface) {
                             await inMemory.set(variable: surface, timestamp: timestamp, member: 0, data: grib2d.array)
                         }
                         if surface == .frozen_precipitation_percent {
@@ -320,7 +320,7 @@ struct GfsDownload: AsyncCommand {
                     try await writer.write(time: timestamp, member: 0, variable: variable.variable, data: grib2d.array.data)
                 }
                 for writer in await writer.writer {
-                    try await inMemory.calculateSnowfallAmount(precipitation: .precipitation, frozen_precipitation_percent: .frozen_precipitation_percent, outVariable: Hrrr15MinSurfaceVariable.snowfall_water_equivalent, writer: writer)
+                    try await inMemory.calculateSnowfallAmount(precipitation: .precipitation, frozen_precipitation_percent: .frozen_precipitation_percent, temperature_2m: .temperature_2m, outVariable: Hrrr15MinSurfaceVariable.snowfall_water_equivalent, writer: writer)
                 }
                 let completed = forecastHour == 18
                 let validTimes = TimerangeDt(start: run, nTime: (forecastHour+1)*4, dtSeconds: 900).map({$0})
@@ -382,7 +382,7 @@ struct GfsDownload: AsyncCommand {
                 /// Keep data from previous timestep in memory to deaverage the next timestep
                 var inMemorySurface = [GfsSurfaceField: [Float]]()
                 var inMemoryPressure = [GfsPressureField: [Float]]()
-                /// Keep variables in memory. Precip + Frozen percent to calculate snowfall
+                /// Keep variables in memory. Precip + Frozen percent + temperature to calculate snowfall
                 let inMemory = VariablePerMemberStorage<GfsSurfaceField>()
                 
                 for (variable, message) in try await curl.downloadIndexedGrib(url: url, variables: variables, errorOnMissing: !skipMissing) {
@@ -462,7 +462,7 @@ struct GfsDownload: AsyncCommand {
                     }
                     
                     if case .surface(let surface) = variable.variable.downloadField {
-                        if [GfsSurfaceField.precipitation, .frozen_precipitation_percent].contains(surface) {
+                        if [GfsSurfaceField.precipitation, .frozen_precipitation_percent, .temperature_2m].contains(surface) {
                             await inMemory.set(variable: surface, timestamp: timestamp, member: member, data: grib2d.array)
                         }
                         if surface == .frozen_precipitation_percent {
@@ -520,7 +520,7 @@ struct GfsDownload: AsyncCommand {
                     try await writer.write(member: member, variable: storageVariable, data: grib2d.array.data)
                 }
                 if let snowfallOutputVariable {
-                    try await inMemory.calculateSnowfallAmount(precipitation: .precipitation, frozen_precipitation_percent: .frozen_precipitation_percent, outVariable: snowfallOutputVariable, writer: writer)
+                    try await inMemory.calculateSnowfallAmount(precipitation: .precipitation, frozen_precipitation_percent: .frozen_precipitation_percent, temperature_2m: .temperature_2m, outVariable: snowfallOutputVariable, writer: writer)
                 }
             }
             
