@@ -831,6 +831,18 @@ enum EcmwfVariable: String, StringEnumHashable, CaseIterable, EcmwfVariableDownl
         }
     }
 
+    /// GRIB packing can make deaccumulated amounts slightly negative. Set those to zero and keep NaN
+    func clampNegativeAmounts(_ data: inout [Float]) {
+        switch self {
+        case .precipitation, .showers, .snowfall_water_equivalent:
+            for i in data.indices where data[i] < 0 {
+                data[i] = 0
+            }
+        default:
+            break
+        }
+    }
+
     var interpolation: ReaderInterpolation {
         switch self {
         case .precipitation, .showers, .snowfall_water_equivalent, .runoff: return .backwards_sum
