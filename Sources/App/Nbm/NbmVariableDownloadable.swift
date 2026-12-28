@@ -6,9 +6,7 @@ protocol NbmVariableDownloadable: GenericVariable {
 
 extension NbmSurfaceVariable: NbmVariableDownloadable {
     func gribIndexName(for domain: NbmDomain, timestep: Int, previousTimestep: Int, run: Int) -> String? {
-        // Note: Aggregations are only available every 6 hours, while instant values are 3 hourly after hour 40
-
-        /// NBM uses 6 hourly models below. Probabilities are emited to 6 hours alignments
+        // Six-hour accumulations end at 00, 06, 12 and 18 UTC.
         let relTime = timestep + run % 6
 
         switch self {
@@ -19,13 +17,13 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
         case .cape:
             return ":CAPE:surface:\(timestep) hour fcst:"
         case .shortwave_radiation:
-            if timestep - previousTimestep > 1 {
-                // Instantaneous radiation can be processed with 1-hour intervals. Disregard the 3-hourly and 6-hourly data.
+            // The CONUS hourly extension does not include solar radiation.
+            if (domain == .nbm_conus && timestep > 36) || timestep - previousTimestep > 1 {
                 return nil
             }
             return ":DSWRF:surface:\(timestep) hour fcst:"
         case .precipitation:
-            if timestep > 36 {
+            if timestep > domain.lastHourlyPrecipitationHour {
                 return relTime % 6 != 0 ? nil : ":APCP:surface:\(timestep - 6)-\(timestep) hour acc fcst:"
             }
             return ":APCP:surface:\(timestep - 1)-\(timestep) hour acc fcst:"
@@ -47,7 +45,7 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
         case .snowfall_height:
             return ":SNOWLVL:0 m above mean sea level:\(timestep) hour fcst:"
         case .snowfall:
-            if timestep > 36 {
+            if timestep > domain.lastHourlyPrecipitationHour {
                 return relTime % 6 != 0 ? nil : ":ASNOW:surface:\(timestep - 6)-\(timestep) hour acc fcst:"
             }
             return ":ASNOW:surface:\(timestep - 1)-\(timestep) hour acc fcst:"
@@ -61,7 +59,7 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
             }
             return ":TSTM:surface:\(timestep - 1)-\(timestep) hour acc fcst:probability forecast"
         case .precipitation_probability:
-            if timestep > 36 {
+            if timestep > domain.lastHourlyPrecipitationHour {
                 return relTime % 6 != 0 ? nil : ":APCP:surface:\(timestep - 6)-\(timestep) hour acc fcst:prob >0.254:prob fcst 255/255"
             }
             return ":APCP:surface:\(timestep - 1)-\(timestep) hour acc fcst:prob >0.254:prob fcst 255/255"
