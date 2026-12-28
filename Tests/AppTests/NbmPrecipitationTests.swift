@@ -1,7 +1,21 @@
+import Foundation
 import Testing
 @testable import App
 
 @Suite struct NbmPrecipitationTests {
+    @Test func downloadElevationOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = root.appendingPathComponent("static/HSURF.om").path
+        try await NbmDownload.downloadElevationIfMissing(domain: .nbm_conus, destination: destination) { url, path in
+            #expect(url == "https://openmeteo.s3.amazonaws.com/data/ncep_nbm_conus/static/HSURF.om")
+            try Data([1]).write(to: URL(fileURLWithPath: path))
+        }
+        try await NbmDownload.downloadElevationIfMissing(domain: .nbm_conus, destination: destination) { _, _ in
+            Issue.record("Existing elevation should be reused")
+        }
+    }
+
     @Test func conusCyclesRemainAlignedToUTC() {
         for run in 0..<24 {
             let hours = NbmDomain.nbm_conus.forecastHours(run: run)

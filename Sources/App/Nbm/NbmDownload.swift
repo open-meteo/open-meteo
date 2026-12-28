@@ -96,10 +96,12 @@ struct NbmDownload: AsyncCommand {
 
         let nConcurrent = signature.concurrent ?? 1
 
+        let domainElevation = try await loadElevation(application: context.application, domain: domain)
+
         if let timeinterval = signature.timeinterval {
             var handles = [GenericVariableHandle]()
             for run in try Timestamp.parseRange(yyyymmdd: timeinterval).toRange(dt: 86400).with(dtSeconds: 86400 / domain.runsPerDay) {
-                let h = try await downloadNbm(application: context.application, domain: domain, run: run, variables: variables, maxForecastHour: signature.maxForecastHour, uploadQueues: [])
+                let h = try await downloadNbm(application: context.application, domain: domain, domainElevation: domainElevation, run: run, variables: variables, maxForecastHour: signature.maxForecastHour, uploadQueues: [])
                 handles.append(contentsOf: h)
             }
             try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: nil, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: uploadQueues)
@@ -107,13 +109,35 @@ struct NbmDownload: AsyncCommand {
         }
 
         let run = try signature.run.flatMap(Timestamp.fromRunHourOrYYYYMMDD) ?? domain.lastRun
-        let handles = try await downloadNbm(application: context.application, domain: domain, run: run, variables: variables, maxForecastHour: signature.maxForecastHour, uploadQueues: uploadQueues)
+        let handles = try await downloadNbm(application: context.application, domain: domain, domainElevation: domainElevation, run: run, variables: variables, maxForecastHour: signature.maxForecastHour, uploadQueues: uploadQueues)
 
         try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: uploadQueues, generateTimeSeries: !signature.skipTimeseries)
         logger.info("Finished in \(start.timeElapsedPretty())")
     }
 
-    func downloadNbm(application: Application, domain: NbmDomain, run: Timestamp, variables: [any NbmVariableDownloadable], maxForecastHour: Int?, uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
+    private func loadElevation(application: Application, domain: NbmDomain) async throws -> [Float] {
+        let file = domain.surfaceElevationFileOm
+        try await Self.downloadElevationIfMissing(domain: domain, destination: file.getFilePath()) { url, path in
+            let curl = Curl(logger: application.logger, client: application.dedicatedHttpClient, deadLineHours: 1, retryError4xx: false)
+            try await curl.download(url: url, toFile: path, bzip2Decode: false, minSize: 1, cacheDirectory: nil)
+            await OmFileSystemManager.instance.publishedFile(at: file.getRelativeFilePathWithData()[...])
+        }
+        guard let elevation = try await OmFileSystemManager.instance.getStaticFile(domain: domain.domainRegistry, variable: .elevation)?.reader.read(),
+              elevation.count == domain.grid.count else {
+            throw Abort(.failedDependency, reason: "Missing or invalid NBM elevation grid at \(file.getFilePath())")
+        }
+        return elevation
+    }
+
+    static func downloadElevationIfMissing(domain: NbmDomain, destination: String, download: (String, String) async throws -> Void) async throws {
+        guard !FileManager.default.fileExists(atPath: destination) else { return }
+        let directory = URL(fileURLWithPath: destination).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = domain.surfaceElevationFileOm.getRelativeFilePathWithData()
+        try await download("https://openmeteo.s3.amazonaws.com/\(path)", destination)
+    }
+
+    func downloadNbm(application: Application, domain: NbmDomain, domainElevation: [Float], run: Timestamp, variables: [any NbmVariableDownloadable], maxForecastHour: Int?, uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
         let logger = application.logger
 
         let deadLineHours: Double = 4
@@ -130,14 +154,6 @@ struct NbmDownload: AsyncCommand {
 
         var grib2d = GribArray2D(nx: domain.grid.nx, ny: domain.grid.ny)
         
-        /// Domain elevation field. Used to correct snowfall amount
-        let domainElevation = await {
-            guard let elevation = try? await domain.getStaticFile(type: .elevation)?.read() else {
-                fatalError("cannot read elevation for domain \(domain)")
-            }
-            return elevation
-        }()
-
         let solarConverter = InstantaneousSolarRadiationConverter<NbmSurfaceVariable>()
         let handles: [GenericVariableHandle] = try await timestamps.enumerated().asyncFlatMap { (i,timestamp) -> [GenericVariableHandle] in
             let forecastHour = (timestamp.timeIntervalSince1970 - run.timeIntervalSince1970) / 3600
