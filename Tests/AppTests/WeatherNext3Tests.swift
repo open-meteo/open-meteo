@@ -21,8 +21,8 @@ import Testing
             #expect(!variable.supportsTimeRange(threeHourly))
         }
 
-        let reader = try await GenericReader<WeatherNext3Domain, Surface>(domain: .surface, position: 0, options: GenericReaderOptions())
-        let output = try await reader.get(variable: precipitation, time: threeHourly.toSettings())
+        let reader = try await GenericReader(domain: WeatherNext3Domain.surface, schema: .weatherNext3Surface, position: 0, options: GenericReaderOptions())
+        let output = try await reader.get(variable: .surface(.precipitation_p90), time: threeHourly.toSettings())
         #expect(output.unit == .millimetre)
         #expect(output.data.count == threeHourly.count && output.data.allSatisfy { $0.isNaN })
     }
@@ -45,7 +45,7 @@ import Testing
     }
 
     @Test func readsStationAndSurfaceStatistics() async throws {
-        let mixer = GenericReaderMixerByVariableName<VariableSchemaUnion<Station, Surface>>(reader: [
+        let mixer = SupplementalReader(reader: [
             SampleReader<Surface>(values: ["wind_speed_10m": 8, "wind_speed_10m_p90": 12]),
             SampleReader<Station>(values: ["temperature_2m_p10": 18, "temperature_2m_p90": 21.075724]),
         ])

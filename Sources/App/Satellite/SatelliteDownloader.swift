@@ -158,33 +158,6 @@ struct SatelliteDownloadCommand: AsyncCommand {
 
 enum SatelliteVariable: String, SingleCaseStringEnumHashable, CaseIterable, GenericVariableMixable, GenericVariable {
     case precipitation_sum
-
-    var storePreviousForecast: Bool {
-        return false
-    }
-
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
-
-    var scalefactor: Float {
-        return 10
-    }
-
-    var interpolation: ReaderInterpolation {
-        return .backwards_sum
-    }
-
-    var unit: SiUnit {
-        switch self {
-        case .precipitation_sum:
-            return .millimetre
-        }
-    }
-
-    var isElevationCorrectable: Bool {
-        return false
-    }
 }
 
 enum SatelliteDomain: String, SingleCaseStringEnumHashable, CaseIterable, GenericDomain {

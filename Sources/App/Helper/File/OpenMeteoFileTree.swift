@@ -116,8 +116,8 @@ extension OpenMeteoFileTree {
         func getFile(for key: Never) -> File? {}
         func setFile(_ file: File?, for key: Never) {}
 
-        typealias Key = String
-        var children = [String: VariableDirectory]()
+        typealias Key = WeatherVariable
+        var children = [WeatherVariable: VariableDirectory]()
         private(set) var staticFiles: StaticFiles?
 
         func child(_ name: String, create: Bool) -> (any OmDirectory<File>)? {
@@ -317,15 +317,15 @@ extension OpenMeteoFileTree {
         var state: File.State
         init(prefix: String) { state = File.State(prefix: prefix) }
 
-        var variables = [String: File]()
+        var variables = [WeatherVariable: File]()
         var meta: File?
 
-        enum FileKey: Hashable { case meta, variable(String) }
+        enum FileKey: Hashable { case meta, variable(WeatherVariable) }
 
         func fileKey(_ name: String) -> FileKey? {
             if name == "meta.json" { return .meta }
             guard name.utf8.count > 3, name.hasSuffix(".om") else { return nil }
-            return .variable(String(name.dropLast(3)))
+            return .variable(WeatherVariable(directoryName: String(name.dropLast(3))))
         }
 
         func getFile(for key: FileKey) -> File? {
@@ -611,8 +611,8 @@ extension DomainRegistry: DirectoryKey {
     }
 }
 
-extension String: DirectoryKey {
-    static func directoryKey(_ name: String, in prefix: String) -> String? { name }
+extension WeatherVariable: DirectoryKey {
+    static func directoryKey(_ name: String, in prefix: String) -> WeatherVariable? { .init(directoryName: name) }
 }
 
 extension Branch {

@@ -6,30 +6,6 @@ import OmFileFormat
  */
 enum ProbabilityVariable: String, SingleCaseStringEnumHashable, CaseIterable, GenericVariable, GenericVariableMixable {
     case precipitation_probability
-
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
-
-    var scalefactor: Float {
-        return 1
-    }
-
-    var interpolation: ReaderInterpolation {
-        return .hermite(bounds: 0...100)
-    }
-
-    var unit: SiUnit {
-        return .percentage
-    }
-
-    var isElevationCorrectable: Bool {
-        return false
-    }
-
-    var storePreviousForecast: Bool {
-        return false
-    }
 }
 
 /**
@@ -37,10 +13,10 @@ enum ProbabilityVariable: String, SingleCaseStringEnumHashable, CaseIterable, Ge
  */
 enum ProbabilityReader {
     /// Read probabilities from GFS ensemble models 0.25° and 0.5°
-    static func makeGfsReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReaderMixerSameVariableType<GenericReader<GfsDomain, ProbabilityVariable>>? {
-        let readers: [GenericReader<GfsDomain, ProbabilityVariable>] = try await [GfsDomain.gfs05_ens, .gfs025_ens].asyncCompactMap { domain in
+    static func makeGfsReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReaderMixerSameVariableType<GenericReader>? {
+        let readers: [GenericReader] = try await [GfsDomain.gfs05_ens, .gfs025_ens].asyncCompactMap { domain in
             do {
-                return try await GenericReader(domain: domain, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+                return try await GenericReader(domain: domain, schema: .probability, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
             } catch ForecastApiError.modelRunUnavailable {
                 return nil
             }
@@ -49,7 +25,7 @@ enum ProbabilityReader {
     }
 
     /// Notes: Does not use ICON-D2, because it has fewer members. It need some kind of mixing
-    static func makeIconReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReaderMixerByVariableName<ProbabilityVariable> {
+    static func makeIconReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> SupplementalReader {
         // EPS ingestion has moved to native storage, independently of the deterministic cutover.
         let domains = try await [
             (IconDomains.iconEps, IconNativeDomains.iconEpsNative),
@@ -64,45 +40,45 @@ enum ProbabilityReader {
         }
         let readers = try await domains.asyncCompactMap { domain in
             do {
-                return try await domain.makeHourlyReader(variableType: ProbabilityVariable.self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+                return try await domain.makeHourlyReader(schema: .probability, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
             } catch ForecastApiError.modelRunUnavailable {
                 return nil
             }
         }
-        return GenericReaderMixerByVariableName(reader: readers)
+        return SupplementalReader(reader: readers)
     }
 
     /// Reader for probabilities based on NCEP NBM
-    static func makeNbmReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReader<NbmDomain, ProbabilityVariable>? {
+    static func makeNbmReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReader? {
         do {
-            return try await GenericReader<NbmDomain, ProbabilityVariable>(domain: .nbm_conus, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+            return try await GenericReader(domain: NbmDomain.nbm_conus, schema: .probability, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         } catch ForecastApiError.modelRunUnavailable {
             return nil
         }
     }
 
     /// Reader for probabilities based on MeteoFrance ARPEGE Europe 0.1°
-//    static func makeMeteoFranceEuropeReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReader<MeteoFranceDomain, ProbabilityVariable>? {
-//        return try await GenericReader<MeteoFranceDomain, ProbabilityVariable>(domain: .arpege_europe_probabilities, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+//    static func makeMeteoFranceEuropeReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReader? {
+//        return try await GenericReader(domain: MeteoFranceDomain.arpege_europe_probabilities, schema: .probability, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
 //    }
 
     /// Reader for probabilities based on AIGEFS
-    static func makeAigefsReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReader<GfsGraphCastDomain, ProbabilityVariable>? {
-        return try await GenericReader<GfsGraphCastDomain, ProbabilityVariable>(domain: .aigfs025, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+    static func makeAigefsReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReader? {
+        return try await GenericReader(domain: GfsGraphCastDomain.aigfs025, schema: .probability, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
     }
 
     /// Reader for probabilities based on BOM ACCESS GLOBAL ENSEMBLE
-    static func makeBomReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReader<BomDomain, ProbabilityVariable> {
-        guard let reader = try await GenericReader<BomDomain, ProbabilityVariable>(domain: .access_global_ensemble, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+    static func makeBomReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReader {
+        guard let reader = try await GenericReader(domain: BomDomain.access_global_ensemble, schema: .probability, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             throw ModelError.domainInitFailed(domain: BomDomain.access_global_ensemble.rawValue)
         }
         return reader
     }
 
     /// Reader for probabilities based on IFS0.25 ensemble
-    static func makeEcmwfReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReader<EcmwfDomain, ProbabilityVariable>? {
+    static func makeEcmwfReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> GenericReader? {
         do {
-            return try await GenericReader<EcmwfDomain, ProbabilityVariable>(domain: .ifs025_ensemble, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+            return try await GenericReader(domain: EcmwfDomain.ifs025_ensemble, schema: .probability, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         } catch ForecastApiError.modelRunUnavailable {
             return nil
         }

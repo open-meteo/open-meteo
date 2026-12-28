@@ -136,6 +136,92 @@ extension VariableAndPreviousDay: FlatBuffersVariable {
             return .init(variable: .temperature, aggregation: .p75, altitude: 2, previousDay: previousDay)
         case .temperature_2m_p90:
             return .init(variable: .temperature, aggregation: .p90, altitude: 2, previousDay: previousDay)
+        case .temperature_250m:
+            return .init(variable: .temperature, altitude: 250, previousDay: previousDay)
+        case .temperature_300m:
+            return .init(variable: .temperature, altitude: 300, previousDay: previousDay)
+        case .wind_direction_125m:
+            return .init(variable: .windDirection, altitude: 125, previousDay: previousDay)
+        case .wind_direction_175m:
+            return .init(variable: .windDirection, altitude: 175, previousDay: previousDay)
+        case .wind_direction_75m:
+            return .init(variable: .windDirection, altitude: 75, previousDay: previousDay)
+        case .wind_speed_125m:
+            return .init(variable: .windSpeed, altitude: 125, previousDay: previousDay)
+        case .wind_speed_175m:
+            return .init(variable: .windSpeed, altitude: 175, previousDay: previousDay)
+        case .wind_speed_75m:
+            return .init(variable: .windSpeed, altitude: 75, previousDay: previousDay)
+        case .wind_u_component_120m:
+            return .init(variable: .windUComponent, altitude: 120, previousDay: previousDay)
+        case .wind_u_component_120m_spread:
+            return .init(variable: .windUComponent, aggregation: .spread, altitude: 120, previousDay: previousDay)
+        case .wind_u_component_140m:
+            return .init(variable: .windUComponent, altitude: 140, previousDay: previousDay)
+        case .wind_u_component_150m:
+            return .init(variable: .windUComponent, altitude: 150, previousDay: previousDay)
+        case .wind_u_component_160m:
+            return .init(variable: .windUComponent, altitude: 160, previousDay: previousDay)
+        case .wind_u_component_170m:
+            return .init(variable: .windUComponent, altitude: 170, previousDay: previousDay)
+        case .wind_u_component_180m:
+            return .init(variable: .windUComponent, altitude: 180, previousDay: previousDay)
+        case .wind_u_component_200m:
+            return .init(variable: .windUComponent, altitude: 200, previousDay: previousDay)
+        case .wind_u_component_20m:
+            return .init(variable: .windUComponent, altitude: 20, previousDay: previousDay)
+        case .wind_u_component_30m:
+            return .init(variable: .windUComponent, altitude: 30, previousDay: previousDay)
+        case .wind_u_component_40m:
+            return .init(variable: .windUComponent, altitude: 40, previousDay: previousDay)
+        case .wind_u_component_40m_spread:
+            return .init(variable: .windUComponent, aggregation: .spread, altitude: 40, previousDay: previousDay)
+        case .wind_u_component_50m:
+            return .init(variable: .windUComponent, altitude: 50, previousDay: previousDay)
+        case .wind_u_component_70m:
+            return .init(variable: .windUComponent, altitude: 70, previousDay: previousDay)
+        case .wind_u_component_80m:
+            return .init(variable: .windUComponent, altitude: 80, previousDay: previousDay)
+        case .wind_u_component_80m_spread:
+            return .init(variable: .windUComponent, aggregation: .spread, altitude: 80, previousDay: previousDay)
+        case .wind_v_component_120m:
+            return .init(variable: .windVComponent, altitude: 120, previousDay: previousDay)
+        case .wind_v_component_120m_spread:
+            return .init(variable: .windVComponent, aggregation: .spread, altitude: 120, previousDay: previousDay)
+        case .wind_v_component_140m:
+            return .init(variable: .windVComponent, altitude: 140, previousDay: previousDay)
+        case .wind_v_component_150m:
+            return .init(variable: .windVComponent, altitude: 150, previousDay: previousDay)
+        case .wind_v_component_160m:
+            return .init(variable: .windVComponent, altitude: 160, previousDay: previousDay)
+        case .wind_v_component_170m:
+            return .init(variable: .windVComponent, altitude: 170, previousDay: previousDay)
+        case .wind_v_component_180m:
+            return .init(variable: .windVComponent, altitude: 180, previousDay: previousDay)
+        case .wind_v_component_200m:
+            return .init(variable: .windVComponent, altitude: 200, previousDay: previousDay)
+        case .wind_v_component_20m:
+            return .init(variable: .windVComponent, altitude: 20, previousDay: previousDay)
+        case .wind_v_component_30m:
+            return .init(variable: .windVComponent, altitude: 30, previousDay: previousDay)
+        case .wind_v_component_40m:
+            return .init(variable: .windVComponent, altitude: 40, previousDay: previousDay)
+        case .wind_v_component_40m_spread:
+            return .init(variable: .windVComponent, aggregation: .spread, altitude: 40, previousDay: previousDay)
+        case .wind_v_component_50m:
+            return .init(variable: .windVComponent, altitude: 50, previousDay: previousDay)
+        case .wind_v_component_70m:
+            return .init(variable: .windVComponent, altitude: 70, previousDay: previousDay)
+        case .wind_v_component_80m:
+            return .init(variable: .windVComponent, altitude: 80, previousDay: previousDay)
+        case .wind_v_component_80m_spread:
+            return .init(variable: .windVComponent, aggregation: .spread, altitude: 80, previousDay: previousDay)
+        case .total_column_integrated_water_vapour_spread:
+            return .init(variable: .totalColumnIntegratedWaterVapour, aggregation: .spread, previousDay: previousDay)
+        case .ocean_u_current, .ocean_v_current, .wave_mean_zero_crossing_period,
+             .snowfall_convective_water_equivalent, .snowfall_water_equivalent_convective:
+            // The SDK has no identifiers for these stored components.
+            return .init(variable: .undefined, previousDay: previousDay)
         case .wind_u_component_10m:
             return .init(variable: .windUComponent, altitude: 10, previousDay: previousDay)
         case .wind_u_component_100m:

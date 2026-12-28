@@ -1,35 +1,22 @@
 import OmTime
 
-/// Keep values from previous timestep. Actori isolated, because of concurrent data conversion
+/// Retain the preceding cumulative grid separately for each stored field and member.
 actor GribDeaverager {
-    var data: [Int: (step: Int, data: [Float])]
-
-    /// Set new value and get previous value out
-    func set<V: Hashable>(variable: V, member: Int, step: Int, data d: [Float]) -> (step: Int, data: [Float])? {
-        var hash = Hasher()
-        hash.combine(variable)
-        hash.combine(member)
-        let key = hash.finalize()
-        let previous = data[key]
-        data[key] = (step, d)
-        return previous
+    enum HistoryKey: Hashable {
+        case stored(WeatherField.StorageKey, member: Int)
+        /// For raw GRIB inputs with a dedicated deaverager per variable and level.
+        case singleSeries
     }
-    
-    /// Get the last step of variable + member
-    func lastStep<V: Hashable>(_ variable: V, _ member: Int) -> Int? {
-        var hash = Hasher()
-        hash.combine(variable)
-        hash.combine(member)
-        let key = hash.finalize()
-        return data[key]?.step
+
+    private(set) var data: [HistoryKey: (step: Int, data: [Float])]
+
+    func lastStep(_ variable: some WeatherFieldProviding, _ member: Int) -> Int? {
+        data[.stored(variable.weatherField.storageKey, member: member)]?.step
     }
 
     /// Release the final cumulative field after its variable/member is complete.
-    func remove<V: Hashable>(variable: V, member: Int) {
-        var hash = Hasher()
-        hash.combine(variable)
-        hash.combine(member)
-        data.removeValue(forKey: hash.finalize())
+    func remove(variable: some WeatherFieldProviding, member: Int) {
+        data.removeValue(forKey: .stored(variable.weatherField.storageKey, member: member))
     }
 
     /// Make a deep copy
@@ -37,12 +24,12 @@ actor GribDeaverager {
         return .init(data: data)
     }
 
-    public init(data: [Int: (step: Int, data: [Float])] = .init()) {
+    init(data: [HistoryKey: (step: Int, data: [Float])] = .init()) {
         self.data = data
     }
     
     /// Returns false if step should be skipped.
-    func deaccumulateIfRequired<V: Hashable>(variable: V, member: Int, stepType: String, stepRange: String, array2d: inout Array2D, nConcurrent: Int = 4) async -> Bool {
+    func deaccumulateIfRequired(variable: some WeatherFieldProviding, member: Int, stepType: String, stepRange: String, array2d: inout Array2D, nConcurrent: Int = 4) async -> Bool {
         if stepType != "accum" && stepType != "avg" { return true }
         guard let (start, end) = stepRange.splitTo2Integer() else { return false }
         return await deaccumulateIfRequired(variable: variable, member: member, stepType: stepType, startStep: start, currentStep: end, array2d: &array2d, nConcurrent: nConcurrent)
@@ -50,12 +37,22 @@ actor GribDeaverager {
 
     /// Numeric intervals must use the same unit for every step of a variable/member stream.
     /// Callers process timesteps for each variable/member in order; only spatial work runs concurrently.
-    func deaccumulateIfRequired<V: Hashable>(variable: V, member: Int, stepType: String, startStep: Int, currentStep: Int, array2d: inout Array2D, nConcurrent: Int = 4) async -> Bool {
+    func deaccumulateIfRequired(variable: some WeatherFieldProviding, member: Int, stepType: String, startStep: Int, currentStep: Int, array2d: inout Array2D, nConcurrent: Int = 4) async -> Bool {
+        return await deaccumulate(key: .stored(variable.weatherField.storageKey, member: member), stepType: stepType, startStep: startStep, currentStep: currentStep, array2d: &array2d, nConcurrent: nConcurrent)
+    }
+
+    func deaccumulateSingleSeries(stepType: String, stepRange: String, grib2d: inout GribArray2D) async -> Bool {
+        if stepType != "accum" && stepType != "avg" { return true }
+        guard let (start, end) = stepRange.splitTo2Integer() else { return false }
+        return await deaccumulate(key: .singleSeries, stepType: stepType, startStep: start, currentStep: end, array2d: &grib2d.array, nConcurrent: 4)
+    }
+
+    private func deaccumulate(key: HistoryKey, stepType: String, startStep: Int, currentStep: Int, array2d: inout Array2D, nConcurrent: Int) async -> Bool {
         precondition(nConcurrent > 0)
         guard stepType == "accum" || stepType == "avg" else { return true }
         guard startStep != currentStep else { return false }
         // Retain the original cumulative field before the output array is modified.
-        let previous = set(variable: variable, member: member, step: currentStep, data: array2d.data)
+        let previous = data.updateValue((currentStep, array2d.data), forKey: key)
         // First timesteps and interval resets do not need deaccumulation.
         guard let previous, previous.step != startStep, currentStep > previous.step else { return true }
         precondition(previous.data.count == array2d.data.count)
@@ -89,7 +86,7 @@ actor GribDeaverager {
     }
 
     /// Returns false if step should be skipped.
-    func deaccumulateIfRequired<V: Hashable>(variable: V, member: Int, stepType: String, stepRange: String, grib2d: inout GribArray2D, nConcurrent: Int = 4) async -> Bool {
+    func deaccumulateIfRequired(variable: some WeatherFieldProviding, member: Int, stepType: String, stepRange: String, grib2d: inout GribArray2D, nConcurrent: Int = 4) async -> Bool {
         return await deaccumulateIfRequired(variable: variable, member: member, stepType: stepType, stepRange: stepRange, array2d: &grib2d.array, nConcurrent: nConcurrent)
     }
 }

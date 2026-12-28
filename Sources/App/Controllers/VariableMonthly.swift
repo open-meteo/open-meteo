@@ -262,19 +262,19 @@ struct SeasonalForecastDeriverMonthly<Reader: GenericReaderProtocol>: GenericDer
     let options: GenericReaderOptions
     
     func getDeriverMap(variable: ForecastVariableMonthly) -> DerivedMapping<Reader.MixingVar>? {
-        if let variable = Reader.variableFromString(variable.rawValue) {
+        if let variable = reader.resolve(.monthly(variable)) {
             return .direct(variable)
         }
         switch variable {
         case .snowfall_mean:
-            guard let v = Reader.variableFromString("snowfall_water_equivalent_mean") else {
+            guard let v = reader.resolve(.monthly(.snowfall_water_equivalent_mean)) else {
                 return nil
             }
             return .one(.raw(v)) { snow, time in
                 return DataAndUnit(snow.data.map{$0 * 0.7}, .centimetre)
             }
         case .snowfall_anomaly:
-            guard let v = Reader.variableFromString("snowfall_water_equivalent_anomaly") else {
+            guard let v = reader.resolve(.monthly(.snowfall_water_equivalent_anomaly)) else {
                 return nil
             }
             return .one(.raw(v)) { snow, time in
@@ -283,8 +283,8 @@ struct SeasonalForecastDeriverMonthly<Reader: GenericReaderProtocol>: GenericDer
         case .snow_depth_mean:
             // water equivalent in millimetre, density in kg/m3
             guard
-                let water = Reader.variableFromString("snow_depth_water_equivalent_mean"),
-                let density = Reader.variableFromString("snow_density_mean")
+                let water = reader.resolve(.monthly(.snow_depth_water_equivalent_mean)),
+                let density = reader.resolve(.monthly(.snow_density_mean))
             else {
                 return nil
             }
@@ -293,8 +293,8 @@ struct SeasonalForecastDeriverMonthly<Reader: GenericReaderProtocol>: GenericDer
             }
         case .snow_depth_anomaly:
             guard
-                let water = Reader.variableFromString("snow_depth_water_equivalent_anomaly"),
-                let density = Reader.variableFromString("snow_density_mean")
+                let water = reader.resolve(.monthly(.snow_depth_water_equivalent_anomaly)),
+                let density = reader.resolve(.monthly(.snow_density_mean))
             else {
                 return nil
             }

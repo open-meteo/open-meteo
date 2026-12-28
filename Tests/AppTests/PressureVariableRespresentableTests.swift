@@ -3,6 +3,164 @@ import Foundation
 import Testing
 
 @Suite struct PressureVariableRespresentableTests {
+    @Test func publicStoredFields() throws {
+        for name in ["wind_u_component_70m", "wind_v_component_120m_spread", "temperature_250m",
+                     "wind_speed_125m", "wave_mean_zero_crossing_period", "ocean_u_current",
+                     "snowfall_water_equivalent_convective", "total_column_integrated_water_vapour_spread"] {
+            let field = try #require(ForecastSurfaceVariable(rawValue: name))
+            #expect(ForecastVariable(rawValue: name)?.weatherVariable == .surface(field))
+            #expect(WeatherVariable(directoryName: name) == .surface(field))
+        }
+        let spread = VariableAndPreviousDay(.wind_v_component_120m_spread, 2).getFlatBuffersMeta()
+        #expect(spread.variable == .windVComponent && spread.aggregation == .spread)
+        #expect(spread.altitude == 120 && spread.previousDay == 2)
+        #expect(ForecastVariable(rawValue: "legacy_shortwave_radiation") == nil)
+        #expect(DwdIconEpsGlobalVariable.fromWeather(.legacyShortwaveRadiation) == .legacy_shortwave_radiation)
+    }
+
+    @Test func pressureStorageUnits() throws {
+        let key = WeatherVariable.surface(.pressure_msl)
+        let ifs = try #require(ReaderSchema.ecmwfIfs.field(key)).metadata(for: .ecmwf_ifs025)
+        let ecdps = try #require(ReaderSchema.ecmwfEcdpsIfs.field(key)).metadata(for: .ecmwf_ifs)
+        #expect(ifs.unit == .hectopascal)
+        #expect(ifs.scalefactor == 10)
+        #expect(ecdps.unit == .pascal)
+        #expect(ecdps.scalefactor == 0.1)
+        let pressure = ecdps.scale(data: [101325, .nan], modelElevation: 0, targetElevation: 100)
+        #expect(pressure.unit == .hectopascal)
+        #expect(pressure.data[0] == 1013.25)
+        #expect(pressure.data[1].isNaN)
+    }
+
+    @Test func satelliteRadiationGaps() {
+        let shortwave = DwdSisVariable.shortwave_radiation.weatherField
+        let direct = DwdSisVariable.direct_radiation.weatherField
+        guard case .solar_backwards_missing_not_averaged = shortwave.metadata(for: .noaa_goes19).interpolation,
+              case .solar_backwards_missing_not_averaged = shortwave.metadata(for: .jma_jaxa_mtg_fci_10min).interpolation,
+              case .solar_direct_backwards_missing_not_averaged = direct.metadata(for: .eumetsat_sarah3_30min).interpolation,
+              case .solar_backwards_averaged = shortwave.metadata(for: .ecmwf_ifs025).interpolation,
+              case .solar_direct_backwards_averaged = direct.metadata(for: .ecmwf_ifs025).interpolation else {
+            Issue.record("Satellite gaps and forecast accumulation require different interpolation")
+            return
+        }
+    }
+
+    @Test func intervalFields() throws {
+        let start = Timestamp(2026, 1, 1)
+        let hourly = TimerangeDt(start: start, nTime: 3, dtSeconds: 3600)
+        let combined = TimerangeDt(start: start.add(hours: 2), nTime: 1, dtSeconds: 10800)
+        let gust = try #require(WeatherVariable.surface(.wind_gusts_10m).metadata)
+        #expect([Float(5), 20, 8].aggregate(type: gust.interpolation, timeOld: hourly, timeNew: combined) == [20])
+        for key in [WeatherVariable.surface(.sunshine_duration), .daily(.sunshine_duration)] {
+            let duration = try #require(key.metadata)
+            #expect([Float(600), 1200, 0].aggregate(type: duration.interpolation, timeOld: hourly, timeNew: combined) == [1800])
+        }
+        for key in [WeatherVariable.surface(.temperature_2m_min), .surface(.temperature_2m_max),
+                    .daily(.temperature_2m_min), .daily(.temperature_2m_max)] {
+            let temperature = try #require(key.metadata)
+            guard case .backwards = temperature.interpolation else {
+                Issue.record("Expected interval extrema for \(key)")
+                continue
+            }
+        }
+    }
+
+    @Test func domainStorageConventions() {
+        let omega = JmaPressureVariable(variable: .vertical_velocity, level: 400).weatherField
+        for domain in [DomainRegistry.jma_gsm, .jma_msm_upper_level] {
+            let metadata = omega.metadata(for: domain)
+            #expect(metadata.unit == .undefined)
+            #expect(metadata.scalefactor == 12.5)
+        }
+        #expect(omega.metadata(for: .ecmwf_ifs025).unit == .metrePerSecondNotUnitConverted)
+
+        let pm10 = NcepRrfsSurfaceVariable.pm10.weatherField
+        guard case .backwards = pm10.metadata(for: .ncep_rrfs_conus).interpolation,
+              case .backwards = pm10.metadata(for: .ncep_rrfs_north_america).interpolation,
+              case .hermite = pm10.metadata(for: .cams_global).interpolation else {
+            Issue.record("Only RRFS PM10 uses preceding-hour averages")
+            return
+        }
+    }
+
+    @Test func storageOverrides() throws {
+        let rain = MeteoFranceDownload.MfVariablePrecipTemporary.tirf
+        #expect(rain.omFileName.file == "tirf")
+        guard case .backwards_sum = rain.interpolation else {
+            Issue.record("Temporary rainfall must accumulate over the interval")
+            return
+        }
+        let height = WeatherVariable.height(.temperature, aboveGround: 70)
+        #expect(height.metadata?.scalefactor == 20)
+        #expect(UkmoHeightVariable(variable: .wind_speed, level: 300).storePreviousForecast)
+        #expect(!UkmoHeightVariable(variable: .wind_speed, level: 350).storePreviousForecast)
+        #expect(CamsVariable.pm10.omCompression == .pfor_delta2d)
+
+        let mean = EcmwfVariable.temperature_2m.weatherField
+        let spread = try #require(ReaderSchema.ecmwfIfsOrSpread.field(.surface(.temperature_2m_spread)))
+        #expect(mean.storageKey != spread.storageKey)
+        #expect(mean.ensemble(isSpread: true).storageKey == spread.storageKey)
+        #expect(spread.omFileName.file == "temperature_2m_spread")
+        #expect(spread.unit == .kelvin)
+        #expect(!spread.isElevationCorrectable)
+        #expect(spread.storePreviousForecast)
+    }
+
+    @Test func typedModelSchemas() throws {
+        let pressure = WeatherVariable.pressure(.temperature, hPa: 850, isSpread: true)
+        #expect(EcmwfIfsVariable.fromWeather(pressure) == nil)
+        let spread = try #require(VariableOrSpread<EcmwfIfsVariable>.fromWeather(pressure))
+        #expect(spread.variable == .temperature_850hPa && spread.isSpread)
+        #expect(spread.unit == .kelvin)
+        #expect(WeatherNextVariable.fromWeather(.specificHumidity(hPa: 850))?.rawValue == "specific_humidity_850hPa")
+        #expect(MeteoSwissVariable.fromWeather(.pressureAtHeight(aboveGround: 100))?.rawValue == "pressure_100m")
+        #expect(Gfs025Variable.fromWeather(.pressure(.cloud_cover, hPa: 70)) == nil)
+        #expect(Gfs025Variable.fromWeather(.pressure(.temperature, hPa: 70))?.rawValue == "temperature_70hPa")
+        #expect(UkmoVariable.fromWeather(.surface(.wind_speed_75m))?.rawValue == "wind_speed_75m")
+        #expect(UkmoVariable.fromWeather(.height(.wind_speed, aboveGround: 76)) == nil)
+        #expect(EcmwfIfsVariable.fromWeather(.surface(.wind_speed_10m)) == nil)
+        #expect(EcmwfIfsVariable.fromWeather(.surface(.wind_u_component_10m)) == .wind_u_component_10m)
+    }
+
+    @Test func downloadSchemasResolveTypedFieldsOnly() {
+        #expect(Gfs013DownloadSurfaceVariable.fromWeather(.frozenPrecipitationPercent) == .frozen_precipitation_percent)
+        #expect(Gfs013DownloadSurfaceVariable.fromWeather(.other("temperature_2m")) == nil)
+        #expect(NbmPressureVariable.fromWeather(.pressure(.wind_u_component, hPa: 850)) == NbmPressureVariable(variable: .wind_u_component, level: 850))
+        #expect(NbmPressureVariable.fromWeather(.pressure(.temperature, hPa: 850, isSpread: true)) == nil)
+        #expect(EcmwfSeasVariableUpperLevel.fromWeather(.height(.temperature, aboveGround: 310)) == .temperature_310m)
+        #expect(EcmwfSeasVariableUpperLevel.fromWeather(.height(.temperature, aboveGround: 311)) == nil)
+        #expect(EcmwfSeasVariableUpperLevel.fromWeather(.pressure(.temperature, hPa: 500)) == .temperature_500hPa)
+        #expect(SatelliteVariable.fromWeather(.daily(.precipitation_sum)) == .precipitation_sum)
+        #expect(NcepRrfsAuxiliaryVariable.fromWeather(.surface(.shortwave_radiation_instant)) == .shortwave_radiation_instant)
+        #expect(MeteoFranceDownload.MfVariablePrecipTemporary.fromWeather(.temporarySnow) == .tsnowp)
+    }
+
+    @Test func inventoryKeysPreserveFileIdentity() {
+        let files: [WeatherVariable: String] = [
+            .surface(.temperature_2m): "temperature_2m",
+            .surface(.temperature_2m, previousDay: 3): "temperature_2m_previous_day3",
+            .pressure(.temperature, hPa: 850): "temperature_850hPa",
+            .pressure(.temperature, hPa: 850, isSpread: true): "temperature_850hPa_spread",
+            .height(.temperature, aboveGround: 376): "temperature_376m",
+            .riverDischarge(member: 0): "river_discharge",
+            .riverDischarge(member: 7): "river_discharge_member07",
+            .other("river_discharge_member7"): "river_discharge_member7",
+            .other("temperature_0850hPa"): "temperature_0850hPa",
+            .other("temperature_850hPa_extra"): "temperature_850hPa_extra",
+            .other("unknown_field"): "unknown_field"
+        ]
+        for (key, name) in files {
+            #expect(files[WeatherVariable(directoryName: name)] == name)
+            #expect(key.rawValue == name)
+        }
+        #expect(WeatherVariable.daily(.river_discharge).storageKey.directory(ensembleMember: 7, previousDay: 0) == .riverDischarge(member: 7))
+        #expect(WeatherVariable.surface(.temperature_2m).directory(ensembleMember: 0, previousDay: 3) == .surface(.temperature_2m, previousDay: 3))
+        #expect(WeatherVariable.daily(.temperature_2m_max).storageKey == .surface(.temperature_2m_max))
+        #expect(WeatherVariable.monthly(.snow_depth_mean).storageKey == .daily(.snow_depth_mean))
+        #expect(WeatherVariable.legacyShortwaveRadiation.storageKey == .surface(.diffuse_radiation))
+    }
+
+
     /// Every pressure level type round-trips through `rawValue`, and parsed values compare and hash equal to constructed ones.
     @Test func pressureVariablesRoundTrip() {
         let levels = [-5, 0, 10, 850, 1000]

@@ -100,41 +100,30 @@ extension GenericDomain {
 /**
  Generic variable for the reader implementation
  */
-protocol GenericVariable: GenericVariableMixable, Sendable, Hashable {
-    /// The filename of the variable. Typically just `temperature_2m`. Level is used to store mutliple levels or ensemble members in one file
-    /// NOTE: `level` has been replaced with `ensembleMemberLevel` in settings
-    var omFileName: (file: String, level: Int) { get }
-
-    /// The scalefactor to compress data
-    var scalefactor: Float { get }
-
-    /// Compression used to store this variable. 16-bit integers by default, which can hold values up to `32766 / scalefactor`.
-    /// Larger values are read back as NaN. Variables that can exceed this limit must use `.pfor_delta2d` (32-bit integers).
-    var omCompression: OmCompressionType { get }
-
-    /// Kind of interpolation for this variable. Used to interpolate from 1 to 3 hours
-    var interpolation: ReaderInterpolation { get }
-
-    /// Whether the reader can produce this variable at the requested time resolution.
-    func supportsTimeRange(_ time: TimerangeDt) -> Bool
-
-    /// SI unit of this variable
-    var unit: SiUnit { get }
-
-    /// If true, temperature will be corrected by 0.65°K per 100 m
-    var isElevationCorrectable: Bool { get }
-
-    /// If true, forecasts from the previous model runs will be preserved
-    var storePreviousForecast: Bool { get }
+protocol GenericVariable: GenericVariableMixable, WeatherFieldProviding, Hashable {
+    /// Resolve a stored dependency against this particular model schema.
+    static func fromWeather(_ variable: WeatherVariable) -> Self?
 }
 
-extension GenericVariable {
-    var omCompression: OmCompressionType { .pfor_delta2d_int16 }
-
-    func supportsTimeRange(_ time: TimerangeDt) -> Bool { true }
+protocol WeatherFieldProviding: Sendable {
+    var weatherField: WeatherField { get }
 }
 
-enum ReaderInterpolation {
+extension WeatherFieldProviding {
+    var omFileName: (file: String, level: Int) { weatherField.omFileName }
+    var scalefactor: Float { weatherField.metadata.scalefactor }
+    var omCompression: OmCompressionType { weatherField.metadata.omCompression }
+    var interpolation: ReaderInterpolation { weatherField.metadata.interpolation }
+    var unit: SiUnit { weatherField.metadata.unit }
+    var isElevationCorrectable: Bool { weatherField.metadata.isElevationCorrectable }
+    var storePreviousForecast: Bool { weatherField.metadata.storePreviousForecast }
+    func supportsTimeRange(_ time: TimerangeDt) -> Bool {
+        let field = weatherField
+        return field.supportsTimeRange(time, interpolation: field.metadata.interpolation)
+    }
+}
+
+enum ReaderInterpolation: Sendable {
     /// Simple linear interpolation
     case linear
 

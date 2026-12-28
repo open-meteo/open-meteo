@@ -16,9 +16,9 @@ import Vapor
         let options = try options(run: run)
         await #expect {
             if byCoordinates {
-                _ = try await GenericReader<RunFixtureDomain, GemVariable>(domain: domain, lat: 45, lon: -75, elevation: 100, mode: .nearest, options: options)
+                _ = try await GenericReader(domain: domain, schema: .gem, lat: 45, lon: -75, elevation: 100, mode: .nearest, options: options)
             } else {
-                _ = try await GenericReader<RunFixtureDomain, GemVariable>(domain: domain, position: 0, options: options)
+                _ = try await GenericReader(domain: domain, schema: .gem, position: 0, options: options)
             }
         } throws: { error in
             guard case ForecastApiError.modelRunUnavailable(let model, let timestamp) = error else { return false }
@@ -29,7 +29,7 @@ import Vapor
     @Test func ordinaryReaderDoesNotRequireRunMetadata() async throws {
         // Any metadata lookup throws, proving that readers without a run skip it.
         let domain = RunFixtureDomain(availability: .failure)
-        let reader = try await GenericReader<RunFixtureDomain, GemVariable>(domain: domain, position: 0, options: options())
+        let reader = try await GenericReader(domain: domain, schema: .gem, position: 0, options: options())
         #expect(reader.run == nil)
         #expect(reader.modelLat == 45)
         #expect(reader.modelLon == -75)
@@ -38,7 +38,7 @@ import Vapor
     @Test(arguments: [900, 3600, 10800])
     func marineHourlyMeansAreCentredAtHalfPastTheHour(dt: Int) async throws {
         let domain = RunFixtureDomain(domainRegistry: .meteofrance_currents)
-        let reader = try await GenericReader<RunFixtureDomain, MfCurrentVariable>(domain: domain, position: 0, options: options())
+        let reader = try await GenericReader(domain: domain, schema: .mfCurrent, position: 0, options: options())
         let midnight = Timestamp(2026, 1, 1)
         let time = TimerangeDt(start: midnight, nTime: 10800 / dt + 1, dtSeconds: dt)
         let times = try #require(reader.marineInterpolationTimes(time))
@@ -52,14 +52,14 @@ import Vapor
     }
 
     @Test func outsideGridStillReturnsNilWithoutRun() async throws {
-        let reader = try await GenericReader<RunFixtureDomain, GemVariable>(domain: .init(availability: .failure), lat: -80, lon: 100, elevation: 0, mode: .nearest, options: options())
+        let reader = try await GenericReader(domain: RunFixtureDomain.init(availability: .failure), schema: .gem, lat: -80, lon: 100, elevation: 0, mode: .nearest, options: options())
         #expect(reader == nil)
     }
 
     @Test func readerPriorityWithinAndAcrossSourceGroups() async throws {
         let sources: [MultiDomains.DomainReaderMapping.Source] = [Float(44.75), 44.875, 45, 45.125].map { latitude in
             let grid = RegularGrid(nx: 1, ny: 1, latMin: latitude, lonMin: -75, dx: 1, dy: 1)
-            return .domain(RunFixtureDomain(grid: grid), GemVariable.self)
+            return .domain(RunFixtureDomain(grid: grid), .gem)
         }
         let mapping = MultiDomains.DomainReaderMapping(primary: [sources[2], sources[3]], secondary: [sources[0], sources[1]])
         let result = try await mapping.getReaders(lat: 45, lon: -75, elevation: .nan, mode: .nearest, options: options())
@@ -71,8 +71,8 @@ import Vapor
     @Test(arguments: [true, false], [true, false])
     func primaryCoverageFlagControlsSecondaryFallback(localCoverage: Bool, requirePrimaryCoverage: Bool) async throws {
         let mapping = MultiDomains.DomainReaderMapping(
-            primary: [.domain(RunFixtureDomain(grid: grid(coversLocation: localCoverage)), GemVariable.self)],
-            secondary: [.domain(RunFixtureDomain(), GemVariable.self)],
+            primary: [.domain(RunFixtureDomain(grid: grid(coversLocation: localCoverage)), .gem)],
+            secondary: [.domain(RunFixtureDomain(), .gem)],
             requirePrimaryCoverage: requirePrimaryCoverage
         )
         let result = try await mapping.getReaders(lat: 45, lon: -75, elevation: .nan, mode: .nearest, options: options())
@@ -83,7 +83,7 @@ import Vapor
     @Test(arguments: [true, false])
     func singleWithPrecipitationProbabilityRequiresPrimaryCoverage(localCoverage: Bool) async throws {
         let mapping = MultiDomains.DomainReaderMapping.singleWithPrecipitationProbability(
-            RunFixtureDomain(grid: grid(coversLocation: localCoverage)), GemVariable.self, precipitationProb: RunFixtureDomain()
+            RunFixtureDomain(grid: grid(coversLocation: localCoverage)), .gem, precipitationProb: RunFixtureDomain()
         )
         let result = try await mapping.getReaders(lat: 45, lon: -75, elevation: .nan, mode: .nearest, options: options())
         if localCoverage {
@@ -102,8 +102,8 @@ import Vapor
     @Test(arguments: [true, false])
     func explicitRunAlsoRespectsPrimaryCoverage(requirePrimaryCoverage: Bool) async throws {
         let mapping = MultiDomains.DomainReaderMapping(
-            primary: [.domain(RunFixtureDomain(grid: grid(coversLocation: false), availability: .available(run.toTimestamp())), GemVariable.self)],
-            secondary: [.domain(RunFixtureDomain(availability: .available(run.toTimestamp())), GemVariable.self)],
+            primary: [.domain(RunFixtureDomain(grid: grid(coversLocation: false), availability: .available(run.toTimestamp())), .gem)],
+            secondary: [.domain(RunFixtureDomain(availability: .available(run.toTimestamp())), .gem)],
             requirePrimaryCoverage: requirePrimaryCoverage
         )
         let result = try await mapping.getReaders(lat: 45, lon: -75, elevation: .nan, mode: .nearest, options: options(run: run))
@@ -113,8 +113,8 @@ import Vapor
     @Test func readerRetainsValidatedRun() async throws {
         let domain = RunFixtureDomain(availability: .available(run.toTimestamp()))
         var options = try options(run: run)
-        let positioned = try await GenericReader<RunFixtureDomain, GemVariable>(domain: domain, position: 0, options: options)
-        let located = try #require(await GenericReader<RunFixtureDomain, GemVariable>(domain: domain, lat: 45, lon: -75, elevation: .nan, mode: .nearest, options: options))
+        let positioned = try await GenericReader(domain: domain, schema: .gem, position: 0, options: options)
+        let located = try #require(await GenericReader(domain: domain, schema: .gem, lat: 45, lon: -75, elevation: .nan, mode: .nearest, options: options))
         options.run = nil
         #expect(positioned.run == run)
         #expect(located.run == run)
@@ -125,7 +125,7 @@ import Vapor
         let old = RunFixtureDomain(availability: oldAvailable ? .available(run.toTimestamp()) : .missing)
         let new = RunFixtureDomain(domainRegistry: .cmc_gem_rdps_10km, availability: newAvailable ? .available(run.toTimestamp()) : .missing)
         let mapping = MultiDomains.DomainReaderMapping(
-            primary: [.mixedBeforeDerivation(MultiDomains.SameVariableReaderGroup(domains: [old, new], variableType: GemVariable.self, derivationDomain: new))],
+            primary: [.mixedBeforeDerivation(MultiDomains.SameVariableReaderGroup(domains: [old, new], schema: .gem, derivationDomain: new))],
             requirePrimaryCoverage: true
         )
         if oldAvailable || newAvailable {
@@ -145,7 +145,7 @@ import Vapor
     func secondaryRunDoesNotDetermineAvailability(primaryAvailable: Bool, secondaryAvailable: Bool) async throws {
         let primary = RunFixtureDomain(availability: primaryAvailable ? .available(run.toTimestamp()) : .missing)
         let secondary = RunFixtureDomain(domainRegistry: .cmc_gem_geps, availability: secondaryAvailable ? .available(run.toTimestamp()) : .missing)
-        let mapping = MultiDomains.DomainReaderMapping.singleWithPrecipitationProbability(primary, GemVariable.self, precipitationProb: secondary)
+        let mapping = MultiDomains.DomainReaderMapping.singleWithPrecipitationProbability(primary, .gem, precipitationProb: secondary)
         if primaryAvailable {
             let result = try await mapping.getReaders(lat: 45, lon: -75, elevation: 100, mode: .nearest, options: options(run: run))
             #expect(result?.hourly != nil)
@@ -163,7 +163,7 @@ import Vapor
         let old = RunFixtureDomain(availability: .available(run.toTimestamp()))
         let new = RunFixtureDomain(domainRegistry: .cmc_gem_rdps_10km, availability: .missing)
         let mapping = MultiDomains.DomainReaderMapping(
-            primary: [.mixedBeforeDerivation(MultiDomains.SameVariableReaderGroup(domains: [old, new], variableType: GemVariable.self, derivationDomain: new))],
+            primary: [.mixedBeforeDerivation(MultiDomains.SameVariableReaderGroup(domains: [old, new], schema: .gem, derivationDomain: new))],
             requirePrimaryCoverage: true
         )
         let result = try await mapping.getReaders(lat: -80, lon: 100, elevation: 0, mode: .nearest, options: options(run: run))
@@ -174,7 +174,7 @@ import Vapor
     func metadataErrorsAreNotSuppressed(secondaryFails: Bool) async throws {
         let primary = RunFixtureDomain(availability: secondaryFails ? .available(run.toTimestamp()) : .failure)
         let secondary = RunFixtureDomain(domainRegistry: .cmc_gem_geps, availability: secondaryFails ? .failure : .available(run.toTimestamp()))
-        let mapping = MultiDomains.DomainReaderMapping.singleWithPrecipitationProbability(primary, GemVariable.self, precipitationProb: secondary)
+        let mapping = MultiDomains.DomainReaderMapping.singleWithPrecipitationProbability(primary, .gem, precipitationProb: secondary)
         await #expect(throws: DecodingError.self) {
             _ = try await mapping.getReaders(lat: 45, lon: -75, elevation: 100, mode: .nearest, options: options(run: run))
         }
@@ -186,8 +186,8 @@ import Vapor
         let new = RunFixtureDomain(domainRegistry: .cmc_gem_rdps_10km, availability: newAvailable ? .available(run.toTimestamp()) : .missing)
         let mapping = MultiDomains.DomainReaderMapping(
             primary: [
-                .domain(old, GemVariable.self),
-                .mixedBeforeDerivation(MultiDomains.SameVariableReaderGroup(domains: [new], variableType: GemVariable.self, derivationDomain: new))
+                .domain(old, .gem),
+                .mixedBeforeDerivation(MultiDomains.SameVariableReaderGroup(domains: [new], schema: .gem, derivationDomain: new))
             ],
             gridForBoundingBoxRequests: old,
             prefetchAllReaders: true, smoothTransitions: false
@@ -213,11 +213,11 @@ import Vapor
             grid: RegularGrid(nx: 1, ny: 1, latMin: 45.01, lonMin: -74.98, dx: 1, dy: 1)
         )
         let group: any MultiDomains.RawReaderGroupProtocol = mixedSchemas
-            ? MultiDomains.SupplementalReaderGroup(primary: (native, GemVariable.self), supplemental: (output, GemVariable.self))
-            : MultiDomains.SameVariableReaderGroup(domains: [native], variableType: GemVariable.self, derivationDomain: native)
+            ? MultiDomains.SupplementalReaderGroup(primary: (native, .gem), supplemental: (output, .gem))
+            : MultiDomains.SameVariableReaderGroup(domains: [native], schema: .gem, derivationDomain: native)
         let mapping = MultiDomains.DomainReaderMapping(
             primary: [
-                .domain(output, GemVariable.self),
+                .domain(output, .gem),
                 .mixedBeforeDerivation(group)
             ], 
             gridForBoundingBoxRequests: output
@@ -226,8 +226,8 @@ import Vapor
             let result = try await MultiDomains.dwd_icon_d2.getReaders(gridpoint: position, mapping: mapping, options: options())
             let hourly = try #require(result.hourly)
             let expected = output.grid.getCoordinates(gridpoint: position)
-            let remapped = try await GenericReader<RunFixtureDomain, GemVariable>(
-                domain: native, position: 0, modelCoordinates: expected, elevation: 500, options: options()
+            let remapped = try await GenericReader(
+                domain: native, schema: .gem, position: 0, modelCoordinates: expected, elevation: 500, options: options()
             )
             #expect(remapped.targetElevation == 500)
             #expect(remapped.modelLat == expected.latitude)

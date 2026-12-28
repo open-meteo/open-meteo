@@ -17,7 +17,9 @@ package struct ForecastBenchmarkQuery: Sendable {
         case daily = "Forecast.daily"
         case dni15min = "Forecast.dni15min"
         case sameChunk = "Reader.concurrentSameChunk"
+        case resolveFields = "Reader.resolveFields"
         case splitter = "OmFileSplitter.read"
+        case typedLookup = "Filesystem.typedLookup"
         case cachedLookup = "Filesystem.cachedLookup"
         case uncachedLookup = "Filesystem.uncachedLookup"
         case remoteUncachedLookup = "Filesystem.remoteUncachedLookup"
@@ -77,6 +79,9 @@ package struct ForecastBenchmarkQuery: Sendable {
         } else {
             time = TimerangeDt(start: Self.start, nTime: 7 * 24, dtSeconds: 3600).toSettings()
         }
+        if workload == .resolveFields {
+            names = ["temperature_2m", "cloud_cover", "temperature_850hPa", "temperature_310m"]
+        }
         if workload == .derived {
             names += ["wind_speed_10m", "wind_direction_10m", "apparent_temperature", "wet_bulb_temperature_2m", "vapour_pressure_deficit"]
         }
@@ -103,6 +108,9 @@ package struct ForecastBenchmarkQuery: Sendable {
         }
         remote = nil
         switch workload {
+        case .typedLookup:
+            try await typedLookup()
+            return
         case .cachedLookup, .uncachedLookup:
             try await localLookup()
             return
@@ -152,6 +160,9 @@ package struct ForecastBenchmarkQuery: Sendable {
             guard series.count == 32, series.allSatisfy({ $0 == [12, 10, 13, 17, 21, 23, 19, 15] }) else {
                 throw Failure.incompleteForecast(workload)
             }
+            return
+        case .resolveFields:
+            guard resolveFields() == 5 else { throw Failure.incompleteForecast(workload) }
             return
         case .splitter:
             let values = try await readChunks()
@@ -249,6 +260,10 @@ package struct ForecastBenchmarkQuery: Sendable {
         let files = try await manager.localFiles(domain: .ecmwf_ifs025, variable: variable)
         let dimensions = try await files?.chunk(1500)?.with(in: manager) { (file: OmFileLocalRemoteOmReader) in file.reader.getDimensionsCount() }
         guard dimensions == 3 else { throw Failure.missingData(variable.directoryName) }
+    }
+
+    package func typedLookup() async throws {
+        try await Self.lookup(.surface(.temperature_2m))
     }
 
     package func localLookup() async throws {
@@ -360,8 +375,20 @@ package struct ForecastBenchmarkQuery: Sendable {
         return BestMatchReaders(result: result)
     }
 
+    /// Four runtime keys across three schemas, with both hits and misses.
+    package func resolveFields() -> Int {
+        var hits = 0
+        for variable in variables {
+            let key = variable.weatherVariable
+            if Gfs013DownloadSurfaceVariable.fromWeather(key) != nil { hits += 1 }
+            if NbmPressureVariable.fromWeather(key) != nil { hits += 1 }
+            if EcmwfSeasVariableUpperLevel.fromWeather(key) != nil { hits += 1 }
+        }
+        return hits
+    }
+
     package func readChunks() async throws -> [Float] {
-        try await splitter.read(variable: EcmwfIfsVariable.temperature_2m, location: gridpoint..<gridpoint + 1, level: 0, time: nativeTime)
+        try await splitter.read(variable: .surface(.temperature_2m), interpolation: EcmwfIfsVariable.temperature_2m.interpolation, location: gridpoint..<gridpoint + 1, level: 0, time: nativeTime)
     }
 
     package func readLocations() async throws -> [[[Float]]] {
@@ -375,10 +402,10 @@ package struct ForecastBenchmarkQuery: Sendable {
     package func readConcurrentSameChunk() async throws -> [[Float]] {
         // Each task owns its reader. All 32 hit the same file and compressed chunk.
         try await (0..<32).mapConcurrent(nConcurrent: 32) { _ in
-            let reader = try await GenericReader<EcmwfDomain, EcmwfIfsVariable>(
-                domain: .ifs025, position: gridpoint, options: GenericReaderOptions()
+            let reader = try await GenericReader(
+                domain: EcmwfDomain.ifs025, schema: .ecmwfIfs, position: gridpoint, options: GenericReaderOptions()
             )
-            return try await reader.get(variable: .temperature_2m, time: Self.singleDay).data
+            return try await reader.get(variable: .surface(.temperature_2m), time: Self.singleDay).data
         }
     }
 

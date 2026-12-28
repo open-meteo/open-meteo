@@ -14,12 +14,21 @@ protocol GenericReaderMixerRaw: GenericReaderProtocol {
 struct GenericReaderMixerSameVariableType<Reader: GenericReaderProtocol>: GenericReaderMixerRaw, GenericReaderProtocol {
     typealias MixingVar = Reader.MixingVar
 
+    func resolve(_ variable: WeatherVariable) -> MixingVar? {
+        reader.last?.resolve(variable)
+    }
+
     let reader: [Reader]
 }
 
-/// Mixes raw readers with different explicit variable schemas by their common raw names.
-struct GenericReaderMixerByVariableName<Variable: GenericVariable>: GenericReaderProtocol {
-    typealias MixingVar = Variable
+/// Resolve each typed dependency against the available sources before mixing.
+struct SupplementalReader: GenericReaderProtocol {
+    func resolve(_ variable: WeatherVariable) -> WeatherVariable? {
+        for source in reader.reversed() where source.resolve(variable) != nil {
+            return variable
+        }
+        return nil
+    }
 
     /// Lowest to highest priority.
     let reader: [any GenericReaderProtocol]
@@ -40,16 +49,16 @@ struct GenericReaderMixerByVariableName<Variable: GenericVariable>: GenericReade
         }
     }
 
-    func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {
+    func prefetchData(variable: WeatherVariable, time: TimerangeDtAndSettings) async throws {
         for reader in reader {
-            _ = try await reader.prefetchData(mixed: variable.rawValue, time: time)
+            _ = try await reader.prefetchData(mixed: variable, time: time)
         }
     }
 
-    func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+    func get(variable: WeatherVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
         var result: DataAndUnit?
         for reader in reader.reversed() {
-            guard let value = try await reader.get(mixed: variable.rawValue, time: time) else {
+            guard let value = try await reader.get(mixed: variable, time: time) else {
                 continue
             }
             result = result?.combined(withLowerPriority: value) ?? value
@@ -57,7 +66,8 @@ struct GenericReaderMixerByVariableName<Variable: GenericVariable>: GenericReade
                 break
             }
         }
-        return result ?? DataAndUnit(Array(repeating: .nan, count: time.time.count), variable.unit)
+        guard let result else { throw ForecastApiError.noDataAvailableForThisLocation }
+        return result
     }
 }
 

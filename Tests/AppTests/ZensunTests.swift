@@ -436,12 +436,12 @@ import Testing
         #expect(arraysEqual(weak.mean(by: 4), [0.6184123, 83.7237, 184], accuracy: 0.001))
 
         var satellite: [Float] = [1, 4, 11, 24, .nan, .nan, .nan, 110, 137, 167, 199, 232]
-        satellite.interpolateInplace(type: DwdSisVariable.direct_radiation.interpolation, time: fine, grid: grid, locationRange: 0..<1)
+        satellite.interpolateInplace(type: DwdSisVariable.direct_radiation.weatherField.metadata(for: .dwd_sis_europe_africa_v4).interpolation, time: fine, grid: grid, locationRange: 0..<1)
         #expect(arraysEqual(satellite, [1.0, 4.0, 11.0, 24.0, 39.82869, 59.498913, 82.920525, 110.0, 137.0, 167.0, 199.0, 232.0], accuracy: 0.01))
 
         // Only the two scans bracketing the gap contribute, even at the series edges.
         var isolated: [Float] = [.nan, .nan, .nan, 24, .nan, .nan, .nan, 110, .nan, .nan, .nan, .nan]
-        isolated.interpolateInplace(type: DwdSisVariable.direct_radiation.interpolation, time: fine, grid: grid, locationRange: 0..<1)
+        isolated.interpolateInplace(type: DwdSisVariable.direct_radiation.weatherField.metadata(for: .dwd_sis_europe_africa_v4).interpolation, time: fine, grid: grid, locationRange: 0..<1)
         #expect(arraysEqual(Array(isolated[3...7]), [24, 39.82869, 59.498913, 82.920525, 110], accuracy: 0.01))
         #expect(isolated.prefix(3).allSatisfy { $0.isNaN })
         #expect(isolated.suffix(4).allSatisfy { $0.isNaN })

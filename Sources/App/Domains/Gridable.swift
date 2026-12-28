@@ -145,11 +145,7 @@ extension Gridable {
 
     /// Read static information e.g. elevation or soil type
     func readFromStaticFile(gridpoint: Int, file: any OmFileReaderArrayProtocol<Float>) async throws -> Float {
-        let x = UInt64(gridpoint % nx)
-        let y = UInt64(gridpoint / nx)
-        var value = Float.nan
-        try await file.read(into: &value, range: [y..<y + 1, x..<x + 1], intoCubeOffset: nil, intoCubeDimension: nil)
-        return value
+        try await readStaticValue(position: gridpoint, nx: nx, file: file)
     }
 
     /// Get nearest grid point
@@ -298,4 +294,12 @@ enum GridSelectionMode: String, StringEnumHashable, Codable {
 public struct BoundingBoxWGS84: Sendable {
     let latitude: Range<Float>
     let longitude: Range<Float>
+}
+
+func readStaticValue(position: Int, nx: Int, file: any OmFileReaderArrayProtocol<Float>) async throws -> Float {
+    let x = UInt64(position % nx)
+    let y = UInt64(position / nx)
+    var value = Float.nan
+    try await file.read(into: &value, range: [y..<y + 1, x..<x + 1], intoCubeOffset: nil, intoCubeDimension: nil)
+    return value
 }

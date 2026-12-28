@@ -407,7 +407,7 @@ struct DownloadEra5Command: AsyncCommand {
                         try FileManager.default.createDirectory(atPath: "\(domain.downloadDirectory)\(timestamp.format_YYYYMMdd)", withIntermediateDirectories: true)
                         let omFile = "\(domain.downloadDirectory)\(timestamp.format_YYYYMMdd)/\(variable.rawValue)_\(timestamp.format_YYYYMMddHH).om"
                         try FileManager.default.removeItemIfExists(at: omFile)
-                        let fn = try writer.write(file: omFile, compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, all: grib2d.array.data)
+                        let fn = try writer.write(file: omFile, compressionType: .pfor_delta2d_int16, scalefactor: variable.weatherField.metadata(for: domain.domainRegistry).scalefactor, all: grib2d.array.data)
                         return try await GenericVariableHandle(variable: variable, time: timestamp, member: 0, fn: fn, domain: domain)
                     }.compactMap({ $0 })
                 }
@@ -573,7 +573,7 @@ struct DownloadEra5Command: AsyncCommand {
                         try FileManager.default.createDirectory(atPath: "\(domain.downloadDirectory)\(timestamp.format_YYYYMMdd)", withIntermediateDirectories: true)
                         let omFile = "\(domain.downloadDirectory)\(timestamp.format_YYYYMMdd)/\(variable.rawValue)_\(timestamp.format_YYYYMMddHH).om"
                         try FileManager.default.removeItemIfExists(at: omFile)
-                        let fn = try writer.write(file: omFile, compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, all: grib2d.array.data)
+                        let fn = try writer.write(file: omFile, compressionType: .pfor_delta2d_int16, scalefactor: variable.weatherField.metadata(for: domain.domainRegistry).scalefactor, all: grib2d.array.data)
                         return try await GenericVariableHandle(variable: variable, time: timestamp, member: 0, fn: fn, domain: domain)
                     }.compactMap({ $0 })
                 }
@@ -684,7 +684,7 @@ struct DownloadEra5Command: AsyncCommand {
                         try FileManager.default.createDirectory(atPath: "\(domain.downloadDirectory)\(date)", withIntermediateDirectories: true)
                         let omFile = "\(domain.downloadDirectory)\(date)/\(variable.rawValue)_\(date)\(hour.zeroPadded(len: 2)).om"
                         try FileManager.default.removeItemIfExists(at: omFile)
-                        let fn = try writer.write(file: omFile, compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, all: grib2d.array.data)
+                        let fn = try writer.write(file: omFile, compressionType: .pfor_delta2d_int16, scalefactor: variable.weatherField.metadata(for: domain.domainRegistry).scalefactor, all: grib2d.array.data)
                         return try await GenericVariableHandle(variable: variable, time: timestamp, member: 0, fn: fn, domain: domain)
                     }.compactMap({ $0 })
                 }

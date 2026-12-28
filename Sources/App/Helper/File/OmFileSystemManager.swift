@@ -23,22 +23,7 @@ extension OmFileSystemManager {
         initialized.load(ordering: .acquiring)
     }
 
-    struct Variable: Sendable {
-        let directoryName: String
-
-        init(name: consuming String, ensembleMember: Int, previousDay: Int) {
-            var result = consume name
-            if previousDay > 0 {
-                result += "_previous_day"
-                result += String(previousDay)
-            }
-            if ensembleMember > 0 {
-                result += "_member"
-                result += ensembleMember.zeroPadded(len: 2)
-            }
-            directoryName = result
-        }
-    }
+    typealias Variable = WeatherVariable
 
     typealias Series<File: OmStoredFile> = OpenMeteoFileTree<File>.VariableIndexSnapshot
     typealias Read = (OmFileLocalRemoteOmReader, (file: Range<Int>, array: Range<Int>)) async throws -> Void
@@ -173,14 +158,14 @@ extension OmFileSystemManager {
         let data = root.data
         if root.state.ready(now), data.state.ready(now),
            let model = data.children[domain], model.state.ready(now),
-           let leaf = model.children[variable.directoryName], leaf.state.ready(now) {
+           let leaf = model.children[copy variable], leaf.state.ready(now) {
             return leaf.snapshot()
         }
         try await refresh(root, now)
         try await refresh(data, now)
         guard let model = data.children[domain] else { return nil }
         try await refresh(model, now)
-        guard let leaf = model.children[variable.directoryName] else { return nil }
+        guard let leaf = model.children[copy variable] else { return nil }
         try await refresh(leaf, now)
         return leaf.snapshot()
     }
@@ -225,7 +210,7 @@ extension OmFileSystemManager {
                            remote: { try await $0.latitudeLine(latitude, in: $0.remoteRoot) }, fn)
     }
 
-    private func runFile<File: OmStoredFile>(domain: DomainRegistry, run: Timestamp, variable: String, in root: OpenMeteoFileTree<File>?) async throws -> File? {
+    private func runFile<File: OmStoredFile>(domain: DomainRegistry, run: Timestamp, variable: WeatherVariable, in root: OpenMeteoFileTree<File>?) async throws -> File? {
         let now = Timestamp.now()
         guard let root else { return nil }
         let (y, m, d) = run.utcDateComponents
@@ -245,7 +230,7 @@ extension OmFileSystemManager {
         return files.variables[variable]
     }
 
-    nonisolated func withRun<R>(domain: DomainRegistry, run: IsoDateTime, variable: String,
+    nonisolated func withRun<R>(domain: DomainRegistry, run: IsoDateTime, variable: WeatherVariable,
                                 _ fn: (OmFileLocalRemoteOmReader) async throws -> R) async throws -> R? {
         let timestamp = run.toTimestamp()
         return try await withFile(local: { try await $0.runFile(domain: domain, run: timestamp, variable: variable, in: $0.localRoot) },

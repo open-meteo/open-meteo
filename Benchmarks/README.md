@@ -28,8 +28,10 @@ The plugin builds in release mode by default. The `best_match` cases download mi
 | `Forecast.daily` | Seven UTC days of Berlin temperature minima, maxima and means plus daily precipitation totals |
 | `Forecast.dni15min` | 96 quarter-hourly values of direct normal irradiance (DNI) for Berlin from three-hourly IFS 0.25° shortwave radiation |
 | `Reader.concurrentSameChunk` | 32 tasks reading the same eight three-hour temperature values from one Berlin chunk with one `GenericReader` per task |
+| `Reader.resolveFields` | Resolve four surface, pressure and height keys against GFS download, NBM pressure and ECMWF seasonal upper-level schemas (12 lookups, five matches) |
 | `OmFileSplitter.read` | One Berlin temperature series across two files at the native three-hour resolution, without prefetch or derivation |
-| `Filesystem.cachedLookup` | Resolve one cached OM reader for chunk 1500 and check its dimension count |
+| `Filesystem.typedLookup` | Resolve the cached temperature chunk using a typed weather variable and check its dimension count |
+| `Filesystem.cachedLookup` | Resolve one cached OM reader using an unknown directory name for chunk 1500 and check its dimension count |
 | `Filesystem.uncachedLookup` | Reopen chunk 1500 from the local directory, build the OM reader and check its dimension count |
 | `Filesystem.remoteCachedLookup` | Resolve a ready remote payload and check the OM reader's dimension count |
 | `Filesystem.remoteUncachedLookup` | Build a fresh remote OM reader from cached blocks and check its dimension count |
@@ -57,7 +59,7 @@ The solar benchmarks hardcode the 24 hourly shortwave means from `ZensunTests.be
 
 Each workload runs twice, with ten warm-up samples per pass. To run only the solar cases, append `--filter 'Solar.*'` to the command above.
 
-- The timing pass collects CPU time, wall time, available instruction counts and macOS CPU cycles for up to three seconds or 10,000 samples. Each sample of `Filesystem.cachedLookup`, `Filesystem.remoteCachedLookup`, `OmFileSplitter.read`, `Solar.interpolate` and `Solar.inPlace` runs 1,000 operations to amortize clock and counter overhead. Swift Benchmark reports per-operation costs by default. Longer workloads run once per sample.
+- The timing pass collects CPU time, wall time, available instruction counts and macOS CPU cycles for up to three seconds or 10,000 samples. Each sample of `Reader.resolveFields`, `Filesystem.typedLookup`, `Filesystem.cachedLookup`, `Filesystem.remoteCachedLookup`, `OmFileSplitter.read`, `Solar.interpolate` and `Solar.inPlace` runs 1,000 operations to amortize clock and counter overhead. Swift Benchmark reports per-operation costs by default. Longer workloads run once per sample.
 - The `.diagnostics` pass measures allocations, allocated bytes, peak resident memory, ARC and syscalls for up to one second or 1,000 samples. Each sample runs one operation. This keeps ARC hooks and syscall collection out of the timing pass.
 
 Use `--skip '.*[.]diagnostics'` for timing only or `--filter '.*[.]diagnostics'` for diagnostics only. Regenerate baselines created before the passes were separated. Older baselines lack the diagnostic workload names and include instrumentation overhead in their timings.

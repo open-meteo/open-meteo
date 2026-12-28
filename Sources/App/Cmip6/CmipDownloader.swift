@@ -108,10 +108,10 @@ enum Cmip6Domain: String, StringEnumHashable, RawRepresentableString, CaseIterab
             }
             return Cmip6ReaderPostBiasCorrected(reader: reader, domain: self)
         } else {
-            guard let reader = try await GenericReader<Cmip6Domain, Cmip6Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+            guard let reader = try await GenericReader(domain: self, schema: .cmip6, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
                 throw ForecastApiError.noDataAvailableForThisLocation
             }
-            let reader2 = Cmip6ReaderPreBiasCorrection(reader: reader, domain: self)
+            let reader2 = Cmip6ReaderPreBiasCorrection(reader: Cmip6RawReader(base: reader), domain: self)
             return Cmip6ReaderPostBiasCorrected(reader: reader2, domain: self)
         }
     }
@@ -324,10 +324,6 @@ enum Cmip6Variable: String, StringEnumHashable, CaseIterable, GenericVariable, G
     case soil_moisture_0_to_10cm_mean
     case shortwave_radiation_sum
 
-    var storePreviousForecast: Bool {
-        return false
-    }
-
     enum TimeType {
         case restoreFrom(dt: Int, shortName: String, aggregate: TimeTypeAggregate)
         case monthly
@@ -340,85 +336,6 @@ enum Cmip6Variable: String, StringEnumHashable, CaseIterable, GenericVariable, G
         case min
         case max
         case mean
-    }
-
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
-
-    var interpolation: ReaderInterpolation {
-        switch self {
-        case .pressure_msl_mean:
-            return .hermite(bounds: nil)
-        case .temperature_2m_min:
-            return .hermite(bounds: nil)
-        case .temperature_2m_max:
-            return .hermite(bounds: nil)
-        case .temperature_2m_mean:
-            return .hermite(bounds: nil)
-        case .cloud_cover_mean:
-            return .linear
-        case .precipitation_sum:
-            return .backwards_sum
-        // case .runoff_sum:
-        //    return .backwards_sum
-        case .snowfall_water_equivalent_sum:
-            return .backwards_sum
-        case .relative_humidity_2m_min:
-            return .hermite(bounds: 0...100)
-        case .relative_humidity_2m_max:
-            return .hermite(bounds: 0...100)
-        case .relative_humidity_2m_mean:
-            return .hermite(bounds: 0...100)
-        case .wind_speed_10m_mean:
-            return .hermite(bounds: 0...10e9)
-        case .wind_speed_10m_max:
-            return .hermite(bounds: 0...10e9)
-        case .soil_moisture_0_to_10cm_mean:
-            return .hermite(bounds: nil)
-        case .shortwave_radiation_sum:
-            return .hermite(bounds: 0...1800 * 24)
-        }
-    }
-
-    var unit: SiUnit {
-        switch self {
-        case .pressure_msl_mean:
-            return .hectopascal
-        case .temperature_2m_min:
-            return .celsius
-        case .temperature_2m_max:
-            return .celsius
-        case .temperature_2m_mean:
-            return .celsius
-        case .cloud_cover_mean:
-            return .percentage
-        case .precipitation_sum:
-            return .millimetre
-        // case .runoff_sum:
-        //    return .millimetre
-        case .snowfall_water_equivalent_sum:
-            return .millimetre
-        case .relative_humidity_2m_min:
-            return .percentage
-        case .relative_humidity_2m_max:
-            return .percentage
-        case .relative_humidity_2m_mean:
-            return .percentage
-        case .wind_speed_10m_mean:
-            return .metrePerSecond
-        case .wind_speed_10m_max:
-            return .metrePerSecond
-        case .soil_moisture_0_to_10cm_mean:
-            return .cubicMetrePerCubicMetre
-        case .shortwave_radiation_sum:
-            return .megajoulePerSquareMetre
-        }
-    }
-
-    var isElevationCorrectable: Bool {
-        // should not be corrected because BIAS correction is used later
-        return false
     }
 
     var biasCorrectionType: QuantileDeltaMappingBiasCorrection.ChangeType {
@@ -500,43 +417,6 @@ enum Cmip6Variable: String, StringEnumHashable, CaseIterable, GenericVariable, G
             return isFuture ? "20190711" : "20190923"
         case .NICAM16_8S:
             return isFuture ? "20210122" : "20190830"
-        }
-    }
-
-    var scalefactor: Float {
-        switch self {
-        case .pressure_msl_mean:
-            return 10
-        case .temperature_2m_min:
-            return 20
-        case .temperature_2m_max:
-            return 20
-        case .temperature_2m_mean:
-            return 20
-        case .cloud_cover_mean:
-            return 1
-        case .precipitation_sum:
-            return 10
-        // case .runoff_sum:
-        //    return 10
-        case .snowfall_water_equivalent_sum:
-            return 10
-        case .relative_humidity_2m_min:
-            return 1
-        case .relative_humidity_2m_max:
-            return 1
-        case .relative_humidity_2m_mean:
-            return 1
-        case .wind_speed_10m_mean:
-            return 10
-        case .wind_speed_10m_max:
-            return 10
-        // case .surface_temperature:
-        //    return 20
-        case .soil_moisture_0_to_10cm_mean:
-            return 1000
-        case .shortwave_radiation_sum:
-            return 10
         }
     }
 
@@ -1214,7 +1094,7 @@ struct DownloadCmipCommand: AsyncCommand {
                 let locationRange = dim0..<min(dim0+200, writer.dim0)
                 var bias = Array2DFastTime(nLocations: locationRange.count, nTime: binsPerYear)
                 for (l,gridpoint) in locationRange.enumerated() {
-                    let reader = Cmip6ReaderPreBiasCorrection(reader: try GenericReader<Cmip6Domain, Cmip6Variable>(domain: domain, position: gridpoint, options: options), domain: domain)
+                    let reader = Cmip6ReaderPreBiasCorrection(reader: Cmip6RawReader(base: try GenericReader(domain: domain, schema: .cmip6, position: gridpoint, options: options)), domain: domain)
                     try await reader.prefetchData(variable: variable, time: time)
                     let data = try reader.get(variable: variable, time: time).data
                     bias[l, 0..<binsPerYear] = ArraySlice(BiasCorrectionSeasonalLinear(ArraySlice(data), time: time.time, binsPerYear: binsPerYear).meansPerYear)

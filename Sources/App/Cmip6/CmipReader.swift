@@ -143,13 +143,13 @@ struct Cmip6BiasCorrectorEra5Seamless: GenericReaderProtocol {
     var domain: Domain { reader.domain }
 
     /// cmip reader
-    let reader: Cmip6ReaderPreBiasCorrection<GenericReader<Cmip6Domain, Cmip6Variable>>
+    let reader: Cmip6ReaderPreBiasCorrection<Cmip6RawReader>
 
     /// era5 reader
-    let readerEra5: GenericReader<CdsDomain, Era5Variable>
+    let readerEra5: GenericReader
 
     /// era5 land reader
-    let readerEra5Land: GenericReader<CdsDomain, Era5Variable>?
+    let readerEra5Land: GenericReader?
 
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {
         if let result = try await readerEra5.getStatic(type: type) {
@@ -160,13 +160,13 @@ struct Cmip6BiasCorrectorEra5Seamless: GenericReaderProtocol {
 
     /// Get Bias correction field from era5-land or era5
     func getEra5BiasCorrectionWeights(for variable: Cmip6VariableOrDerived) async throws -> (weights: BiasCorrectionSeasonalLinear, modelElevation: Float) {
-        if let readerEra5Land, let variable = ForecastVariableDaily(rawValue: variable.rawValue), let referenceWeightFile = try await readerEra5Land.domain.openBiasCorrectionFile(for: variable.rawValue) {
+        if let readerEra5Land, let variable = ForecastVariableDaily(rawValue: variable.rawValue), let referenceWeightFile = try await CdsDomain.era5_land_daily.openBiasCorrectionFile(for: variable.rawValue) {
             let nTime = Int(referenceWeightFile.getDimensions().last!)
             var weights = [Float](repeating: .nan, count: nTime)
             try await referenceWeightFile.read3D(
                 into: &weights,
-                ny: readerEra5Land.domain.grid.ny,
-                nx: readerEra5Land.domain.grid.nx,
+                ny: CdsDomain.era5_land_daily.grid.ny,
+                nx: CdsDomain.era5_land_daily.grid.nx,
                 nTime: nTime,
                 nMembers: 1,
                 location: readerEra5Land.position..<readerEra5Land.position + 1,
@@ -177,15 +177,15 @@ struct Cmip6BiasCorrectorEra5Seamless: GenericReaderProtocol {
                 return (BiasCorrectionSeasonalLinear(meansPerYear: weights), readerEra5Land.modelElevation.numeric)
             }
         }
-        guard let variable = ForecastVariableDaily(rawValue: variable.rawValue), let referenceWeightFile = try await readerEra5.domain.openBiasCorrectionFile(for: variable.rawValue) else {
-            throw ForecastApiError.generic(message: "Could not read reference weight file \(variable) for domain \(readerEra5.domain)")
+        guard let variable = ForecastVariableDaily(rawValue: variable.rawValue), let referenceWeightFile = try await CdsDomain.era5_daily.openBiasCorrectionFile(for: variable.rawValue) else {
+            throw ForecastApiError.generic(message: "Could not read reference weight file \(variable) for domain \(CdsDomain.era5_daily)")
         }
         let nTime = Int(referenceWeightFile.getDimensions().last!)
         var weights = [Float](repeating: .nan, count: nTime)
         try await referenceWeightFile.read3D(
             into: &weights,
-            ny: readerEra5.domain.grid.ny,
-            nx: readerEra5.domain.grid.nx,
+            ny: CdsDomain.era5_daily.grid.ny,
+            nx: CdsDomain.era5_daily.grid.nx,
             nTime: nTime,
             nMembers: 1,
             location: readerEra5.position..<readerEra5.position + 1,
@@ -210,7 +210,7 @@ struct Cmip6BiasCorrectorEra5Seamless: GenericReaderProtocol {
             nx: reader.domain.grid.nx,
             nTime: nTime,
             nMembers: 1,
-            location: reader.reader.position..<reader.reader.position + 1,
+            location: reader.reader.base.position..<reader.reader.base.position + 1,
             level: 0,
             timeOffsets: (file: 0..<nTime, array: 0..<nTime)
         )
@@ -246,16 +246,16 @@ struct Cmip6BiasCorrectorEra5Seamless: GenericReaderProtocol {
     }
 
     init?(domain: Cmip6Domain, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws {
-        guard let reader = try await GenericReader<Cmip6Domain, Cmip6Variable>(domain: domain, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+        guard let reader = try await GenericReader(domain: domain, schema: .cmip6, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return nil
         }
-        guard let readerEra5Land = try await GenericReader<CdsDomain, Era5Variable>(domain: .era5_land_daily, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+        guard let readerEra5Land = try await GenericReader(domain: CdsDomain.era5_land_daily, schema: .era5, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return nil
         }
-        guard let readerEra5 = try await GenericReader<CdsDomain, Era5Variable>(domain: .era5_daily, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+        guard let readerEra5 = try await GenericReader(domain: CdsDomain.era5_daily, schema: .era5, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return nil
         }
-        self.reader = Cmip6ReaderPreBiasCorrection(reader: reader, domain: domain)
+        self.reader = Cmip6ReaderPreBiasCorrection(reader: Cmip6RawReader(base: reader), domain: domain)
         /// No data on sea for ERA5-Land
         self.readerEra5Land = readerEra5Land.modelElevation.isSea ? nil : readerEra5Land
         self.readerEra5 = readerEra5
@@ -283,7 +283,7 @@ final class Cmip6BiasCorrectorInterpolatedWeights: GenericReaderProtocol {
     var domain: Domain { reader.domain }
 
     /// cmip reader
-    let reader: Cmip6ReaderPreBiasCorrection<GenericReader<Cmip6Domain, Cmip6Variable>>
+    let reader: Cmip6ReaderPreBiasCorrection<Cmip6RawReader>
 
     /// imerg grid point
     let referencePosition: GridPoint2DFraction
@@ -326,7 +326,7 @@ final class Cmip6BiasCorrectorInterpolatedWeights: GenericReaderProtocol {
             nx: reader.domain.grid.nx,
             nTime: nTime,
             nMembers: 1,
-            location: reader.reader.position..<reader.reader.position + 1,
+            location: reader.reader.base.position..<reader.reader.base.position + 1,
             level: 0,
             timeOffsets: (file: 0..<nTime, array: 0..<nTime)
         )
@@ -364,7 +364,7 @@ final class Cmip6BiasCorrectorInterpolatedWeights: GenericReaderProtocol {
     }
 
     init?(domain: Cmip6Domain, referenceDomain: GenericDomain, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws {
-        guard let reader = try await GenericReader<Cmip6Domain, Cmip6Variable>(domain: domain, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+        guard let reader = try await GenericReader(domain: domain, schema: .cmip6, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return nil
         }
         guard let referencePosition = referenceDomain.grid.findPointInterpolated(lat: lat, lon: lon) else {
@@ -372,7 +372,7 @@ final class Cmip6BiasCorrectorInterpolatedWeights: GenericReaderProtocol {
         }
         self.referenceDomain = referenceDomain
         self.referencePosition = referencePosition
-        self.reader = Cmip6ReaderPreBiasCorrection(reader: reader, domain: domain)
+        self.reader = Cmip6ReaderPreBiasCorrection(reader: Cmip6RawReader(base: reader), domain: domain)
     }
 }
 
@@ -397,7 +397,7 @@ struct Cmip6BiasCorrectorGenericDomain: GenericReaderProtocol {
     var domain: Domain { reader.domain }
 
     /// cmip reader
-    let reader: Cmip6ReaderPreBiasCorrection<GenericReader<Cmip6Domain, Cmip6Variable>>
+    let reader: Cmip6ReaderPreBiasCorrection<Cmip6RawReader>
 
     /// imerg grid point
     let referencePosition: Int
@@ -428,7 +428,7 @@ struct Cmip6BiasCorrectorGenericDomain: GenericReaderProtocol {
             nx: reader.domain.grid.nx,
             nTime: nTime,
             nMembers: 1,
-            location: reader.reader.position..<reader.reader.position + 1,
+            location: reader.reader.base.position..<reader.reader.base.position + 1,
             level: 0,
             timeOffsets: (file: 0..<nTime, array: 0..<nTime)
         )
@@ -475,7 +475,7 @@ struct Cmip6BiasCorrectorGenericDomain: GenericReaderProtocol {
     }
 
     init?(domain: Cmip6Domain, referenceDomain: GenericDomain, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws {
-        guard let reader = try await GenericReader<Cmip6Domain, Cmip6Variable>(domain: domain, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+        guard let reader = try await GenericReader(domain: domain, schema: .cmip6, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return nil
         }
         guard let referencePosition = try await referenceDomain.grid.findPoint(lat: lat, lon: lon, elevation: elevation, elevationFile: referenceDomain.getStaticFile(type: .elevation), mode: mode) else {
@@ -485,15 +485,15 @@ struct Cmip6BiasCorrectorGenericDomain: GenericReaderProtocol {
         self.referenceElevation = referencePosition.gridElevation
         self.referencePosition = referencePosition.gridpoint
 
-        self.reader = Cmip6ReaderPreBiasCorrection(reader: reader, domain: domain)
+        self.reader = Cmip6ReaderPreBiasCorrection(reader: Cmip6RawReader(base: reader), domain: domain)
     }
 
     init?(domain: Cmip6Domain, referenceDomain: GenericDomain, referencePosition: Int, referenceElevation: ElevationOrSea, options: GenericReaderOptions) async throws {
         let (lat, lon) = referenceDomain.grid.getCoordinates(gridpoint: referencePosition)
-        guard let reader = try await GenericReader<Cmip6Domain, Cmip6Variable>(domain: domain, lat: lat, lon: lon, elevation: referenceElevation.numeric, mode: .nearest, options: options) else {
+        guard let reader = try await GenericReader(domain: domain, schema: .cmip6, lat: lat, lon: lon, elevation: referenceElevation.numeric, mode: .nearest, options: options) else {
             throw ForecastApiError.noDataAvailableForThisLocation
         }
-        self.reader = Cmip6ReaderPreBiasCorrection(reader: reader, domain: domain)
+        self.reader = Cmip6ReaderPreBiasCorrection(reader: Cmip6RawReader(base: reader), domain: domain)
         self.referenceDomain = referenceDomain
         self.referencePosition = referencePosition
         self.referenceElevation = referenceElevation
@@ -824,5 +824,27 @@ struct Cmip6ReaderPreBiasCorrection<ReaderNext: GenericReaderProtocol>: GenericR
         case .wind_gusts_10m_max:
             try await prefetchData(raw: .wind_speed_10m_max, time: time)
         }
+    }
+}
+
+/// Keep the bias correction stage typed to CMIP6 variables.
+struct Cmip6RawReader: GenericReaderProtocol {
+    let base: GenericReader
+    var modelLat: Float { base.modelLat }
+    var modelLon: Float { base.modelLon }
+    var modelElevation: ElevationOrSea { base.modelElevation }
+    var modelDtSeconds: Int { base.modelDtSeconds }
+    var targetElevation: Float { base.targetElevation }
+
+    func getStatic(type: ReaderStaticVariable) async throws -> Float? {
+        try await base.getStatic(type: type)
+    }
+
+    func get(variable: Cmip6Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+        try await base.get(variable: variable.weatherField.variable, time: time)
+    }
+
+    func prefetchData(variable: Cmip6Variable, time: TimerangeDtAndSettings) async throws {
+        try await base.prefetchData(variable: variable.weatherField.variable, time: time)
     }
 }

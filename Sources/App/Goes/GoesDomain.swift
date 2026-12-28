@@ -24,12 +24,6 @@ enum GoesDomain: String, SingleCaseStringEnumHashable, CaseIterable, GenericDoma
 
 enum GoesVariable: String, SingleCaseStringEnumHashable, GenericVariable {
     case shortwave_radiation
-    var omFileName: (file: String, level: Int) { (rawValue, 0) }
-    var scalefactor: Float { 1 }
-    var interpolation: ReaderInterpolation { .solar_backwards_missing_not_averaged }
-    var unit: SiUnit { .wattPerSquareMetre }
-    var isElevationCorrectable: Bool { false }
-    var storePreviousForecast: Bool { false }
 }
 
 /// GOES-R PUG Vol. 3, section 5.1.2.8: geostationary projection with x sweep.

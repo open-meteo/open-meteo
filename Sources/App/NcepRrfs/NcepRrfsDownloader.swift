@@ -72,8 +72,8 @@ struct NcepRrfsDownloader: AsyncCommand {
         let trueNorth = domain == .ncep_rrfs_north_america
             ? domain.northAmericaGrid.getTrueNorthDirection() : domain.conusGrid.getTrueNorthDirection()
         let deaverager = GribDeaverager()
-        let solarConverter = InstantaneousSolarRadiationConverter<String>()
-        let diffuseConverter = InstantaneousDiffuseRadiationConverter<String>()
+        let solarConverter = InstantaneousSolarRadiationConverter<WeatherVariable>()
+        let diffuseConverter = InstantaneousDiffuseRadiationConverter<WeatherVariable>()
         /// Uses instant and avg solar radiation to transfer this ratio to diffuse and clear sky radiation
         let usesSolarRatio = domain == .ncep_rrfs_conus || domain == .ncep_rrfs_north_america
         let lastHour = maxForecastHour ?? domain.forecastHours.upperBound
@@ -100,6 +100,7 @@ struct NcepRrfsDownloader: AsyncCommand {
                     let messages = try await curl.downloadIndexedGrib(url: [url], variables: variables)
                     try await messages.foreachConcurrent(nConcurrent: concurrent) { input, message in
                         let variable = input.variable
+                        let field = variable.weatherField
                         let time = run.add(input.minute * 60)
                         guard minutes.contains(input.minute),
                               let date = message.get(attribute: "validityDate"),
@@ -120,7 +121,7 @@ struct NcepRrfsDownloader: AsyncCommand {
                         }
                         let timestepWriter = try await writer.getWriter(time: time)
                         if domain == .ncep_rrfs_conus_15min {
-                            if variable.rawValue == "temperature_2m" { try await rh.ingest(.temperature(array), member: member, writer: timestepWriter) }
+                            if field.variable == .surface(.temperature_2m) { try await rh.ingest(.temperature(array), member: member, writer: timestepWriter) }
                             if variable.isDewpoint {
                                 try await rh.ingest(.dewpoint(array), member: member, writer: timestepWriter)
                                 return
@@ -130,7 +131,7 @@ struct NcepRrfsDownloader: AsyncCommand {
                             await snow?.set(variable: .fraction, timestamp: time, member: member, data: array)
                             return
                         }
-                        if variable.rawValue == "temperature_2m" {
+                        if field.variable == .surface(.temperature_2m) {
                             await snow?.set(variable: .temperature, timestamp: time, member: member, data: array)
                         }
                         if let components = variable.windComponents {
@@ -143,24 +144,25 @@ struct NcepRrfsDownloader: AsyncCommand {
                             await accumulated.append(input: input, array: array)
                             return
                         }
-                        try await timestepWriter.write(member: member, variable: variable, data: array.data)
+                        try await timestepWriter.write(member: member, variable: field, data: array.data)
                     }
                     // Parallelize across variables, while preserving every variable's time order.
                     let groups = await accumulated.grouped()
                     try await groups.foreachConcurrent(nConcurrent: concurrent) { fields in
                         for (input, raw) in fields.sorted(by: { $0.0.minute < $1.0.minute }) {
                             let variable = input.variable
+                            let field = variable.weatherField
                             var array = raw
                             if input.requiresSolarBackwardsConversion {
                                 let time = run.add(input.minute * 60)
-                                if usesSolarRatio && variable.rawValue == "diffuse_radiation" {
+                                if usesSolarRatio && field.variable == .surface(.diffuse_radiation) {
                                     guard let totalInstant = await solarTotals.get(variable: .instant, timestamp: time, member: member) else {
                                         throw NcepRrfsError.missingSolarTotal
                                     }
                                     if input.minute == 0 {
                                         // Analysis has no averaged flux: only seed the ratio, never convert or write it.
                                         await diffuseConverter.seed(data: raw.data, shortwaveInstant: totalInstant.data,
-                                            variable: variable.rawValue, member: member, time: time)
+                                            variable: field.variable, member: member, time: time)
                                         continue
                                     }
                                     guard let totalAverage = await solarTotals.get(variable: .average, timestamp: time, member: member) else {
@@ -168,24 +170,24 @@ struct NcepRrfsDownloader: AsyncCommand {
                                     }
                                     array.data = await diffuseConverter.convert(data: array.data,
                                         shortwaveInstant: totalInstant.data, shortwaveAverage: totalAverage.data,
-                                        variable: variable.rawValue, member: member, grid: grid, time: time)
-                                    try await writer.write(time: time, member: member, variable: variable, data: array.data)
+                                        variable: field.variable, member: member, grid: grid, time: time)
+                                    try await writer.write(time: time, member: member, variable: field, data: array.data)
                                     continue
                                 }
-                                array.data = await solarConverter.convert(data: array.data, variable: variable.rawValue, member: member,
+                                array.data = await solarConverter.convert(data: array.data, variable: field.variable, member: member,
                                     grid: grid, time: time, dtSeconds: domain.dtSeconds)
                                 // Analysis seeds KT but has no preceding forecast interval to store.
                                 guard input.minute > 0 else { continue }
-                                try await writer.write(time: time, member: member, variable: variable, data: array.data)
+                                try await writer.write(time: time, member: member, variable: field, data: array.data)
                                 continue
                             }
-                            guard await deaverager.deaccumulateIfRequired(variable: variable.rawValue, member: member,
+                            guard await deaverager.deaccumulateIfRequired(variable: field, member: member,
                                 stepType: input.interval.type, stepRange: "\(input.interval.start)-\(input.minute)", array2d: &array) else { continue }
-                            if variable.rawValue == "precipitation" {
+                            if field.variable == .surface(.precipitation) {
                                 await snow?.set(variable: .precipitation, timestamp: run.add(input.minute * 60), member: member, data: array)
                                 await precipitationMembers?.set(variable: .precipitation, timestamp: run.add(input.minute * 60), member: member, data: array)
                             }
-                            try await writer.write(time: run.add(input.minute * 60), member: member, variable: variable, data: array.data)
+                            try await writer.write(time: run.add(input.minute * 60), member: member, variable: field, data: array.data)
                         }
                     }
                     if let snow {
@@ -232,7 +234,7 @@ private enum NcepRrfsStaticVariable: String, StringEnumHashable, CaseIterable, C
 private actor NcepRrfsAccumulatedFields {
     var fields = [(NcepRrfsDownloadVariable, Array2D)]()
     func append(input: NcepRrfsDownloadVariable, array: Array2D) { fields.append((input, array)) }
-    func grouped() -> [[(NcepRrfsDownloadVariable, Array2D)]] { Array(Dictionary(grouping: fields, by: { $0.0.variable.rawValue }).values) }
+    func grouped() -> [[(NcepRrfsDownloadVariable, Array2D)]] { Array(Dictionary(grouping: fields, by: { $0.0.variable.weatherField.storageKey }).values) }
 }
 
 private enum NcepRrfsSnowInput: Hashable, Sendable { case precipitation, fraction, temperature }

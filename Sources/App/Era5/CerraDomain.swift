@@ -37,57 +37,6 @@ enum CerraVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
     case snow_depth
     case snow_depth_water_equivalent
 
-    var storePreviousForecast: Bool {
-        return false
-    }
-
-    var isElevationCorrectable: Bool {
-        return self == .temperature_2m
-    }
-
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
-
-    var interpolation: ReaderInterpolation {
-        switch self {
-        case .temperature_2m:
-            return .hermite(bounds: nil)
-        case .wind_speed_10m:
-            return .hermite(bounds: 0...10e9)
-        case .wind_direction_10m:
-            return .linearDegrees
-        case .wind_speed_100m:
-            return .hermite(bounds: 0...10e9)
-        case .wind_direction_100m:
-            return .linearDegrees
-        case .wind_gusts_10m:
-            return .hermite(bounds: 0...10e9)
-        case .relative_humidity_2m:
-            return .hermite(bounds: 0...100)
-        case .cloud_cover_low:
-            return .hermite(bounds: 0...100)
-        case .cloud_cover_mid:
-            return .hermite(bounds: 0...100)
-        case .cloud_cover_high:
-            return .hermite(bounds: 0...100)
-        case .pressure_msl:
-            return .hermite(bounds: nil)
-        case .snowfall_water_equivalent:
-            return .backwards_sum
-        case .shortwave_radiation:
-            return .solar_backwards_averaged
-        case .precipitation:
-            return .backwards_sum
-        case .direct_radiation:
-            return .solar_direct_backwards_averaged
-        case .albedo:
-            return .linear
-        case .snow_depth, .snow_depth_water_equivalent:
-            return .linear
-        }
-    }
-
     /// Name used to query the ECMWF CDS API via python
     var cdsApiName: String {
         switch self {
@@ -160,51 +109,6 @@ enum CerraVariable: String, StringEnumHashable, CaseIterable, GenericVariable {
         case .albedo: return ["al"]
         case .snow_depth: return ["sd"]
         case .snow_depth_water_equivalent: return ["sde"]
-        }
-    }
-
-    /// Scalefactor to compress data
-    var scalefactor: Float {
-        switch self {
-        case .cloud_cover_low: return 1
-        case .cloud_cover_mid: return 1
-        case .cloud_cover_high: return 1
-        case .wind_gusts_10m: return 10
-        case .relative_humidity_2m: return 1
-        case .temperature_2m: return 20
-        case .pressure_msl: return 0.1
-        case .snowfall_water_equivalent: return 10
-        case .shortwave_radiation: return 1
-        case .precipitation: return 10
-        case .direct_radiation: return 1
-        case .wind_speed_10m: return 10
-        case .wind_direction_10m: return 0.5
-        case .wind_speed_100m: return 10
-        case .wind_direction_100m: return 0.5
-        case .albedo: return 1
-        case .snow_depth: return 100 // 1cm res
-        case .snow_depth_water_equivalent: return 1 // 1mm res
-        }
-    }
-
-    var unit: SiUnit {
-        switch self {
-        case .wind_speed_10m, .wind_speed_100m, .wind_gusts_10m: return .metrePerSecond
-        case .wind_direction_10m: return .degreeDirection
-        case .wind_direction_100m: return .degreeDirection
-        case .relative_humidity_2m: return .percentage
-        case .temperature_2m: return .celsius
-        case .cloud_cover_low: return .percentage
-        case .cloud_cover_mid: return .percentage
-        case .cloud_cover_high: return .percentage
-        case .pressure_msl: return .pascal
-        case .snowfall_water_equivalent: return .millimetre
-        case .shortwave_radiation: return .wattPerSquareMetre
-        case .precipitation: return .millimetre
-        case .direct_radiation: return .wattPerSquareMetre
-        case .albedo: return .percentage
-        case .snow_depth: return .metre
-        case .snow_depth_water_equivalent: return .millimetre
         }
     }
 }

@@ -144,6 +144,15 @@ struct MeteoFranceDownload: AsyncCommand {
         case tirf // rain
         case tsnowp // snow
 
+        static func fromWeather(_ variable: WeatherVariable) -> Self? {
+            switch variable {
+            case .temporaryGraupel: return .tgrp
+            case .temporaryRain: return .tirf
+            case .temporarySnow: return .tsnowp
+            default: return nil
+            }
+        }
+
         static func getVariable(shortName: String, levelStr: String, parameterName: String, typeOfLevel: String) -> Self? {
             switch (shortName, typeOfLevel, levelStr) {
             case ("tgrp", "surface", "0"):
@@ -157,28 +166,14 @@ struct MeteoFranceDownload: AsyncCommand {
             }
         }
 
-        var omFileName: (file: String, level: Int) {
-            return (rawValue, 0)
-        }
-
-        var scalefactor: Float {
-             return 10
-        }
-
-        var interpolation: ReaderInterpolation {
-            return .backwards_sum
-        }
-
-        var unit: SiUnit {
-            return .millimetre
-        }
-
-        var isElevationCorrectable: Bool {
-            return false
-        }
-
-        var storePreviousForecast: Bool {
-            return false
+        var weatherField: WeatherField {
+            let key: WeatherVariable
+            switch self {
+            case .tgrp: key = .temporaryGraupel
+            case .tirf: key = .temporaryRain
+            case .tsnowp: key = .temporarySnow
+            }
+            return WeatherField(variable: key)
         }
     }
 
