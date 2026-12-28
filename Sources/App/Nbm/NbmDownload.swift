@@ -148,8 +148,7 @@ struct NbmDownload: AsyncCommand {
             let inMemory = VariablePerMemberStorage<NbmSurfaceVariable>()
 
             let variables: [NbmVariableAndDomain] = variables.map {
-                let previousHour = (timestamps[max(0, i-1)].timeIntervalSince1970 - run.timeIntervalSince1970) / 3600
-                return NbmVariableAndDomain(variable: $0, domain: domain, timestep: forecastHour, previousTimestep: previousHour, run: run.hour)
+                NbmVariableAndDomain(variable: $0, domain: domain, timestep: forecastHour, run: run.hour)
             }
 
             for (variable, message) in try await curl.downloadIndexedGrib(url: url, variables: variables, errorOnMissing: false) {
@@ -175,12 +174,12 @@ struct NbmDownload: AsyncCommand {
                 }
                 // try message.debugGrid(grid: domain.grid, flipLatidude: domain.isGlobal, shift180Longitude: domain.isGlobal)
 
-                // NBM contains instantanous values for solar flux. Convert it to backwards averaged.
+                // Interpolation redistributes the mean over the full solar interval, including
+                // daylight before sunset when the instantaneous endpoint is already dark.
                 if let variable = variable.variable as? NbmSurfaceVariable, variable == .shortwave_radiation {
+                    guard let hours = NbmDomain.solarIntervalHours(forecastHour: forecastHour, run: run.hour) else { continue }
                     grib2d.array.data = await solarConverter.convert(data: grib2d.array.data, variable: variable, member: 0,
-                        grid: domain.grid, time: timestamp, dtSeconds: domain.dtSeconds)
-                    // Analysis seeds KT but has no preceding forecast interval to store.
-                    if timestamp == run { continue }
+                        grid: domain.grid, time: timestamp, dtSeconds: hours * domain.dtSeconds)
                 }
 
                 // Scaling before compression with scalefactor
@@ -214,7 +213,6 @@ struct NbmVariableAndDomain: CurlIndexedVariable {
     let variable: any NbmVariableDownloadable
     let domain: NbmDomain
     let timestep: Int
-    let previousTimestep: Int
     let run: Int
 
     var exactMatch: Bool {
@@ -222,6 +220,6 @@ struct NbmVariableAndDomain: CurlIndexedVariable {
     }
 
     var gribIndexName: String? {
-        return variable.gribIndexName(for: domain, timestep: timestep, previousTimestep: previousTimestep, run: run)
+        return variable.gribIndexName(for: domain, timestep: timestep, run: run)
     }
 }

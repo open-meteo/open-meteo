@@ -16,14 +16,50 @@ import Testing
 
     @Test func useHourlyAmountsUntilHour48() {
         let precipitation = NbmSurfaceVariable.precipitation
-        #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 37, previousTimestep: 36, run: 0) == ":APCP:surface:36-37 hour acc fcst:")
-        #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 48, previousTimestep: 47, run: 0) == ":APCP:surface:47-48 hour acc fcst:")
-        #expect(NbmSurfaceVariable.snowfall.gribIndexName(for: .nbm_conus, timestep: 48, previousTimestep: 47, run: 0) == ":ASNOW:surface:47-48 hour acc fcst:")
-        #expect(NbmSurfaceVariable.precipitation_probability.gribIndexName(for: .nbm_conus, timestep: 46, previousTimestep: 45, run: 0) == ":APCP:surface:45-46 hour acc fcst:prob >0.254:prob fcst 255/255")
-        #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 51, previousTimestep: 48, run: 0) == nil)
-        #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 54, previousTimestep: 51, run: 0) == ":APCP:surface:48-54 hour acc fcst:")
-        #expect(precipitation.gribIndexName(for: .nbm_alaska, timestep: 42, previousTimestep: 39, run: 0) == ":APCP:surface:36-42 hour acc fcst:")
-        #expect(NbmSurfaceVariable.thunderstorm_probability.gribIndexName(for: .nbm_conus, timestep: 37, previousTimestep: 36, run: 0) == nil)
-        #expect(NbmSurfaceVariable.shortwave_radiation.gribIndexName(for: .nbm_conus, timestep: 37, previousTimestep: 36, run: 0) == nil)
+        #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 37, run: 0) == ":APCP:surface:36-37 hour acc fcst:")
+        #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 48, run: 0) == ":APCP:surface:47-48 hour acc fcst:")
+        #expect(NbmSurfaceVariable.snowfall.gribIndexName(for: .nbm_conus, timestep: 48, run: 0) == ":ASNOW:surface:47-48 hour acc fcst:")
+        #expect(NbmSurfaceVariable.precipitation_probability.gribIndexName(for: .nbm_conus, timestep: 46, run: 0) == ":APCP:surface:45-46 hour acc fcst:prob >0.254:prob fcst 255/255")
+        #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 51, run: 0) == nil)
+        #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 54, run: 0) == ":APCP:surface:48-54 hour acc fcst:")
+        #expect(precipitation.gribIndexName(for: .nbm_alaska, timestep: 42, run: 0) == ":APCP:surface:36-42 hour acc fcst:")
+        #expect(NbmSurfaceVariable.thunderstorm_probability.gribIndexName(for: .nbm_conus, timestep: 37, run: 0) == nil)
+    }
+
+    @Test func solarForecastIntervals() {
+        let solar = NbmSurfaceVariable.shortwave_radiation
+        #expect(solar.gribIndexName(for: .nbm_conus, timestep: 37, run: 0) == nil)
+        #expect(solar.gribIndexName(for: .nbm_conus, timestep: 39, run: 0) == ":DSWRF:surface:39 hour fcst:")
+        #expect(solar.gribIndexName(for: .nbm_alaska, timestep: 192, run: 0) == ":DSWRF:surface:192 hour fcst:")
+        #expect(solar.gribIndexName(for: .nbm_conus, timestep: 198, run: 0) == nil)
+        #expect(NbmDomain.solarIntervalHours(forecastHour: 37, run: 2) == 1)
+        #expect(NbmDomain.solarIntervalHours(forecastHour: 38, run: 4) == 2)
+        #expect(NbmDomain.solarIntervalHours(forecastHour: 41, run: 4) == 3)
+        #expect(NbmDomain.solarIntervalHours(forecastHour: 188, run: 4) == 3)
+        #expect(NbmDomain.solarIntervalHours(forecastHour: 194, run: 4) == nil)
+    }
+
+    @Test func solarSunsetAcrossHourlyTransition() async throws {
+        // At 00 UTC the sun is up in North Dakota. By 02 UTC it has set.
+        let grid = RegularGrid(nx: 1, ny: 1, latMin: 47, lonMin: -98, dx: 1, dy: 1)
+        let run = Timestamp(2022, 8, 16, 12)
+        let time = TimerangeDt(start: run.add(hours: 35), nTime: 5, dtSeconds: 3600)
+        let solar = NbmSurfaceVariable.shortwave_radiation
+        let converter = InstantaneousSolarRadiationConverter<NbmSurfaceVariable>()
+        var values = [Float](repeating: .nan, count: time.count)
+        for (hour, instant) in [(35, Float(400)), (36, 200), (39, 0)] {
+            let hours = try #require(NbmDomain.solarIntervalHours(forecastHour: hour, run: run.hour))
+            let mean = await converter.convert(data: [instant], variable: solar, member: 0,
+                grid: grid, time: run.add(hours: hour), dtSeconds: hours * 3600)
+            values[hour - 35] = mean[0]
+        }
+        let energy = values[4] * 3
+        values.interpolateInplace(type: solar.interpolation, time: time, grid: grid, locationRange: 0..<1)
+        // One-second integration of the Haurwitz profile using NOAA's approximate solar
+        // position, scaled to 200 W/m² at 00 UTC. Allow for differences in solar geometry.
+        #expect(abs(values[2] - 127) < 5)
+        #expect(abs(values[3] - 12) < 5)
+        #expect(values[4] == 0)
+        #expect(abs(values[2] + values[3] - energy) < 0.01)
     }
 }

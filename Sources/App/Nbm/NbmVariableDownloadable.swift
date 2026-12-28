@@ -1,11 +1,11 @@
 /// Required additions to a GFS variable to make it downloadable
 protocol NbmVariableDownloadable: GenericVariable {
-    func gribIndexName(for domain: NbmDomain, timestep: Int, previousTimestep: Int, run: Int) -> String?
+    func gribIndexName(for domain: NbmDomain, timestep: Int, run: Int) -> String?
     func multiplyAdd(domain: NbmDomain) -> (multiply: Float, add: Float)?
 }
 
 extension NbmSurfaceVariable: NbmVariableDownloadable {
-    func gribIndexName(for domain: NbmDomain, timestep: Int, previousTimestep: Int, run: Int) -> String? {
+    func gribIndexName(for domain: NbmDomain, timestep: Int, run: Int) -> String? {
         // Six-hour accumulations end at 00, 06, 12 and 18 UTC.
         let relTime = timestep + run % 6
 
@@ -17,10 +17,7 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
         case .cape:
             return ":CAPE:surface:\(timestep) hour fcst:"
         case .shortwave_radiation:
-            // The CONUS hourly extension does not include solar radiation.
-            if (domain == .nbm_conus && timestep > 36) || timestep - previousTimestep > 1 {
-                return nil
-            }
+            guard NbmDomain.solarIntervalHours(forecastHour: timestep, run: run) != nil else { return nil }
             return ":DSWRF:surface:\(timestep) hour fcst:"
         case .precipitation:
             if timestep > domain.lastHourlyPrecipitationHour {
@@ -88,7 +85,7 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
 }
 
 extension NbmPressureVariable: NbmVariableDownloadable {
-    func gribIndexName(for domain: NbmDomain, timestep: Int, previousTimestep: Int, run: Int) -> String? {
+    func gribIndexName(for domain: NbmDomain, timestep: Int, run: Int) -> String? {
         return nil
     }
 

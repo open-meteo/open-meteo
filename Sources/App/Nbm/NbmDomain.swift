@@ -60,6 +60,14 @@ enum NbmDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
         }
     }
 
+    /// DSWRF switches to UTC-aligned three-hour samples after hour 36 on both grids.
+    /// The first interval can be shorter on off-cycle runs. Skip six-hour samples.
+    static func solarIntervalHours(forecastHour: Int, run: Int) -> Int? {
+        if forecastHour <= 36 { return 1 }
+        guard forecastHour <= 192 - run % 6, (forecastHour + run) % 3 == 0 else { return nil }
+        return min(3, forecastHour - 36)
+    }
+
     func forecastHours(run: Int) -> [Int] {
         // Longer steps are aligned to UTC, not to the cycle's initialization hour.
         let hourly = lastHourlyPrecipitationHour
