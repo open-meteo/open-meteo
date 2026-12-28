@@ -96,10 +96,12 @@ struct NbmDownload: AsyncCommand {
 
         let nConcurrent = signature.concurrent ?? 1
 
+        let domainElevation = try await loadElevation(application: context.application, domain: domain)
+
         if let timeinterval = signature.timeinterval {
             var handles = [GenericVariableHandle]()
             for run in try Timestamp.parseRange(yyyymmdd: timeinterval).toRange(dt: 86400).with(dtSeconds: 86400 / domain.runsPerDay) {
-                let h = try await downloadNbm(application: context.application, domain: domain, run: run, variables: variables, maxForecastHour: signature.maxForecastHour, uploadQueues: [])
+                let h = try await downloadNbm(application: context.application, domain: domain, domainElevation: domainElevation, run: run, variables: variables, maxForecastHour: signature.maxForecastHour, uploadQueues: [])
                 handles.append(contentsOf: h)
             }
             try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: nil, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: uploadQueues)
@@ -107,13 +109,35 @@ struct NbmDownload: AsyncCommand {
         }
 
         let run = try signature.run.flatMap(Timestamp.fromRunHourOrYYYYMMDD) ?? domain.lastRun
-        let handles = try await downloadNbm(application: context.application, domain: domain, run: run, variables: variables, maxForecastHour: signature.maxForecastHour, uploadQueues: uploadQueues)
+        let handles = try await downloadNbm(application: context.application, domain: domain, domainElevation: domainElevation, run: run, variables: variables, maxForecastHour: signature.maxForecastHour, uploadQueues: uploadQueues)
 
         try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: uploadQueues, generateTimeSeries: !signature.skipTimeseries)
         logger.info("Finished in \(start.timeElapsedPretty())")
     }
 
-    func downloadNbm(application: Application, domain: NbmDomain, run: Timestamp, variables: [any NbmVariableDownloadable], maxForecastHour: Int?, uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
+    private func loadElevation(application: Application, domain: NbmDomain) async throws -> [Float] {
+        let file = domain.surfaceElevationFileOm
+        try await Self.downloadElevationIfMissing(domain: domain, destination: file.getFilePath()) { url, path in
+            let curl = Curl(logger: application.logger, client: application.dedicatedHttpClient, deadLineHours: 1, retryError4xx: false)
+            try await curl.download(url: url, toFile: path, bzip2Decode: false, minSize: 1, cacheDirectory: nil)
+            await OmFileSystemManager.instance.publishedFile(at: file.getRelativeFilePathWithData()[...])
+        }
+        guard let elevation = try await OmFileSystemManager.instance.getStaticFile(domain: domain.domainRegistry, variable: .elevation)?.reader.read(),
+              elevation.count == domain.grid.count else {
+            throw Abort(.failedDependency, reason: "Missing or invalid NBM elevation grid at \(file.getFilePath())")
+        }
+        return elevation
+    }
+
+    static func downloadElevationIfMissing(domain: NbmDomain, destination: String, download: (String, String) async throws -> Void) async throws {
+        guard !FileManager.default.fileExists(atPath: destination) else { return }
+        let directory = URL(fileURLWithPath: destination).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = domain.surfaceElevationFileOm.getRelativeFilePathWithData()
+        try await download("https://openmeteo.s3.amazonaws.com/\(path)", destination)
+    }
+
+    func downloadNbm(application: Application, domain: NbmDomain, domainElevation: [Float], run: Timestamp, variables: [any NbmVariableDownloadable], maxForecastHour: Int?, uploadQueues: [S3UploadQueue]) async throws -> [GenericVariableHandle] {
         let logger = application.logger
 
         let deadLineHours: Double = 4
@@ -122,7 +146,12 @@ struct NbmDownload: AsyncCommand {
         Process.alarm(seconds: Int(deadLineHours + 2) * 3600)
         defer { Process.alarm(seconds: 0) }
 
-        var forecastHours = domain.forecastHours(run: run.hour)
+        let includePrecipitation = variables.contains { $0 as? NbmSurfaceVariable == .precipitation }
+        let includeSnowDepth = variables.contains { $0 as? NbmSurfaceVariable == .snow_depth }
+        var forecastHours = domain.forecastHours(run: run.hour, includePrecipitation: includePrecipitation, includeSnowDepth: includeSnowDepth)
+        if includeSnowDepth && variables.count == 1 {
+            forecastHours.removeAll { !domain.hasSnowDepth(forecastHour: $0, run: run.hour) }
+        }
         if let maxForecastHour {
             forecastHours = forecastHours.filter({ $0 <= maxForecastHour })
         }
@@ -130,14 +159,6 @@ struct NbmDownload: AsyncCommand {
 
         var grib2d = GribArray2D(nx: domain.grid.nx, ny: domain.grid.ny)
         
-        /// Domain elevation field. Used to correct snowfall amount
-        let domainElevation = await {
-            guard let elevation = try? await domain.getStaticFile(type: .elevation)?.read() else {
-                fatalError("cannot read elevation for domain \(domain)")
-            }
-            return elevation
-        }()
-
         let solarConverter = InstantaneousSolarRadiationConverter<NbmSurfaceVariable>()
         let handles: [GenericVariableHandle] = try await timestamps.enumerated().asyncFlatMap { (i,timestamp) -> [GenericVariableHandle] in
             let forecastHour = (timestamp.timeIntervalSince1970 - run.timeIntervalSince1970) / 3600
@@ -147,12 +168,8 @@ struct NbmDownload: AsyncCommand {
             let writer = OmSpatialTimestepWriter(domain: domain, run: run, time: timestamp, storeOnDisk: true, realm: nil, logger: logger)
             let inMemory = VariablePerMemberStorage<NbmSurfaceVariable>()
 
-            let variables: [NbmVariableAndDomain] = variables.map {
-                let previousHour = (timestamps[max(0, i-1)].timeIntervalSince1970 - run.timeIntervalSince1970) / 3600
-                return NbmVariableAndDomain(variable: $0, domain: domain, timestep: forecastHour, previousTimestep: previousHour, run: run.hour)
-            }
-
-            for (variable, message) in try await curl.downloadIndexedGrib(url: url, variables: variables, errorOnMissing: false) {
+            let fields = NbmGribField.select(variables: variables, domain: domain, timestep: forecastHour, run: run.hour)
+            for (field, message) in try await curl.downloadIndexedGrib(url: url, variables: fields, errorOnMissing: false) {
                 guard let nx = message.get(attribute: "Nx")?.toInt() else {
                     fatalError("Could not get Nx")
                 }
@@ -175,31 +192,26 @@ struct NbmDownload: AsyncCommand {
                 }
                 // try message.debugGrid(grid: domain.grid, flipLatidude: domain.isGlobal, shift180Longitude: domain.isGlobal)
 
-                // NBM contains instantanous values for solar flux. Convert it to backwards averaged.
-                if let variable = variable.variable as? NbmSurfaceVariable, variable == .shortwave_radiation {
+                // Interpolation redistributes the mean over the full solar interval, including
+                // daylight before sunset when the instantaneous endpoint is already dark.
+                if let variable = field.variable as? NbmSurfaceVariable, variable == .shortwave_radiation {
+                    guard let hours = NbmDomain.solarIntervalHours(forecastHour: forecastHour, run: run.hour) else { continue }
                     grib2d.array.data = await solarConverter.convert(data: grib2d.array.data, variable: variable, member: 0,
-                        grid: domain.grid, time: timestamp, dtSeconds: domain.dtSeconds)
-                    // Analysis seeds KT but has no preceding forecast interval to store.
-                    if timestamp == run { continue }
+                        grid: domain.grid, time: timestamp, dtSeconds: hours * domain.dtSeconds)
                 }
 
                 // Scaling before compression with scalefactor
-                if let fma = variable.variable.multiplyAdd(domain: domain) {
+                if let fma = field.variable.multiplyAdd(domain: domain) {
                     grib2d.array.data.multiplyAdd(multiply: fma.multiply, add: fma.add)
                 }
                 
-                /// Calculate correct snowfall water equivalent based on liquid ratio
-                if let variable = variable.variable as? NbmSurfaceVariable {
-                    if variable == .snowfall || variable == .snowfall_water_equivalent || variable == .precipitation || variable == .snowfall_height {
-                        await inMemory.set(variable: variable, timestamp: timestamp, member: 0, data: grib2d.array)
-                        try await inMemory.calculateSnowfallWaterEquivalent(snowfall: .snowfall, liquidRatio: .snowfall_water_equivalent, precipitation: .precipitation, snowfallHeight: .snowfall_height, domainElevation: domainElevation, outVariable: NbmSurfaceVariable.snowfall_water_equivalent, writer: writer)
-                        if variable == .snowfall_water_equivalent {
-                            continue
-                        }
-                    }
+                if field.useForSnow, let variable = field.variable as? NbmSurfaceVariable {
+                    await inMemory.set(variable: variable, timestamp: timestamp, member: 0, data: grib2d.array)
+                    try await inMemory.calculateSnowfallWaterEquivalent(snowfall: .snowfall, liquidRatio: .snowfall_water_equivalent, precipitation: .precipitation, snowfallHeight: .snowfall_height, domainElevation: domainElevation, outVariable: NbmSurfaceVariable.snowfall_water_equivalent, writer: writer)
                 }
-                
-                try await writer.write( member: 0, variable: variable.variable, data: grib2d.array.data)
+                if field.writeOutput {
+                    try await writer.write(member: 0, variable: field.variable, data: grib2d.array.data)
+                }
             }
             let completed = i == timestamps.count - 1
             return try await writer.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadQueues: uploadQueues)
@@ -209,19 +221,33 @@ struct NbmDownload: AsyncCommand {
     }
 }
 
-/// Small helper structure to fuse domain and variable for more control in the gribindex selection
-struct NbmVariableAndDomain: CurlIndexedVariable {
+struct NbmGribField: CurlIndexedVariable {
     let variable: any NbmVariableDownloadable
-    let domain: NbmDomain
-    let timestep: Int
-    let previousTimestep: Int
-    let run: Int
+    let gribIndexName: String?
+    let useForSnow: Bool
+    let writeOutput: Bool
+    var exactMatch: Bool { true }
 
-    var exactMatch: Bool {
-        return true
-    }
-
-    var gribIndexName: String? {
-        return variable.gribIndexName(for: domain, timestep: timestep, previousTimestep: previousTimestep, run: run)
+    static func select(variables: [any NbmVariableDownloadable], domain: NbmDomain, timestep: Int, run: Int) -> [Self] {
+        let extended = domain.hasExtendedHourlyPrecipitation(run: run) && timestep > domain.sharedHourlyHorizon
+        let regular = domain.isRegularForecastHour(timestep, run: run)
+        // Extra Alaska steps through f048 are scheduled only for snow depth.
+        let extraVariable: NbmSurfaceVariable = extended ? .precipitation : .snow_depth
+        let needsSnow = regular && variables.contains { $0 as? NbmSurfaceVariable == .snowfall_water_equivalent }
+        var fields = [Self]()
+        fields.reserveCapacity(regular ? variables.count + 1 : 1)
+        for variable in variables {
+            let surface = variable as? NbmSurfaceVariable
+            if !regular && surface != extraVariable { continue }
+            guard let name = variable.gribIndexName(for: domain, timestep: timestep, run: run) else { continue }
+            let snowInput = surface == .snowfall || surface == .snowfall_water_equivalent || surface == .snowfall_height || (surface == .precipitation && !extended)
+            fields.append(Self(variable: variable, gribIndexName: name, useForSnow: needsSnow && snowInput, writeOutput: surface != .snowfall_water_equivalent))
+        }
+        // Six-hour snowfall must be capped by precipitation over the same interval.
+        // Keep that total separate from the hourly amount written to the database.
+        if extended && needsSnow && (timestep + run) % 6 == 0 {
+            fields.append(Self(variable: NbmSurfaceVariable.precipitation, gribIndexName: ":APCP:surface:\(timestep - 6)-\(timestep) hour acc fcst:", useForSnow: true, writeOutput: false))
+        }
+        return fields
     }
 }

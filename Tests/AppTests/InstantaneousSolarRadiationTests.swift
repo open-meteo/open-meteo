@@ -12,32 +12,83 @@ import Testing
         return mu > 0 ? projection * exp(-0.057 / mu) : 0
     }
 
-    @Test func lowSunDirectBeamLimit() {
+    private func afternoonGrid(at time: Timestamp, elevation: Float) -> RegularGrid {
+        let solarLongitude = -15 * (time.hourWithFraction - 12 + time.getSunEquationOfTime())
+        let hourAngle = acos(sin(elevation.degreesToRadians) / cos(time.getSunDeclination().degreesToRadians)).radiansToDegrees
+        return RegularGrid(nx: 1, ny: 1, latMin: 0, lonMin: solarLongitude + hourAngle, dx: 1, dy: 1)
+    }
+
+    @Test(arguments: [3600, 10800], [false, true])
+    func sunsetRadiationLimit(dtSeconds: Int, direct: Bool) {
         let time = Timestamp(2022, 8, 17, 18, 36)
+        let range = TimerangeDt(start: time, nTime: 1, dtSeconds: dtSeconds)
+        let mean = Zensun.calculateClearSkyRadiationBackwardsAveraged(grid: grid, locationRange: 0..<1, timerange: range, direct: direct).data[0]
+        // Just above the horizon, even 30 W/m² implies an implausibly large clear-sky scale.
+        var data: [Float] = [30]
+        let kt = Zensun.instantaneousSolarRadiationToBackwardsAverage(data: &data, previous: nil,
+            grid: grid, time: time, dtSeconds: dtSeconds, direct: direct)
+        #expect(kt[0] == 1.1)
+        #expect(abs(data[0] - 1.1 * Zensun.solarConstant * mean) < 0.01)
+    }
+
+    @Test(arguments: [false, true])
+    func sunsetLimitWithAndWithoutHistory(direct: Bool) {
+        let time = Timestamp(2022, 8, 17, 18, 45)
+        let range = TimerangeDt(start: time, nTime: 1, dtSeconds: 3600)
+        let mean = Zensun.calculateClearSkyRadiationBackwardsAveraged(grid: grid, locationRange: 0..<1, timerange: range, direct: direct).data[0]
+        let limit = 1.1 * Zensun.solarConstant * mean
+        if !direct { #expect(abs(limit - 70.20) < 0.02) }
+        for previous: [Float]? in [nil, [4]] {
+            var data: [Float] = [300]
+            let kt = Zensun.instantaneousSolarRadiationToBackwardsAverage(data: &data,
+                previous: previous.map { (time.add(-3600), $0) }, grid: grid, time: time, dtSeconds: 3600, direct: direct)
+            #expect(abs(data[0] - limit) < 0.01)
+            #expect(previous == nil ? kt[0].isNaN : kt[0] == 1.1)
+        }
+    }
+
+    @Test(arguments: [(Float(2), Float(0.65)), (10, 1.1), (12.5, 1.351814), (15, 1.6)])
+    func shortwaveLimitTransition(elevation: Float, expectedKt: Float) {
+        let time = Timestamp(2022, 8, 17, 12)
+        let grid = afternoonGrid(at: time, elevation: elevation)
+        let range = TimerangeDt(start: time, nTime: 1, dtSeconds: 3600)
+        let instant = Zensun.calculateRadiationInstant(grid: grid, timerange: range)[0]
+        var data = [1.6 * Zensun.solarConstant * haurwitz(instant, at: time)]
+        // At 2° the bounded observation and the previous KT each have half the weight.
+        let kt = Zensun.instantaneousSolarRadiationToBackwardsAverage(data: &data,
+            previous: (time.add(-3600), [0.2]), grid: grid, time: time, dtSeconds: 3600)
+        #expect(abs(kt[0] - expectedKt) < 0.0001)
+    }
+
+    @Test func daytimeDirectBeamLimit() {
+        // Above 15° the extraterrestrial ceiling still applies to direct radiation.
+        let time = Timestamp(2022, 8, 17, 12)
         let range = TimerangeDt(start: time, nTime: 1, dtSeconds: 3600)
         let maximum = Zensun.calculateRadiationBackwardsAveraged(grid: grid, locationRange: 0..<1, timerange: range).data[0] * Zensun.solarConstant
-        var beam: [Float] = [10]
+        var beam: [Float] = [2000]
         let scale = Zensun.instantaneousSolarRadiationToBackwardsAverage(data: &beam, previous: nil,
             grid: grid, time: time, dtSeconds: 3600, direct: true)
         #expect(scale[0].isFinite)
         #expect(abs(beam[0] - maximum) < 0.001)
     }
 
-    @Test(arguments: [false, true])
-    func instantToMeanRoundTrip(direct: Bool) async {
+    @Test(arguments: [false, true], [Float(40), 50])
+    func instantToMeanRoundTrip(direct: Bool, watts: Float) async {
         let converter = InstantaneousSolarRadiationConverter<String>()
         for hour in [6, 17] {
             let time = Timestamp(2022, 8, 17, hour)
             let range = TimerangeDt(start: time, nTime: 1, dtSeconds: 3600)
-            let instant = Zensun.calculateInstantRadiation([50], latitude: 47, longitude: 4.5, timerange: range, output: direct ? .direct : .shortwave)
+            let instant = Zensun.calculateInstantRadiation([watts], latitude: 47, longitude: 4.5, timerange: range, output: direct ? .direct : .shortwave)
             let model = await converter.convert(data: instant, variable: direct ? "direct" : "shortwave",
                 member: 0, grid: grid, time: time, dtSeconds: 3600, direct: direct)
             var satellite = instant
             Zensun.instantaneousSolarRadiationToBackwardsAverages(timeOrientedData: &satellite,
                 grid: grid, locationRange: 0..<1, timerange: range, sunDeclinationCutOffDegrees: 1,
                 scanTimeDifferenceHours: [0], direct: direct)
-            #expect(arraysEqual(model, [50], accuracy: 0.001))
-            #expect(arraysEqual(satellite, [50], accuracy: 0.001))
+            // Only the stronger morning beam exceeds the low-sun Meinel limit.
+            let expected = direct && hour == 6 && watts == 50 ? Float(47.57) : watts
+            #expect(abs(model[0] - expected) < 0.01)
+            #expect(arraysEqual(satellite, [watts], accuracy: 0.001))
         }
     }
 
@@ -241,9 +292,7 @@ import Testing
     func blendsFromThreeToOneDegrees(elevation: Float, expectedKt: Float, expectedRadiation: Float) {
         let time = Timestamp(2022, 8, 17, 12)
         // Position an equatorial grid point at the requested afternoon solar elevation.
-        let solarLongitude = -15 * (time.hourWithFraction - 12 + time.getSunEquationOfTime())
-        let hourAngle = acos(sin(elevation.degreesToRadians) / cos(time.getSunDeclination().degreesToRadians)).radiansToDegrees
-        let grid = RegularGrid(nx: 1, ny: 1, latMin: 0, lonMin: solarLongitude + hourAngle, dx: 1, dy: 1)
+        let grid = afternoonGrid(at: time, elevation: elevation)
         let range = TimerangeDt(start: time, nTime: 1, dtSeconds: 3600)
         let instant = Zensun.calculateRadiationInstant(grid: grid, timerange: range)[0]
         let mean = Zensun.calculateClearSkyRadiationBackwardsAveraged(grid: grid, locationRange: 0..<1, timerange: range).data[0]

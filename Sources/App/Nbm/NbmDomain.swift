@@ -52,30 +52,44 @@ enum NbmDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
         return 1
     }
 
-    func forecastHours(run: Int) -> [Int] {
-        // Has no hour 0
-        // 1 to 63 hourly, 36 to 192 3-hourly, 192 to 264 in 6-hourly
-        // 270 to 384 is available 10 hours later for run 0z and 12z. This data is not used
-        /**
-         0z 35,36,39 ... 186,189,195 ... 264
-         1z 36, 38, 41 ... 185,188,191,197 ... 263 ... ONLY PRECP 1z full 1h until 264
-         2z 36,37,40 ... 184,187,190,196 ... 262
-         3z 35,36,39 ... 186,189,195 ... 261
-         4z 35,36,38,41 ... 185,188,194 ... 260
-         5z 36,37,40 ... 184,187,193 ... 259
-         6z 35,36,39 ... 189,192,198 ... 264 (like 0z)
-         7z full 1h until 264 (like 1z)
-         8z 36,37,40 ... 184,187,190,196 ... 262 (like 2z)
-         9z 35,36,39 ... 186,189,195 ... 261 (like 3z)
-         */
-        switch run % 6 {
-        case 1:  return Array(1..<37) + Array(stride(from: 38, to: 191, by: 3)) + Array(stride(from: 191, through: 263, by: 6))
-        case 2:  return Array(1..<37) + Array(stride(from: 37, to: 190, by: 3)) + Array(stride(from: 190, through: 262, by: 6))
-        case 3:  return Array(1..<36) + Array(stride(from: 36, to: 189, by: 3)) + Array(stride(from: 189, through: 261, by: 6))
-        case 4:  return Array(1..<37) + Array(stride(from: 38, to: 188, by: 3)) + Array(stride(from: 188, through: 260, by: 6))
-        case 5:  return Array(1..<37) + Array(stride(from: 37, to: 187, by: 3)) + Array(stride(from: 187, through: 259, by: 6))
-        default: return Array(1..<36) + Array(stride(from: 36, to: 192, by: 3)) + Array(stride(from: 192, through: 264, by: 6))
+    /// Hourly coverage shared by precipitation, snowfall and precipitation probability.
+    var sharedHourlyHorizon: Int {
+        switch self {
+        case .nbm_conus: return 48
+        case .nbm_alaska: return 36
         }
+    }
+
+    /// DSWRF switches to UTC-aligned three-hour samples after hour 36 on both grids.
+    /// The first interval can be shorter on off-cycle runs. Skip six-hour samples.
+    static func solarIntervalHours(forecastHour: Int, run: Int) -> Int? {
+        if forecastHour <= 36 { return 1 }
+        guard forecastHour <= 192 - run % 6, (forecastHour + run) % 3 == 0 else { return nil }
+        return min(3, forecastHour - 36)
+    }
+
+    /// The 01, 07, 13 and 19 UTC CONUS core runs include one-hour APCP through f264.
+    func hasExtendedHourlyPrecipitation(run: Int) -> Bool {
+        self == .nbm_conus && run % 6 == 1
+    }
+
+    func isRegularForecastHour(_ hour: Int, run: Int) -> Bool {
+        if hour <= sharedHourlyHorizon { return true }
+        let validHour = hour + run % 6
+        return validHour % (validHour <= 192 ? 3 : 6) == 0
+    }
+
+    /// Both grids publish hourly SNOD through f048. Only 01/07/13/19 UTC runs
+    /// continue on the regular schedule, excluding precipitation-only files.
+    func hasSnowDepth(forecastHour: Int, run: Int) -> Bool {
+        forecastHour <= 48 || (run % 6 == 1 && isRegularForecastHour(forecastHour, run: run))
+    }
+
+    func forecastHours(run: Int, includePrecipitation: Bool = true, includeSnowDepth: Bool = true) -> [Int] {
+        if includePrecipitation && hasExtendedHourlyPrecipitation(run: run) {
+            return Array(1...264)
+        }
+        return (1...264).filter { isRegularForecastHour($0, run: run) || (includeSnowDepth && hasSnowDepth(forecastHour: $0, run: run)) }
     }
 
     var levels: [Int] {

@@ -1,31 +1,31 @@
 /// Required additions to a GFS variable to make it downloadable
 protocol NbmVariableDownloadable: GenericVariable {
-    func gribIndexName(for domain: NbmDomain, timestep: Int, previousTimestep: Int, run: Int) -> String?
+    func gribIndexName(for domain: NbmDomain, timestep: Int, run: Int) -> String?
     func multiplyAdd(domain: NbmDomain) -> (multiply: Float, add: Float)?
 }
 
 extension NbmSurfaceVariable: NbmVariableDownloadable {
-    func gribIndexName(for domain: NbmDomain, timestep: Int, previousTimestep: Int, run: Int) -> String? {
-        // Note: Aggregations are only available every 6 hours, while instant values are 3 hourly after hour 40
-
-        /// NBM uses 6 hourly models below. Probabilities are emited to 6 hours alignments
+    func gribIndexName(for domain: NbmDomain, timestep: Int, run: Int) -> String? {
+        // Six-hour accumulations end at 00, 06, 12 and 18 UTC.
         let relTime = timestep + run % 6
+        // CAPE, visibility and surface temperature keep their UTC-aligned
+        // three-hour schedule during the CONUS hourly extension.
+        let isExtraHourlyStep = domain == .nbm_conus && timestep > 36 && relTime % 3 != 0
 
         switch self {
         case .temperature_2m:
             return ":TMP:2 m above ground:\(timestep) hour fcst:"
         case .surface_temperature:
+            if isExtraHourlyStep { return nil }
             return ":TMP:surface:\(timestep) hour fcst:"
         case .cape:
+            if isExtraHourlyStep { return nil }
             return ":CAPE:surface:\(timestep) hour fcst:"
         case .shortwave_radiation:
-            if timestep - previousTimestep > 1 {
-                // Instantaneous radiation can be processed with 1-hour intervals. Disregard the 3-hourly and 6-hourly data.
-                return nil
-            }
+            guard NbmDomain.solarIntervalHours(forecastHour: timestep, run: run) != nil else { return nil }
             return ":DSWRF:surface:\(timestep) hour fcst:"
         case .precipitation:
-            if timestep > 36 {
+            if timestep > domain.sharedHourlyHorizon && !domain.hasExtendedHourlyPrecipitation(run: run) {
                 return relTime % 6 != 0 ? nil : ":APCP:surface:\(timestep - 6)-\(timestep) hour acc fcst:"
             }
             return ":APCP:surface:\(timestep - 1)-\(timestep) hour acc fcst:"
@@ -41,27 +41,40 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
             return ":WDIR:10 m above ground:\(timestep) hour fcst:"
         case .wind_direction_80m:
             return ":WDIR:80 m above ground:\(timestep) hour fcst:"
+        case .snow_depth:
+            guard domain.hasSnowDepth(forecastHour: timestep, run: run) else { return nil }
+            return ":SNOD:surface:\(timestep) hour fcst:"
         case .snowfall_water_equivalent:
             // This is liquid ratio which is converted to snowfall water equivalent while downloading
             return ":SNOWLR:surface:\(timestep) hour fcst:"
         case .snowfall_height:
             return ":SNOWLVL:0 m above mean sea level:\(timestep) hour fcst:"
         case .snowfall:
-            if timestep > 36 {
+            if timestep > domain.sharedHourlyHorizon {
                 return relTime % 6 != 0 ? nil : ":ASNOW:surface:\(timestep - 6)-\(timestep) hour acc fcst:"
             }
             return ":ASNOW:surface:\(timestep - 1)-\(timestep) hour acc fcst:"
         case .wind_gusts_10m:
             return ":GUST:10 m above ground:\(timestep) hour fcst:"
         case .visibility:
-            return timestep > 78 ? nil : ":VIS:surface:\(timestep) hour fcst:"
+            // CONUS VIS ends at the last six-hour UTC boundary at or before forecast hour 80.
+            let lastVisibilityHour = domain == .nbm_conus ? 80 - (run + 80) % 6 : 78
+            return isExtraHourlyStep || timestep > lastVisibilityHour ? nil : ":VIS:surface:\(timestep) hour fcst:"
         case .thunderstorm_probability:
-            if timestep > 36 {
-                return relTime % 6 != 0 || relTime >= 192 ? nil : ":TSTM:surface:\(timestep - 6)-\(timestep) hour acc fcst:probability forecast"
+            // Prefer the shortest available window. Longer windows end on UTC boundaries.
+            let hours: Int
+            if timestep <= 36 {
+                hours = 1
+            } else if timestep <= 84 {
+                guard relTime % 3 == 0 else { return nil }
+                hours = 3
+            } else {
+                guard relTime <= 192, relTime % 6 == 0 else { return nil }
+                hours = 6
             }
-            return ":TSTM:surface:\(timestep - 1)-\(timestep) hour acc fcst:probability forecast"
+            return ":TSTM:surface:\(timestep - hours)-\(timestep) hour acc fcst:probability forecast"
         case .precipitation_probability:
-            if timestep > 36 {
+            if timestep > domain.sharedHourlyHorizon {
                 return relTime % 6 != 0 ? nil : ":APCP:surface:\(timestep - 6)-\(timestep) hour acc fcst:prob >0.254:prob fcst 255/255"
             }
             return ":APCP:surface:\(timestep - 1)-\(timestep) hour acc fcst:prob >0.254:prob fcst 255/255"
@@ -90,7 +103,7 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
 }
 
 extension NbmPressureVariable: NbmVariableDownloadable {
-    func gribIndexName(for domain: NbmDomain, timestep: Int, previousTimestep: Int, run: Int) -> String? {
+    func gribIndexName(for domain: NbmDomain, timestep: Int, run: Int) -> String? {
         return nil
     }
 
