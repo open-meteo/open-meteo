@@ -297,6 +297,32 @@ import OpenMeteoSdk
         #expect(probability == [0, 20, 60, 100])
     }
 
+    @Test func ensembleSnowfallWithoutFrozenPercent() async throws {
+        try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
+        let run = Timestamp(2026, 9, 20)
+        let time = run.add(hours: 1)
+        let writer = OmSpatialTimestepWriter(domain: ProbabilityTestDomain(), run: run, time: time, storeOnDisk: false, realm: nil, logger: Logger(label: "rrfs-snowfall-test"))
+        let storage = VariablePerMemberStorage<GfsSurfaceField>()
+        // When the frozen fraction is unavailable, only temperatures below freezing imply snow.
+        await storage.set(variable: .precipitation, timestamp: time, member: 0, data: Array2D(data: [2, 2, 2, 2], nx: 4, ny: 1))
+        await storage.set(variable: .frozen_precipitation_percent, timestamp: time, member: 0, data: Array2D(data: [-50, -50, -50, -50], nx: 4, ny: 1))
+        await storage.set(variable: .temperature_2m, timestamp: time, member: 0, data: Array2D(data: [-6, 0, 3, .nan], nx: 4, ny: 1))
+        // A download with --only-variables can omit temperature altogether.
+        await storage.set(variable: .precipitation, timestamp: time, member: 1, data: Array2D(data: [2, 2, 0, 2], nx: 4, ny: 1))
+        await storage.set(variable: .frozen_precipitation_percent, timestamp: time, member: 1, data: Array2D(data: [0, 50, -50, -50], nx: 4, ny: 1))
+        try await storage.calculateSnowfallAmount(precipitation: .precipitation, frozen_precipitation_percent: .frozen_precipitation_percent, temperature_2m: .temperature_2m,
+                                                  outVariable: NcepRrfsEnsembleSurfaceVariable.snowfall_water_equivalent, writer: writer)
+        let handles = try await writer.finalise()
+        let withTemperature = try #require(handles.first { $0.member == 0 })
+        let withoutTemperature = try #require(handles.first { $0.member == 1 })
+        let estimated = try await withTemperature.reader.read(range: [0..<1, 0..<4])
+        let reported = try await withoutTemperature.reader.read(range: [0..<1, 0..<4])
+        #expect(estimated.prefix(3) == [2, 0, 0])
+        #expect(estimated[3].isNaN)
+        #expect(reported.prefix(3) == [0, 1, 0])
+        #expect(reported[3].isNaN)
+    }
+
     @Test func domainSchedulesAndMemberUrls() async throws {
         let run = Timestamp(2026, 9, 20)
         #expect(NcepRrfsDomain.ncep_rrfs_conus.forecastHours == 0...84)

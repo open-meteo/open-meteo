@@ -231,9 +231,10 @@ extension VariablePerMemberStorage {
     }
     
     /// Calculate snowfall water equivalent based on precipitation and frozen precipitation percent
-    /// `frozen_precipitation_percent` is given in percent [0-100]. Multiply with precipitation to get the amount. Note: For whatever reason it can be `-50%`. Used for GFS, NAM and HRRR
+    /// NCEP reports -50 when the frozen fraction is unavailable at the end of a step.
+    /// Precipitation may have fallen earlier in the step, so estimate its phase from the 2 m temperature.
     /// Correct for rounding issues to prevent 0.1mm rain
-    func calculateSnowfallAmount(precipitation: V, frozen_precipitation_percent: V, outVariable: any GenericVariable, writer: OmSpatialTimestepWriter) async throws {
+    func calculateSnowfallAmount(precipitation: V, frozen_precipitation_percent: V, temperature_2m: V, outVariable: any GenericVariable, writer: OmSpatialTimestepWriter) async throws {
         let scalefactor = outVariable.scalefactor
         for (t, handles) in self.data.groupedPreservedOrder(by: { $0.key.timestampAndMember }) {
             guard
@@ -242,17 +243,24 @@ extension VariablePerMemberStorage {
                 let frozen_precipitation_percent = handles.first(where: { $0.key.variable == frozen_precipitation_percent }) else {
                 continue
             }
-            let snowWater = zip(frozen_precipitation_percent.value.data, precipitation.value.data).map({
-                let precip = $1
-                let snowWater = min(max($0 / 100 * $1, 0), $1)
+            let temperatures = handles.first(where: { $0.key.variable == temperature_2m })?.value.data
+            let snowWater = zip(frozen_precipitation_percent.value.data, precipitation.value.data).enumerated().map { i, values -> Float in
+                let (frozenPercent, precip) = values
+                if frozenPercent < 0 && precip > 0 {
+                    guard let temperatures, temperatures.indices.contains(i), temperatures[i].isFinite else {
+                        return .nan
+                    }
+                    return temperatures[i] < 0 ? precip : 0
+                }
+                let snowWater = min(max(frozenPercent / 100 * precip, 0), precip)
                 let snowWaterScaled = round(snowWater * scalefactor) / scalefactor
                 let precipScaled = round(precip * scalefactor) / scalefactor
                 /// Calculate scaled rainfall amount
                 let rainScaled = precipScaled - snowWaterScaled
                 /// If frozen precip probability is >50%, but a small rain amount remains due to rounding (0.1mm rain), remove it
                 /// Checking for 0.11 and 0.21 to prevent floating point issues
-                return ($0 >= 50 && precipScaled >= 0.21 && rainScaled <= 0.11) ? precip : snowWater
-            })
+                return (frozenPercent >= 50 && precipScaled >= 0.21 && rainScaled <= 0.11) ? precip : snowWater
+            }
             try await writer.write(member: t.member, variable: outVariable, data: snowWater)
         }
     }

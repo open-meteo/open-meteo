@@ -234,6 +234,8 @@ Both conversions retain their coefficients separately per variable and member, w
 
 Snowfall water equivalent uses cumulative `TSNOWP` for the deterministic hourly and 15-minute products, differenced into interval amounts in mm. The reduced ensemble product supplies `CPOFP` instead, used to estimate snowfall water equivalent from precipitation times the frozen fraction.
 
+NCEP reports `CPOFP` as -50 when the fraction is unavailable, for example when precipitation stops before the end of the hour. In that case, precipitation counts as snow if the 2 m temperature is below 0 °C and as rain at or above 0 °C. If the temperature is also missing, snowfall remains unknown for wet cells and zero for dry cells.
+
 ### Cloud heights and frozen water
 
 - `cloud_base`, `cloud_ceiling` and `cloud_top` are available in both hourly deterministic domains and the 15-minute CONUS domain. Cloud base is the lowest detected cloud base, ceiling is the lowest broken/overcast cloud-base diagnostic, and cloud top is the upper cloud boundary. Each uses its distinct `HGT` GRIB level. The GRIB heights are above sea level; ingestion subtracts model terrain to store metres above ground, with sea elevation treated as zero and negative resulting heights clamped to zero. Missing coverage and no-cloud values remain NaN. See the [UPP field definitions](https://upp.readthedocs.io/en/upp_v10.1.0/UPP_GRIB2_Table.html).
