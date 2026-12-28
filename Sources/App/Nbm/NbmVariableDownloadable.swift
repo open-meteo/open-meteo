@@ -58,10 +58,18 @@ extension NbmSurfaceVariable: NbmVariableDownloadable {
             let lastVisibilityHour = domain == .nbm_conus ? 80 - (run + 80) % 6 : 78
             return isExtraHourlyStep || timestep > lastVisibilityHour ? nil : ":VIS:surface:\(timestep) hour fcst:"
         case .thunderstorm_probability:
-            if timestep > 36 {
-                return relTime % 6 != 0 || relTime >= 192 ? nil : ":TSTM:surface:\(timestep - 6)-\(timestep) hour acc fcst:probability forecast"
+            // Prefer the shortest available window. Longer windows end on UTC boundaries.
+            let hours: Int
+            if timestep <= 36 {
+                hours = 1
+            } else if timestep <= 84 {
+                guard relTime % 3 == 0 else { return nil }
+                hours = 3
+            } else {
+                guard relTime <= 192, relTime % 6 == 0 else { return nil }
+                hours = 6
             }
-            return ":TSTM:surface:\(timestep - 1)-\(timestep) hour acc fcst:probability forecast"
+            return ":TSTM:surface:\(timestep - hours)-\(timestep) hour acc fcst:probability forecast"
         case .precipitation_probability:
             if timestep > domain.lastHourlyPrecipitationHour {
                 return relTime % 6 != 0 ? nil : ":APCP:surface:\(timestep - 6)-\(timestep) hour acc fcst:prob >0.254:prob fcst 255/255"

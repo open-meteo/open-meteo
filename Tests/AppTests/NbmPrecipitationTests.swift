@@ -37,7 +37,21 @@ import Testing
         #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 51, run: 0) == nil)
         #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 54, run: 0) == ":APCP:surface:48-54 hour acc fcst:")
         #expect(precipitation.gribIndexName(for: .nbm_alaska, timestep: 42, run: 0) == ":APCP:surface:36-42 hour acc fcst:")
-        #expect(NbmSurfaceVariable.thunderstorm_probability.gribIndexName(for: .nbm_conus, timestep: 37, run: 0) == nil)
+        #expect(NbmSurfaceVariable.precipitation_probability.gribIndexName(for: .nbm_conus, timestep: 51, run: 0) == nil)
+        #expect(NbmSurfaceVariable.precipitation_probability.gribIndexName(for: .nbm_conus, timestep: 54, run: 0) == ":APCP:surface:48-54 hour acc fcst:prob >0.254:prob fcst 255/255")
+    }
+
+    @Test func thunderstormProbabilityWindows() {
+        let thunder = NbmSurfaceVariable.thunderstorm_probability
+        #expect(thunder.gribIndexName(for: .nbm_conus, timestep: 36, run: 0) == ":TSTM:surface:35-36 hour acc fcst:probability forecast")
+        #expect(thunder.gribIndexName(for: .nbm_conus, timestep: 37, run: 0) == nil)
+        #expect(thunder.gribIndexName(for: .nbm_conus, timestep: 39, run: 0) == ":TSTM:surface:36-39 hour acc fcst:probability forecast")
+        #expect(thunder.gribIndexName(for: .nbm_alaska, timestep: 84, run: 0) == ":TSTM:surface:81-84 hour acc fcst:probability forecast")
+        #expect(thunder.gribIndexName(for: .nbm_conus, timestep: 87, run: 0) == nil)
+        #expect(thunder.gribIndexName(for: .nbm_conus, timestep: 83, run: 4) == ":TSTM:surface:80-83 hour acc fcst:probability forecast")
+        #expect(thunder.gribIndexName(for: .nbm_conus, timestep: 86, run: 4) == ":TSTM:surface:80-86 hour acc fcst:probability forecast")
+        #expect(thunder.gribIndexName(for: .nbm_conus, timestep: 188, run: 4) == ":TSTM:surface:182-188 hour acc fcst:probability forecast")
+        #expect(thunder.gribIndexName(for: .nbm_conus, timestep: 194, run: 4) == nil)
     }
 
     @Test(arguments: [NbmSurfaceVariable.cape, .visibility, .surface_temperature])
