@@ -901,4 +901,14 @@ extension InlineArray {
         #expect(pos8.x == 4.8300066)
         #expect(pos8.y == 3.3899925)
     }
+
+    @Test func elevationInFeet() {
+        let metres: [Float] = [6, -10, 8848, .nan]
+        let feet = DemController.convert(elevation: metres, lengthUnit: .imperial)
+        #expect(Array(feet[0..<3]) == [20, -33, 29029])
+        #expect(feet[3].isNaN)
+        for lengthUnit in [LengthUnit.metric, nil] {
+            #expect(Array(DemController.convert(elevation: metres, lengthUnit: lengthUnit)[0..<3]) == [6, -10, 8848])
+        }
+    }
 }

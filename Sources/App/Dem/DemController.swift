@@ -29,14 +29,21 @@ struct DemController {
                     throw ForecastApiError.longitudeMustBeInRangeOfMinus180to180(given: longitude)
                 }
             }
-            return DemResponder(latitude: latitude, longitude: longitude)
+            return DemResponder(latitude: latitude, longitude: longitude, lengthUnit: params.length_unit)
         }
+    }
+
+    /// Elevation is in metres. `length_unit=imperial` returns whole feet, as the elevation model is only accurate to a few metres
+    static func convert(elevation: [Float], lengthUnit: LengthUnit?) -> [Float] {
+        guard lengthUnit == .imperial else { return elevation }
+        return elevation.map { ($0 * 3.280839895).rounded() }
     }
 }
 
 fileprivate struct DemResponder: ForecastapiResponder {
     let latitude: [Float]
     let longitude: [Float]
+    let lengthUnit: LengthUnit?
 
     func calculateQueryWeight() -> Float {
         return Float(latitude.count)
@@ -49,7 +56,7 @@ fileprivate struct DemResponder: ForecastapiResponder {
         var headers = HTTPHeaders()
         headers.add(name: .contentType, value: "application/json")
         return Response(status: .ok, headers: headers, body: .init(string: """
-           {"elevation":\(elevation)}
+           {"elevation":\(DemController.convert(elevation: elevation, lengthUnit: lengthUnit))}
            """))
     }
 }
