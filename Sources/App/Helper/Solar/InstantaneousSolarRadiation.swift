@@ -9,7 +9,8 @@ extension Zensun {
     /// KT scales the Haurwitz or direct Meinel profile, including Earth–Sun distance.
     /// Blend linearly from current KT at 3°
     /// to cached KT at 1°, retaining the blended KT for the next step.
-    /// Without usable history, use current KT above 1°; at or below 1°, leave values unscaled. Missing values stay missing.
+    /// At or below 1° without history, retain the sample subject to the low-sun clear-sky limit.
+    /// Missing values stay missing.
     public static func instantaneousSolarRadiationToBackwardsAverage(
         data: inout [Float], previous: (time: Timestamp, clearnessIndex: [Float])?, grid: any Gridable,
         time: Timestamp, dtSeconds: Int, direct: Bool = false
@@ -22,6 +23,8 @@ extension Zensun {
         let irradiance = solarConstant / (radius * radius)
         let minimumElevation = sin(Float(1).degreesToRadians)
         let fullWeightElevation = sin(Float(3).degreesToRadians)
+        // Cached KT is used only below 3°, inside the full low-sun limit.
+        let scaleLimit = Float(lowSunTolerance)
         let step = SolarIntegral.Step(time, dtSeconds: dtSeconds)
         var clearnessIndex = [Float](repeating: .nan, count: data.count)
         for i in data.indices {
@@ -37,18 +40,23 @@ extension Zensun {
             let instantaneousElevation = solar.a + solar.b * cos(step.lower - location.longitude)
             if instantaneousElevation > minimumElevation {
                 let instant = SolarIntegral.clearSkyProfile(mu: instantaneousElevation, direct: direct)
-                let currentKt = max(data[i], 0) / (instant * irradiance)
+                // Near sunset a small flux divided by a vanishing clear-sky profile can
+                // overwhelm the previous KT. Limit the sample before blending and caching.
+                var currentKt = max(data[i], 0) / (instant * irradiance)
+                if currentKt > scaleLimit {
+                    currentKt = Float(applyLowSunLimit(Double(currentKt), limit: lowSunTolerance, at: Double(instantaneousElevation)))
+                }
                 if instantaneousElevation < fullWeightElevation, let previous, previous.clearnessIndex[i].isFinite {
                     let elevation = asin(instantaneousElevation).radiansToDegrees
                     let weight = (elevation - 1) / 2
-                    clearnessIndex[i] = weight * currentKt + (1 - weight) * max(previous.clearnessIndex[i], 0)
+                    clearnessIndex[i] = weight * currentKt + (1 - weight) * min(max(previous.clearnessIndex[i], 0), scaleLimit)
                 } else {
                     clearnessIndex[i] = currentKt
                 }
             } else if let previous, previous.clearnessIndex[i].isFinite {
-                clearnessIndex[i] = max(previous.clearnessIndex[i], 0)
+                clearnessIndex[i] = min(max(previous.clearnessIndex[i], 0), scaleLimit)
             } else {
-                data[i] = max(data[i], 0)
+                data[i] = min(max(data[i], 0), scaleLimit * irradiance * mean)
                 continue
             }
             if direct {

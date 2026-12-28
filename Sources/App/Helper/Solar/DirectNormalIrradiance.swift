@@ -50,7 +50,7 @@ extension Zensun {
             let projection = sun.daylightProjection.integral
             guard projection > 0 else { return 0 }
             let beam = sun.daylightDNI(horizontal, projection: projection)
-            guard sun.minimumCosZenith < dniLimitEnd else { return Float(beam) }
+            guard sun.minimumCosZenith < lowSunLimitEnd else { return Float(beam) }
             var energy = 0.0
             for (angle, weight) in sun.daylightSamples(beam: beam) {
                 energy += weight * sun.limitedDNI(beam, at: sun.cosZenith(at: angle))
@@ -150,10 +150,18 @@ extension Zensun {
     // Apply the 110% clear-sky limit through 10° and release it smoothly by 15°.
     private static let meinelBase = 0.7
     private static let meinelExponent = 0.678
-    private static let dniTolerance = 1.1
-    private static let dniLimitStart = sin(10 * Double.pi / 180)
-    private static let dniLimitEnd = sin(15 * Double.pi / 180)
-    private static let transmissionAtLimitEnd = meinelTransmission(dniLimitEnd)
+    static let lowSunTolerance = 1.1
+    private static let lowSunLimitStart = sin(10 * Double.pi / 180)
+    private static let lowSunLimitEnd = sin(15 * Double.pi / 180)
+    private static let transmissionAtLimitEnd = meinelTransmission(lowSunLimitEnd)
+
+    /// Shared by DNI and the clear-sky scale used for instantaneous radiation forecasts.
+    static func applyLowSunLimit(_ value: Double, limit: Double, at mu: Double) -> Double {
+        guard value > limit, mu < lowSunLimitEnd else { return value }
+        guard mu > lowSunLimitStart else { return limit }
+        let weight = smoothstep((mu - lowSunLimitStart) / (lowSunLimitEnd - lowSunLimitStart))
+        return limit + weight * (value - limit)
+    }
 
     /// Smoothstep has zero slope at both ends of the transition.
     @inline(__always) static func smoothstep(_ value: Double) -> Double {
@@ -258,12 +266,9 @@ extension Zensun {
         }
 
         func limitedDNI(_ dni: Double, at mu: Double) -> Double {
-            guard mu < dniLimitEnd, dni > 0 else { return dni }
-            let limit = dniTolerance * extraterrestrialDNI * meinelTransmission(mu)
-            guard dni > limit else { return dni }
-            guard mu > dniLimitStart else { return limit }
-            let weight = smoothstep((mu - dniLimitStart) / (dniLimitEnd - dniLimitStart))
-            return limit + weight * (dni - limit)
+            guard mu < lowSunLimitEnd, dni > 0 else { return dni }
+            let limit = lowSunTolerance * extraterrestrialDNI * meinelTransmission(mu)
+            return applyLowSunLimit(dni, limit: limit, at: mu)
         }
 
         /// Rounding near sunrise or sunset can imply a beam above the extraterrestrial flux.
@@ -317,7 +322,7 @@ extension Zensun {
 
         /// Invert the Meinel limit below the end of its low-sun transition.
         func cosZenithAtDNILimit(_ dni: Double) -> Double {
-            let ratio = dni / (dniTolerance * extraterrestrialDNI)
+            let ratio = dni / (lowSunTolerance * extraterrestrialDNI)
             guard ratio < transmissionAtLimitEnd else { return .infinity }
             return pow(log(meinelBase) / log(ratio), 1 / meinelExponent)
         }
@@ -325,10 +330,10 @@ extension Zensun {
         @inline(__always) func daylightSamples(beam: Double = 0, minimumProjection: Double = 0, panelCrossings: (Double, Double)? = nil) -> DaylightSamples {
             let (current, previous) = daylight(minimumProjection: minimumProjection)
             // Split at the beam crossing and both ends of the 10–15° transition.
-            let beamAngles: BeamAngles? = if beam > 0, minimumCosZenith < dniLimitEnd {
+            let beamAngles: BeamAngles? = if beam > 0, minimumCosZenith < lowSunLimitEnd {
                 BeamAngles(crossing: hourAngle(at: cosZenithAtDNILimit(beam)),
-                           startFade: hourAngle(at: dniLimitStart),
-                           endFade: hourAngle(at: dniLimitEnd))
+                           startFade: hourAngle(at: lowSunLimitStart),
+                           endFade: hourAngle(at: lowSunLimitEnd))
             } else {
                 nil
             }
