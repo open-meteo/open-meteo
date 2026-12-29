@@ -158,11 +158,6 @@ struct DownloadCmaCommand: AsyncCommand {
                 return nil
             }
         case "surface":
-            switch shortName {
-            case "ssrc": return CmaSurfaceVariable.shortwave_radiation_clear_sky
-            case "ssr": return CmaSurfaceVariable.shortwave_radiation
-            default: break
-            }
             switch parameterName {
             case "Temperature": return CmaSurfaceVariable.surface_temperature
             case "Total precipitation": return CmaSurfaceVariable.precipitation
@@ -293,6 +288,7 @@ struct DownloadCmaCommand: AsyncCommand {
             do {
                 let h = try await curl.withGribStream(url: url, bzip2Decode: false, nConcurrent: concurrent) { stream in
                     let previousScoped = await previous.copy()
+                    let radiationComponents = VariablePerMemberStorage<CmaRadiationComponent>()
                     let writer = OmSpatialTimestepWriter(domain: domain, run: run, time: timestamp, storeOnDisk: true, realm: nil, logger: logger)
                     // Process each grib message concurrently. Independent from download thread
                     try await stream.foreachConcurrent(nConcurrent: concurrent) { message in
@@ -309,7 +305,8 @@ struct DownloadCmaCommand: AsyncCommand {
                         if stepType == "accum" && forecastHour == 0 {
                             return
                         }
-                        guard let variable = getCmaVariable(logger: logger, message: message) else {
+                        let radiationComponent = CmaRadiationComponent(message: message)
+                        guard let variable = radiationComponent?.variable ?? getCmaVariable(logger: logger, message: message) else {
                             return
                         }
                         if let variable = variable as? CmaSurfaceVariable {
@@ -322,6 +319,15 @@ struct DownloadCmaCommand: AsyncCommand {
                         // message.dumpAttributes()
                         try grib2d.load(message: message)
                         grib2d.array.shift180LongitudeAndFlipLatitude()
+                        
+                        // Wait until net and upward radiation are available to calculate downward radiation
+                        if let radiationComponent {
+                            await radiationComponents.set(variable: radiationComponent, timestamp: timestamp, member: 0, data: grib2d.array)
+                            guard let pair = await radiationComponents.getTwoRemoving(first: radiationComponent.with(flux: .net), second: radiationComponent.with(flux: .upward), timestamp: timestamp) else {
+                                return
+                            }
+                            grib2d.array.data = CmaRadiationComponent.downward(net: pair.first.data, upward: pair.second.data)
+                        }
                         
                         // Scaling before compression with scalefactor
                         if let fma = variable.multiplyAdd {
@@ -348,5 +354,57 @@ struct DownloadCmaCommand: AsyncCommand {
         await curl.printStatistics()
         Process.alarm(seconds: 0)
         return handles
+    }
+}
+
+/// CMA does not provide downward shortwave radiation at the surface, only the net and the upward (reflected) flux.
+struct CmaRadiationComponent: Hashable, Sendable {
+    enum Flux {
+        case net
+        case upward
+    }
+
+    /// Downward radiation variable that is calculated from both fluxes
+    let variable: CmaSurfaceVariable
+    let flux: Flux
+
+    init(variable: CmaSurfaceVariable, flux: Flux) {
+        self.variable = variable
+        self.flux = flux
+    }
+
+    /// Codes are from GRIB2 table 4.2-0-4 (meteorological products, shortwave radiation)
+    init?(typeOfLevel: String, discipline: Int, parameterCategory: Int, parameterNumber: Int) {
+        // The same parameters are also available for the top of the atmosphere
+        guard typeOfLevel == "surface", discipline == 0, parameterCategory == 4 else {
+            return nil
+        }
+        switch parameterNumber {
+        case 8: self.init(variable: .shortwave_radiation, flux: .upward)
+        case 9: self.init(variable: .shortwave_radiation, flux: .net)
+        case 11: self.init(variable: .shortwave_radiation_clear_sky, flux: .net)
+        case 53: self.init(variable: .shortwave_radiation_clear_sky, flux: .upward)
+        default: return nil
+        }
+    }
+
+    init?(message: GribMessage) {
+        guard let typeOfLevel = message.get(attribute: "typeOfLevel"),
+              let discipline = message.getLong(attribute: "discipline"),
+              let parameterCategory = message.getLong(attribute: "parameterCategory"),
+              let parameterNumber = message.getLong(attribute: "parameterNumber") else {
+            return nil
+        }
+        self.init(typeOfLevel: typeOfLevel, discipline: discipline, parameterCategory: parameterCategory, parameterNumber: parameterNumber)
+    }
+
+    func with(flux: Flux) -> CmaRadiationComponent {
+        return .init(variable: variable, flux: flux)
+    }
+
+    /// CMA encodes upward fluxes as negative values. Use the magnitude to be independent of the sign convention.
+    static func downward(net: [Float], upward: [Float]) -> [Float] {
+        precondition(net.count == upward.count)
+        return zip(net, upward).map { $0 + abs($1) }
     }
 }
