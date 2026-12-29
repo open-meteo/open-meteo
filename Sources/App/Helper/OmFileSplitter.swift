@@ -102,8 +102,16 @@ struct OmFileSplitter {
         }
 
         let key = OmFileSystemManager.Variable(name: variable, ensembleMember: time.ensembleMember, previousDay: time.previousDay)
-        try await fileSystem.withChunks(domain: domain, variable: key, time: time.time, chunkLength: nTimePerFile,
-                                        masterTimeRange: masterTimeRange, rolling: nMembers > 1) { omFile, offsets in
+        // An escaping closure allocates its context on the heap. The sequential default keeps it non-escaping.
+        guard OpenMeteo.prefetchConcurrentFiles > 1 else {
+            try await fileSystem.withChunks(domain: domain, variable: key, time: time.time, chunkLength: nTimePerFile,
+                                            masterTimeRange: masterTimeRange, rolling: nMembers > 1) { omFile, offsets in
+                try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+            }
+            return
+        }
+        try await fileSystem.prefetchChunks(domain: domain, variable: key, time: time.time, chunkLength: nTimePerFile,
+                                            masterTimeRange: masterTimeRange, rolling: nMembers > 1) { omFile, offsets in
             try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
         }
     }

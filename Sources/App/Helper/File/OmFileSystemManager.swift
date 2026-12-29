@@ -42,18 +42,26 @@ extension OmFileSystemManager {
 
     typealias Series<File: OmStoredFile> = OpenMeteoFileTree<File>.VariableIndexSnapshot
     typealias Read = (OmFileLocalRemoteOmReader, (file: Range<Int>, array: Range<Int>)) async throws -> Void
+    typealias Prefetch = @Sendable (OmFileLocalRemoteOmReader, (file: Range<Int>, array: Range<Int>)) async throws -> Void
+
+    /// Only prefetch callbacks can run concurrently. Reads may mutate a shared output buffer.
+    nonisolated func prefetchChunks(domain: DomainRegistry, variable: borrowing Variable, time: TimerangeDt, chunkLength: Int,
+                                    masterTimeRange: Range<Timestamp>?, rolling: Bool, _ prefetch: @escaping Prefetch) async throws {
+        try await withChunks(domain: domain, variable: variable, time: time, chunkLength: chunkLength,
+                             masterTimeRange: masterTimeRange, rolling: rolling, prefetch: prefetch, prefetch)
+    }
 
     /// Read all local coverage first. Only gaps can trigger a listing, and even a
     /// remote master file spanning the whole request may only fill those gaps.
     nonisolated func withChunks(domain: DomainRegistry, variable: borrowing Variable, time: TimerangeDt, chunkLength: Int,
-                                masterTimeRange: Range<Timestamp>?, rolling: Bool, _ read: Read) async throws {
+                                masterTimeRange: Range<Timestamp>?, rolling: Bool, prefetch: Prefetch? = nil, _ read: Read) async throws {
         let requested = time.toIndexTime()
         guard !requested.isEmpty, chunkLength > 0 else { return }
         // Only the local pass can request fallback. An empty array needs no heap storage.
         var gaps: [Range<Int>]? = server == nil ? nil : []
         if let local = try await localFiles(domain: domain, variable: variable) {
             try await readSeries(local, time: time, range: requested, chunkLength: chunkLength,
-                                 masterTimeRange: masterTimeRange, rolling: rolling, gaps: &gaps, read)
+                                 masterTimeRange: masterTimeRange, rolling: rolling, gaps: &gaps, prefetch: prefetch, read)
         } else {
             gaps?.append(requested)
         }
@@ -62,20 +70,20 @@ extension OmFileSystemManager {
         var noFallback: [Range<Int>]?
         for gap in gaps {
             try await readSeries(cloud, time: time, range: gap, chunkLength: chunkLength,
-                                 masterTimeRange: masterTimeRange, rolling: rolling, gaps: &noFallback, read)
+                                 masterTimeRange: masterTimeRange, rolling: rolling, gaps: &noFallback, prefetch: prefetch, read)
         }
     }
 
     private nonisolated func readSeries<File: OmStoredFile>(
         _ directory: borrowing Series<File>, time: TimerangeDt, range: Range<Int>, chunkLength: Int,
-        masterTimeRange: Range<Timestamp>?, rolling: Bool, gaps: inout [Range<Int>]?, _ read: Read
+        masterTimeRange: Range<Timestamp>?, rolling: Bool, gaps: inout [Range<Int>]?, prefetch: Prefetch?, _ read: Read
     ) async throws {
         let origin = time.toIndexTime().lowerBound
         var start = range.lowerBound
         if let masterTimeRange, let master = directory.master {
             let fileTime = TimerangeDt(range: masterTimeRange, dtSeconds: time.dtSeconds).toIndexTime()
             start = try await readArchive(master, fileTime: fileTime, range: range, origin: origin, directory: directory,
-                                          chunkLength: chunkLength, gaps: &gaps, read)
+                                          chunkLength: chunkLength, gaps: &gaps, prefetch: prefetch, read)
         }
         guard start < range.upperBound else { return }
         if !directory.yearRange.isEmpty {
@@ -85,7 +93,7 @@ extension OmFileSystemManager {
                 guard let entry = directory.year(year) else { continue }
                 let fileTime = TimerangeDt(start: Timestamp(year, 1, 1), to: Timestamp(year + 1, 1, 1), dtSeconds: time.dtSeconds).toIndexTime()
                 start = try await readArchive(entry, fileTime: fileTime, range: start..<range.upperBound, origin: origin,
-                                              directory: directory, chunkLength: chunkLength, gaps: &gaps, read)
+                                              directory: directory, chunkLength: chunkLength, gaps: &gaps, prefetch: prefetch, read)
                 if start >= range.upperBound { return }
             }
         }
@@ -102,18 +110,18 @@ extension OmFileSystemManager {
                 // A local rolling forecast also caps future data. Older chunks may precede it.
                 if start < first {
                     try await readChunks(directory, range: start..<min(first, range.upperBound), origin: origin, chunkLength: chunkLength,
-                                         gaps: &gaps, read)
+                                         gaps: &gaps, prefetch: prefetch, read)
                 }
                 return
             }
         }
         try await readChunks(directory, range: start..<range.upperBound, origin: origin, chunkLength: chunkLength,
-                             gaps: &gaps, read)
+                             gaps: &gaps, prefetch: prefetch, read)
     }
 
     private nonisolated func readArchive<File: OmStoredFile>(
         _ entry: File, fileTime: Range<Int>, range: Range<Int>, origin: Int, directory: borrowing Series<File>,
-        chunkLength: Int, gaps: inout [Range<Int>]?, _ read: Read
+        chunkLength: Int, gaps: inout [Range<Int>]?, prefetch: Prefetch?, _ read: Read
     ) async throws -> Int {
         guard let offsets = range.intersect(fileTime: fileTime) else { return range.lowerBound }
         let found: Void? = try await entry.with(in: self) { file in
@@ -122,19 +130,38 @@ extension OmFileSystemManager {
         guard found != nil else { return range.lowerBound }
         if range.lowerBound < fileTime.lowerBound {
             try await readChunks(directory, range: range.lowerBound..<fileTime.lowerBound, origin: origin, chunkLength: chunkLength,
-                                 gaps: &gaps, read)
+                                 gaps: &gaps, prefetch: prefetch, read)
         }
         return fileTime.upperBound
     }
 
     private nonisolated func readChunks<File: OmStoredFile>(
         _ directory: borrowing Series<File>, range: Range<Int>, origin: Int, chunkLength: Int,
-        gaps: inout [Range<Int>]?, _ read: Read
+        gaps: inout [Range<Int>]?, prefetch: Prefetch?, _ read: Read
     ) async throws {
         // Floor division keeps dates before 1970 in the correct negative chunk.
         let first = range.lowerBound.moduloFraction(chunkLength).quotient
         let last = (range.upperBound - 1).moduloFraction(chunkLength).quotient
         let chunks = (first..<last + 1).clamped(to: directory.chunkRange)
+        if let prefetch {
+            let parts = min(OpenMeteo.prefetchConcurrentFiles, chunks.count)
+            if parts > 1 {
+                // Keep contiguous files together and collect local gaps in time order.
+                // The outer parts also cover any missing files outside the snapshot.
+                let collectGaps = gaps != nil
+                let snapshot = copy directory
+                let missing = try await (0..<parts).mapConcurrent(nConcurrent: parts) { part in
+                    let lower = part == 0 ? range.lowerBound : (chunks.lowerBound + part * chunks.count / parts) * chunkLength
+                    let upper = part == parts - 1 ? range.upperBound : (chunks.lowerBound + (part + 1) * chunks.count / parts) * chunkLength
+                    var localGaps: [Range<Int>]? = collectGaps ? [] : nil
+                    try await self.readChunks(snapshot, range: lower..<upper, origin: origin, chunkLength: chunkLength,
+                                              gaps: &localGaps, prefetch: nil, prefetch)
+                    return localGaps
+                }
+                for case let part? in missing { gaps?.append(contentsOf: part) }
+                return
+            }
+        }
         var cursor = range.lowerBound
         for chunk in chunks {
             guard let entry = directory.chunk(chunk) else { continue }
