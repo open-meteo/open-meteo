@@ -3,7 +3,6 @@ import NIO
 import NIOConcurrencyHelpers
 @preconcurrency import SwiftEccodes
 import Logging
-import AsyncAlgorithms
 
 extension AsyncSequence where Element == ByteBuffer {
     /// Decode incoming data to GRIB messages

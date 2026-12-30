@@ -2,8 +2,6 @@ import OmFileIO
 import Foundation
 import OmFileFormat
 import Vapor
-import SwiftNetCDF
-@preconcurrency import SwiftEccodes
 
 
 /**
@@ -30,7 +28,7 @@ struct DownloadEcmwfCommand: AsyncCommand {
         @Option(name: "concurrent", short: "c", help: "Number of concurrent processing/conversion jobs (default: 1)")
         var concurrent: Int?
 
-        @Option(name: "download-concurrent", help: "Number of concurrent download requests; shared across files for IFS 0.1° ensembles (defaults to twice --concurrent)")
+        @Option(name: "download-concurrent", help: "Concurrent range requests per GRIB file (defaults to twice --concurrent)")
         var downloadConcurrent: Int?
 
         @Option(name: "max-forecast-hour", help: "Only download data until this forecast hour")
@@ -54,7 +52,7 @@ struct DownloadEcmwfCommand: AsyncCommand {
         @Flag(name: "upload-s3-only-probabilities", help: "Only upload probabilities files to S3")
         var uploadS3OnlyProbabilities: Bool
         
-        @Flag(name: "download-full-grib-file", help: "Skip GRIB inventory and process entire file")
+        @Flag(name: "download-full-grib-file", help: "Compatibility flag. Full GRIB files are now streamed by default.")
         var downloadFullGribFile: Bool
 
         @Flag(name: "skip-timeseries")
@@ -69,9 +67,6 @@ struct DownloadEcmwfCommand: AsyncCommand {
         let domain: EcmwfDomain
         let variables: [EcmwfVariable]
         let waveVariables: [EcmwfWaveVariable]
-
-        // Deterministic 0.1° files use the same local GRIB pipeline as ensemble files.
-        var usesEnsembleDownloader: Bool { domain.isIfs01 || domain.isWam01 }
     }
 
     static func downloadDomains(domains: String?, onlyVariables: String?) throws -> [Download] {
@@ -95,11 +90,11 @@ struct DownloadEcmwfCommand: AsyncCommand {
             }
             if domain.isWave {
                 let variables = try EcmwfWaveVariable.load(commaSeparatedOptional: onlyVariables)
-                    ?? (domain.isWam01 ? EcmwfWaveVariable.allCases : [.wave_direction, .wave_height, .wave_period, .wave_peak_period])
+                    ?? EcmwfWaveVariable.allCases
                 chain.append(Download(domain: domain, variables: [], waveVariables: variables))
             } else {
                 let requested = try EcmwfVariable.load(commaSeparatedOptional: onlyVariables) ?? EcmwfVariable.allCases
-                let variables = domain.isIfs01 ? requested.filter { domain.includes(variable: $0) && $0.gribName != nil } : requested
+                let variables = requested.filter { domain.includes(variable: $0) }
                 guard !variables.isEmpty else {
                     throw Abort(.badRequest, reason: "No selected variables belong to \(domain.rawValue)")
                 }
@@ -141,432 +136,556 @@ struct DownloadEcmwfCommand: AsyncCommand {
             for download in chain {
                 let domain = download.domain
                 context.application.logger.info("Downloading ECMWF \(domain.rawValue) run '\(run.iso8601_YYYY_MM_dd_HH_mm)'")
-                if download.usesEnsembleDownloader {
-                    try await downloadEnsemble(application: context.application, signature: signature, download: download, base: base, run: run, concurrent: nConcurrent, downloadConcurrent: nDownloadConcurrent, uploadQueues: uploadQueues)
-                } else {
-                    if live && !domain.isWave {
-                        try await downloadEcmwfElevation(application: context.application, domain: domain, base: base, run: run, uploadQueues: uploadQueues)
-                    }
-                    let handles: [GenericVariableHandle]
-                    if domain.isWave {
-                        handles = try await downloadEcmwfWave(application: context.application, domain: domain, base: base, run: run, variables: download.waveVariables, concurrent: nConcurrent, downloadConcurrent: nDownloadConcurrent, maxForecastHour: signature.maxForecastHour, uploadQueues: uploadQueues, downloadFullGribFile: signature.downloadFullGribFile)
-                    } else {
-                        handles = try await downloadEcmwf(application: context.application, domain: domain, base: base, run: run, variables: download.variables, concurrent: nConcurrent, downloadConcurrent: nDownloadConcurrent, maxForecastHour: signature.maxForecastHour, uploadQueues: uploadQueues, downloadFullGribFile: signature.downloadFullGribFile)
-                    }
-                    try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: live, uploadQueues: uploadQueues, generateFullRun: !live || domain.countEnsembleMember == 1, generateTimeSeries: !live || !signature.skipTimeseries)
-                }
+                try await downloadEnsemble(application: context.application, signature: signature, download: download, base: base, run: run, concurrent: nConcurrent, downloadConcurrent: nDownloadConcurrent, uploadQueues: uploadQueues)
             }
         }
     }
 
-    /// Download elevation file
-    func downloadEcmwfElevation(application: Application, domain: EcmwfDomain, base: String, run: Timestamp, uploadQueues: [S3UploadQueue], localGribPath: String? = nil) async throws {
-        let logger = application.logger
+    /// Decode the two static fields saved from the hour-zero control forecast.
+    func writeElevation(application: Application, domain: EcmwfDomain, path: String, uploadQueues: [S3UploadQueue]) async throws {
         let surfaceElevationFileOm = domain.surfaceElevationFileOm
-        if FileManager.default.fileExists(atPath: surfaceElevationFileOm.getFilePath()) {
-            return
-        }
-        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, prepareRequest: EcmwfAzureAccess.prepareRequest(base: base, client: application.dedicatedHttpClient))
-
-        var generateElevationFileData: (lsm: [Float]?, surfacePressure: [Float]?, sealevelPressure: [Float]?, temperature_2m: [Float]?) = (nil, nil, nil, nil)
-        var grib2d = GribArray2D(nx: domain.grid.nx, ny: domain.grid.ny)
-
-        logger.info("Downloading height and elevation data")
-        let messages: AnyAsyncSequence<GribMessage>
-        if let localGribPath {
-            messages = try SwiftEccodes.iterateMessages(fileName: localGribPath, multiSupport: true).filter {
-                ($0.getLong(attribute: "perturbationNumber") ?? 0) == 0 && ["lsm", "2t", "sp", "msl"].contains($0.get(attribute: "shortName") ?? "")
-            }.eraseToAnyAsyncSequence()
-        } else {
-            let url = domain.elevationDomain.getUrl(base: base, run: run, hour: 0)[0]
-            let request = try EcmwfOpenDataSource.prepareDownload(url: url)
-            messages = try await curl.downloadEcmwfIndexed(url: request.url, indexURL: request.indexURL, allowMultipleRanges: request.allowMultipleRanges, concurrent: 1, downloadFullGribFile: false, isIncluded: { entry in
-                guard entry.number == nil else {
-                    // ignore ensemble members, only use control
-                    return false
-                }
-                return entry.levtype == .sfc && ["lsm", "2t", "sp", "msl"].contains(entry.param)
-            })
-        }
-        for try await message in messages {
-            let shortName = message.get(attribute: "shortName")!
-            try grib2d.load(message: message)
-            grib2d.array.flipLatitude()
-
-            switch shortName {
-            case "lsm":
-                generateElevationFileData.lsm = grib2d.array.data
-            case "2t":
-                grib2d.array.data.multiplyAdd(multiply: 1, add: -273.15)
-                generateElevationFileData.temperature_2m = grib2d.array.data
-            case "sp":
-                grib2d.array.data.multiplyAdd(multiply: 1 / 100, add: 0)
-                generateElevationFileData.surfacePressure = grib2d.array.data
-            case "msl":
-                grib2d.array.data.multiplyAdd(multiply: 1 / 100, add: 0)
-                generateElevationFileData.sealevelPressure = grib2d.array.data
-            default:
-                fatalError("Received too many grib messages \(shortName)")
-            }
-        }
-        logger.info("Generating elevation file")
-        guard let lsm = generateElevationFileData.lsm else {
-            fatalError("Did not get LSM data")
-        }
-        guard let surfacePressure = generateElevationFileData.surfacePressure,
-              let sealevelPressure = generateElevationFileData.sealevelPressure,
-              let temperature_2m = generateElevationFileData.temperature_2m else {
-            fatalError("Did not get pressure data")
-        }
-        let elevation: [Float] = zip(zip(surfacePressure, sealevelPressure), zip(temperature_2m, lsm)).map {
-            let ((surfacePressure, sealevelPressure), (temperature_2m, landmask)) = $0
-            return landmask < 0.5 ? -999 : Meteorology.elevation(sealevelPressure: sealevelPressure, surfacePressure: surfacePressure, temperature_2m: temperature_2m)
-        }
-        try domain.surfaceElevationFileOm.createDirectory()
-        try await elevation.writeStaticOmFile(file: domain.surfaceElevationFileOm, grid: domain.grid, application: application, uploadQueues: uploadQueues)
-    }
-    
-    struct ShortNameLevel: Hashable {
-        let shortName: String
-        let level: Int
-        
-        init(_ shortName: String, _ level: Int) {
-            self.shortName = shortName
-            self.level = level
-        }
-    }
-
-    /// Download ECMWF ifs open data
-    func downloadEcmwf(application: Application, domain: EcmwfDomain, base: String, run: Timestamp, variables: [EcmwfVariable], concurrent: Int, downloadConcurrent: Int, maxForecastHour: Int?, uploadQueues: [S3UploadQueue], downloadFullGribFile: Bool) async throws -> [GenericVariableHandle] {
-        let logger = application.logger
-        // Retry unauthorized errors, because ECMWF servers randomly return this error code
-        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: 5.5, retryUnauthorized: true, prepareRequest: EcmwfAzureAccess.prepareRequest(base: base, client: application.dedicatedHttpClient))
-        Process.alarm(seconds: 6 * 3600)
-        defer { Process.alarm(seconds: 0) }
-
-        var forecastHours = domain.getDownloadForecastSteps(run: run.hour)
-        if let maxForecastHour {
-            forecastHours = forecastHours.filter({ $0 <= maxForecastHour })
-        }
-        let timestamps = forecastHours.map { run.add(hours: $0) }
-        let deaverager = GribDeaverager()
-        
-        let storeOnDisk = domain == .ifs01 || domain == .ifs01_pressure_levels || domain == .ifs025 || domain == .aifs025_single || domain == .wam025
-
-        let handles: [GenericVariableHandle] = try await timestamps.enumerated().asyncFlatMap { (i,timestamp) -> [GenericVariableHandle] in
-            let hour = (timestamp.timeIntervalSince1970 - run.timeIntervalSince1970) / 3600
-            logger.info("Downloading hour \(hour)")
-            let previousHour = (timestamps[max(0, i-1)].timeIntervalSince1970 - run.timeIntervalSince1970) / 3600
-            /// Delta time seconds considering irregular timesteps
-            let dtSeconds = previousHour == 0 ? domain.dtSeconds : ((hour - previousHour) * 3600)
-            
-            
-            let writerProbabilities = domain.countEnsembleMember > 1 ? OmSpatialTimestepWriter(domain: domain, run: run, time: timestamp, storeOnDisk: true, realm: nil, logger: logger) : nil
-            let writer = OmSpatialTimestepWriter(domain: domain, run: run, time: timestamp, storeOnDisk: storeOnDisk, realm: nil, logger: logger, ensembleMeanDomain: domain.ensembleMeanDomain)
-
-            if variables.isEmpty {
-                return []
-            }
-            let inMemory = VariablePerMemberStorage<EcmwfVariable>()
-            let inMemory2 = VariablePerMemberStorage<ShortNameLevel>()
-            
-            let rhCalculator = RelativeHumidityCalculator(outVariable: EcmwfVariable.relative_humidity_2m)
-            let verticalVelocityCalculator = VerticalVelocityCalculator<EcmwfVariable>()
-
-            /// AIFS025 ensemble stores control and perturbed forecast in different files
-            let urls = domain.getUrl(base: base, run: run, hour: hour)
-            for url in urls {
-                let request = try EcmwfOpenDataSource.prepareDownload(url: url)
-                try await curl.downloadEcmwfIndexed(url: request.url, indexURL: request.indexURL, allowMultipleRanges: request.allowMultipleRanges, concurrent: downloadConcurrent, downloadFullGribFile: downloadFullGribFile, isIncluded: { entry in
-                    return variables.contains(where: { variable in
-                        if entry.param == "max_i10fg" && variable == .wind_gusts_10m {
-                            return true
-                        }
-                        if ["mx2t6", "max_2t", "mx2t3"].contains(entry.param) && variable == .temperature_2m_max {
-                            return true
-                        }
-                        if ["mn2t6", "min_2t", "mn2t3"].contains(entry.param) && variable == .temperature_2m_min {
-                            return true
-                        }
-                        if let level = entry.level {
-                            // AIFS started using "z" instead of "gh" with cycle 50r1
-                            if variable.gribName == "gh" && entry.param == "z" && variable.level == level {
-                                return true
-                            }
-                            // entry is a pressure level variable
-                            return variable.level == level && entry.param == variable.gribName
-                        }
-                        return entry.param == variable.gribName
-                    })
-                }).foreachConcurrent(nConcurrent: concurrent) { message in
-                    guard let shortName = message.get(attribute: "shortName"),
-                          var stepRange = message.get(attribute: "stepRange"),
-                          let stepType = message.get(attribute: "stepType") else {
-                        fatalError("could not get step range or type")
-                    }
-                    if shortName == "lsm" {
-                        return
-                    }
-                    let levelhPa = message.get(attribute: "level").flatMap(Int.init)!
-                    let member = message.get(attribute: "perturbationNumber").flatMap(Int.init) ?? 0
-                    
-                    guard let variable = EcmwfVariable.from(shortName: shortName, levelhPa: levelhPa) else {
-                        let name = message.get(attribute: "name") ?? "-"
-                        let shortName = message.get(attribute: "shortName") ?? "-"
-                        let level = message.get(attribute: "level") ?? "-"
-                        let paramId = message.getLong(attribute: "paramId") ?? -1
-                        logger.debug("Got unknown variable \(shortName) id=\(paramId) level=\(level) '\(name)'")
-                        return
-                    }
-                    //print(message.get(attribute: "packingType"), message.get(attribute: "bitsPerValue"), message.get(attribute: "binaryScaleFactor"))
-                    /// Gusts in hour 0 only contain `0` values. The attributes for stepType and stepRange are not correctly set.
-                    if [EcmwfVariable.wind_gusts_10m, .temperature_2m_max, .temperature_2m_min, .shortwave_radiation, .precipitation, .runoff].contains(variable) && hour == 0 {
-                        return
-                    }
-                    
-                    // logger.info("Processing \(variable)")
-                    var grib2d = GribArray2D(nx: domain.grid.nx, ny: domain.grid.ny)
-                    try grib2d.load(message: message)
-                    if (domain == .aifs025_single || domain == .aifs025_ensemble) && run >= Timestamp(2026, 5, 12, 6, 0) && run < Timestamp(2026,5,13,6) {
-                        // AIFSv2 shifts data by 180° longitude
-                        grib2d.array.shift180LongitudeAndFlipLatitude()
-                    } else {
-                        grib2d.array.flipLatitude()
-                    }
-                    
-                    // try message.debugGrid(grid: domain.grid, flipLatidude: false, shift180Longitude: false)
-                    // fatalError()
-                    
-                    /// Note 2025-08-01: The latest AIFS update sets wrong stepRange parameter
-                    if domain == .aifs025_single && stepType == "accum" {
-                        logger.debug("Overwriting stepRange for AIFS025_single from \(stepRange) to 0-\(hour)")
-                        stepRange = "0-\(hour)"
-                    }
-                    
-                    // solar shortwave radition show accum with step range "90"
-                    if stepType == "accum" && !stepRange.contains("-") {
-                        stepRange = "0-\(stepRange)"
-                    }
-                    
-                    // Only known instantaneous fields can bypass the deaverager actor.
-                    if stepType != "instant" {
-                        guard await deaverager.deaccumulateIfRequired(variable: variable, member: member, stepType: stepType, stepRange: stepRange, grib2d: &grib2d) else {
-                            return
-                        }
-                    }
-                    
-                    if shortName == "z" {
-                        grib2d.array.data.multiplyAdd(multiply: 1 / 9.80665, add: 0)
-                    }
-                    
-                    // Scaling before compression with scalefactor
-                    if let fma = variable.multiplyAdd(domain: domain, dtSeconds: dtSeconds) {
-                        grib2d.array.data.multiplyAdd(multiply: fma.multiply, add: fma.add)
-                    }
-                    variable.clampNegativeAmounts(&grib2d.array.data)
-                    
-                    // Keep relative humidity in memory to generate total cloud cover files
-                    if variable.gribName == "r" && domain.requiresCloudCoverFromHumidity {
-                        await inMemory.set(variable: variable, timestamp: timestamp, member: member, data: grib2d.array)
-                    }
-                    
-                    // Snow depth retrieved as water equivalent. Use snow density to calculate the actual snow depth.
-                    if ["sd", "rsn"].contains(shortName) {
-                        await inMemory.set(variable: variable, timestamp: timestamp, member: member, data: grib2d.array)
-                        try await inMemory.calculateSnowDepth(density: .snow_depth, waterEquivalent: .snow_depth_water_equivalent, outVariable: EcmwfVariable.snow_depth, writer: writer)
-                        if variable == .snow_depth {
-                            return
-                        }
-                    }
-                    
-                    // Calculate geometric vertical velocity
-                    if ["t", "w"].contains(shortName) {
-                        let level = Float(levelhPa)
-                        let vvVariable = EcmwfVariable.from(shortName: "w", levelhPa: levelhPa)!
-                        switch shortName {
-                        case "t":
-                            try await verticalVelocityCalculator.ingest(.temperature(grib2d.array), member: member, pressureLevel: level, outVariable: vvVariable, writer: writer)
-                        case "w":
-                            try await verticalVelocityCalculator.ingest(.omega(grib2d.array), member: member, pressureLevel: level, outVariable: vvVariable, writer: writer)
-                            return // do not store omega on disk
-                        default:
-                            break
-                        }
-                    }
-                    
-                    // Calculate relative humidity for AIFS on pressure level
-                    if [EcmwfDomain.aifs025_single, .aifs025_ensemble].contains(domain) && ["t", "q"].contains(variable.gribName) {
-                        await inMemory2.set(variable: ShortNameLevel(shortName, levelhPa), timestamp: timestamp, member: member, data: grib2d.array)
-                        while let (t, q, member) = await inMemory2.getTwoRemoving(first: ShortNameLevel("t", levelhPa), second: ShortNameLevel("q", levelhPa), timestamp: timestamp) {
-                            let rh = zip(t.data, q.data).map { t, q in
-                                return Meteorology.specificToRelativeHumidity(specificHumidity: q, temperature: t, pressure: Float(levelhPa))
-                            }
-                            await inMemory.set(variable: .from(shortName: "r", levelhPa: levelhPa)!, timestamp: writer.time, member: member, data: Array2D(data: rh, nx: t.nx, ny: t.ny))
-                            try await writer.write(member: member, variable: EcmwfVariable.from(shortName: "r", levelhPa: levelhPa)!, data: rh)
-                        }
-                    }
-                    
-                    // Never write specific humidity
-                    if ["q"].contains(variable.gribName) {
-                        return
-                    }
-                    
-                    if variable == .temperature_2m {
-                        try await rhCalculator.ingest(.temperature(grib2d.array), member: member, writer: writer)
-                    }
-                    
-                    // Convert dew point to relative humidity
-                    if variable == .relative_humidity_2m && variable.gribName == "2d" {
-                        grib2d.array.data.multiplyAdd(multiply: 1, add: -273.15)
-                        try await rhCalculator.ingest(.dewpoint(grib2d.array), member: member, writer: writer)
-                        return // do not store dewpoint on disk
-                    }
-
-                    // Keep precip in memory for probability
-                    if domain.countEnsembleMember > 1 && variable == .precipitation {
-                        await inMemory.set(variable: variable, timestamp: timestamp, member: member, data: grib2d.array)
-                    }
-                    //let fn = try writer.writeTemporary(compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, all: grib2d.array.data)
-                    // Note: skipHour0 needs still to be set for solar interpolation
-                    logger.info("Processing \(variable) member \(member) timestep \(timestamp.format_YYYYMMddHH)")
-                    try await writer.write(member: member, variable: variable, data: grib2d.array.data)
-                }
-            }
-
-            // Calculate mid/low/high/total cloudocover
-            logger.info("Calculating derived variables")
-            for member in 0..<domain.countEnsembleMember where domain.requiresCloudCoverFromHumidity {
-                if await writer.contains(member: member, variable: EcmwfVariable.cloud_cover_low) {
-                    continue
-                }
-                logger.info("Calculating cloud cover")
-                // 2025-10-13: added 100/150/600/400 hPa levels
-                guard let rh1000 = await inMemory.get(variable: .relative_humidity_1000hPa, timestamp: timestamp, member: member)?.data,
-                      let rh925 = await inMemory.get(variable: .relative_humidity_925hPa, timestamp: timestamp, member: member)?.data,
-                      let rh850 = await inMemory.get(variable: .relative_humidity_850hPa, timestamp: timestamp, member: member)?.data,
-                      let rh700 = await inMemory.get(variable: .relative_humidity_700hPa, timestamp: timestamp, member: member)?.data,
-                      let rh600 = await inMemory.get(variable: .relative_humidity_600hPa, timestamp: timestamp, member: member)?.data,
-                      let rh500 = await inMemory.get(variable: .relative_humidity_500hPa, timestamp: timestamp, member: member)?.data,
-                      let rh400 = await inMemory.get(variable: .relative_humidity_400hPa, timestamp: timestamp, member: member)?.data,
-                      let rh300 = await inMemory.get(variable: .relative_humidity_300hPa, timestamp: timestamp, member: member)?.data,
-                      let rh250 = await inMemory.get(variable: .relative_humidity_250hPa, timestamp: timestamp, member: member)?.data,
-                      let rh200 = await inMemory.get(variable: .relative_humidity_200hPa, timestamp: timestamp, member: member)?.data,
-                      let rh150 = await inMemory.get(variable: .relative_humidity_150hPa, timestamp: timestamp, member: member)?.data,
-                      let rh100 = await inMemory.get(variable: .relative_humidity_100hPa, timestamp: timestamp, member: member)?.data,
-                      let rh50 = await inMemory.get(variable: .relative_humidity_50hPa, timestamp: timestamp, member: member)?.data else {
-                    logger.warning("Pressure level relative humidity unavailable")
-                    continue
-                }
-                
-                let lowCC = Meteorology.cloudCoverFromRH([
-                    (rh: rh1000, rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 1000)),
-                    (rh: rh925,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 925)),
-                    (rh: rh850,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 850))
-                ])
-                let midCC = Meteorology.cloudCoverFromRH([
-                    (rh: rh700,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 700)),
-                    (rh: rh600,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 600)),
-                    (rh: rh500,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 500)),
-                    (rh: rh400,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 400))
-                ])
-                let highCC = Meteorology.cloudCoverFromRH([
-                    (rh: rh300,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 300)),
-                    (rh: rh250,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 250)),
-                    (rh: rh200,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 200)),
-                    (rh: rh150,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 150)),
-                    (rh: rh100,  rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 100)),
-                    (rh: rh50,   rhCrit: Meteorology.relativeHumidityThreshold(pressureHPa: 50))
-                ])
-                try await writer.write(member: member, variable: EcmwfVariable.cloud_cover_low, data: lowCC)
-                try await writer.write(member: member, variable: EcmwfVariable.cloud_cover_mid, data: midCC)
-                try await writer.write(member: member, variable: EcmwfVariable.cloud_cover_high, data: highCC)
-                if await !writer.contains(member: member, variable: EcmwfVariable.cloud_cover) {
-                    let cloudcover = Meteorology.cloudCoverTotal(low: lowCC, mid: midCC, high: highCC)
-                    try await writer.write(member: member, variable: EcmwfVariable.cloud_cover, data: cloudcover)
-                }
-            }
-
-            if let writerProbabilities {
-                logger.info("Calculating precipitation probability")
-                try await inMemory.calculatePrecipitationProbability(
-                    precipitationVariable: .precipitation,
-                    dtHoursOfCurrentStep: hour - previousHour,
-                    writer: writerProbabilities
-                )
-            }
-            
-            let completed = i == timestamps.count - 1
-            return try await writer.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadQueues: uploadQueues) + (try await writerProbabilities?.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadQueues: uploadQueues) ?? [])
-        }
-        await curl.printStatistics()
-        return handles
-    }
-
-    /// Download ECMWF ifs open data
-    func downloadEcmwfWave(application: Application, domain: EcmwfDomain, base: String, run: Timestamp, variables: [EcmwfWaveVariable], concurrent: Int, downloadConcurrent: Int, maxForecastHour: Int?, uploadQueues: [S3UploadQueue], downloadFullGribFile: Bool) async throws -> [GenericVariableHandle] {
-        let logger = application.logger
-        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: 5.5, prepareRequest: EcmwfAzureAccess.prepareRequest(base: base, client: application.dedicatedHttpClient))
-        Process.alarm(seconds: 6 * 3600)
-        defer { Process.alarm(seconds: 0) }
-        
-        if variables.isEmpty {
-            return []
-        }
-
-        var forecastHours = domain.getDownloadForecastSteps(run: run.hour)
-        if let maxForecastHour {
-            forecastHours = forecastHours.filter({ $0 <= maxForecastHour })
-        }
-        let timestamps = forecastHours.map { run.add(hours: $0) }
-
-        let handles: [GenericVariableHandle] = try await timestamps.enumerated().asyncFlatMap { (i,timestamp) -> [GenericVariableHandle] in
-            let hour = (timestamp.timeIntervalSince1970 - run.timeIntervalSince1970) / 3600
-            logger.info("Downloading hour \(hour)")
-            
-            let writer = OmSpatialTimestepWriter(domain: domain, run: run, time: timestamp, storeOnDisk: domain == .wam025, realm: nil, logger: logger)
-
-            let url = domain.getUrl(base: base, run: run, hour: hour)[0]
-            let request = try EcmwfOpenDataSource.prepareDownload(url: url)
-            try await curl.downloadEcmwfIndexed(url: request.url, indexURL: request.indexURL, allowMultipleRanges: request.allowMultipleRanges, concurrent: downloadConcurrent, downloadFullGribFile: downloadFullGribFile, isIncluded: { entry in
-                return variables.contains(where: { variable in
-                    return entry.param == variable.gribName
-                })
-            }).foreachConcurrent(nConcurrent: concurrent) { message in
-                guard let shortName = message.get(attribute: "shortName") else {
-                    fatalError("could not get step range or type")
-                }
-                if shortName == "lsm" {
-                    return
-                }
-                let member = message.get(attribute: "perturbationNumber").flatMap(Int.init) ?? 0
-
-                guard let variable = variables.first(where: { variable in
-                    return shortName == variable.gribName
-                }) else {
-                    let name = message.get(attribute: "name") ?? "-"
-                    let shortName = message.get(attribute: "shortName") ?? "-"
-                    let level = message.get(attribute: "level") ?? "-"
-                    let paramId = message.getLong(attribute: "paramId") ?? -1
-                    logger.debug("Got unknown variable \(shortName) id=\(paramId) level=\(level) '\(name)'")
-                    return
-                }
-                // logger.info("Processing \(variable)")
-                var grib2d = GribArray2D(nx: domain.grid.nx, ny: domain.grid.ny)
-                try grib2d.load(message: message)
+        var landSeaMask: [Float]?
+        var geopotential: [Float]?
+        do {
+            var grib2d = GribArray2D(nx: domain.grid.nx, ny: domain.grid.ny)
+            let handle = try FileHandle.openFileReading(file: path)
+            let file = try EcmwfLocalGribFile(handle: handle, source: path)
+            try handle.close()
+            for entry in file.fields {
+                guard let field = EcmwfStaticVariable.fromGribMeta(entry.header) else { continue }
+                try file.withMessage(field: entry) { try grib2d.load(message: $0) }
                 grib2d.array.flipLatitude()
-                try await writer.write(member: member, variable: variable, data: grib2d.array.data)
+                switch field {
+                case .landSeaMask: landSeaMask = grib2d.array.data
+                case .geopotential: geopotential = grib2d.array.data
+                }
             }
-            let completed = i == timestamps.count - 1
-            return try await writer.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadQueues: uploadQueues)
         }
+        guard let landSeaMask, let geopotential else {
+            throw Abort(.badGateway, reason: "Missing ECMWF surface geopotential or land-sea mask")
+        }
+        application.logger.info("Generating elevation file")
+        let elevation = try Self.elevation(geopotential: geopotential, landSeaMask: landSeaMask)
+        try surfaceElevationFileOm.createDirectory()
+        try await elevation.writeStaticOmFile(file: surfaceElevationFileOm, grid: domain.grid, application: application, uploadQueues: uploadQueues)
+    }
+
+    static func elevation(geopotential: consuming [Float], landSeaMask: [Float]) throws -> [Float] {
+        guard geopotential.count == landSeaMask.count else {
+            throw Abort(.badGateway, reason: "ECMWF geopotential and land-sea mask grids differ in size")
+        }
+        // Divide surface geopotential (m²/s²) by standard gravity to obtain geopotential metres.
+        for i in geopotential.indices {
+            let mask = landSeaMask[i]
+            geopotential[i] = mask.isNaN ? .nan : (mask < 0.5 ? -999 : geopotential[i] / 9.80665)
+        }
+        return geopotential
+    }
+
+    private struct EnsembleField: Sendable {
+        let group: Int
+        let level: Int
+        let inputPriority: Int
+        let variable: EcmwfVariable
+        let pressure: EcmwfVariable.PressureParameter?
+        let file: EcmwfLocalGribFile
+        let field: EcmwfLocalGribFile.Field
+
+        var hour: Int { field.hour }
+        var member: Int { field.member }
+    }
+
+    private struct AccumulatedVariable: Hashable, Sendable {
+        let variable: EcmwfVariable
+        let startHour: Int
+        let isAverage: Bool
+    }
+
+    private struct EnsembleVariableMember: Hashable {
+        let variable: EcmwfVariable
+        let member: Int
+    }
+
+    /// Write optional spatial products alongside the time series.
+    private func spatialWriter(domain: EcmwfDomain, run: Timestamp, logger: Logger) -> OmSpatialMultistepWriter? {
+        guard domain.domainRegistry.directorySpatial != nil else { return nil }
+        switch domain {
+        case .ifs01, .wam01, .ifs025, .aifs025_single, .wam025, .ifs025_ensemble, .aifs025_ensemble:
+            return OmSpatialMultistepWriter(domain: domain, run: run, storeOnDisk: true, realm: nil, logger: logger)
+        default:
+            return nil
+        }
+    }
+
+    /// Members arrive one time series at a time. One byte per grid cell and
+    /// forecast step suffices for the 51 members, including the control.
+    struct SpatialPrecipitation {
+        private var counts = [Int: [UInt8]]()
+
+        mutating func add(hour: Int, durationHours: Int, data: [Float]) {
+            let threshold = 0.1 * Float(durationHours)
+            var count = counts.removeValue(forKey: hour) ?? [UInt8](repeating: 0, count: data.count)
+            for i in data.indices where data[i] >= threshold { count[i] += 1 }
+            counts[hour] = count
+        }
+
+        mutating func probability(hour: Int, members: Int) -> [Float]? {
+            guard let count = counts.removeValue(forKey: hour) else { return nil }
+            let scale = 100 / Float(members)
+            return count.map { Float($0) * scale }
+        }
+    }
+
+    private struct RunConversion: Sendable {
+        let application: Application
+        let domain: EcmwfDomain
+        let run: Timestamp
+        let hours: [Int]
+        let lastHour: Int
+        let time: TimerangeDt
+        let spatial: OmSpatialMultistepWriter?
+        let concurrent: Int
+        let uploadQueues: [S3UploadQueue]
+        let createNetcdf: Bool
+        let generateTimeSeries: Bool
+
+        func convert(_ handles: [GenericVariableHandle]) async throws {
+            try await GenericVariableHandle.convert(
+                application: application, domain: domain, createNetcdf: createNetcdf, run: run, handles: handles,
+                concurrent: 1, spatialConcurrent: concurrent, writeUpdateJson: false, uploadQueues: uploadQueues,
+                generateFullRun: !domain.isEnsemble, generateTimeSeries: generateTimeSeries,
+                ensembleMeanDomain: domain.ensembleMeanDomain, precipitationProbability: !domain.isWave
+            )
+        }
+    }
+
+    func downloadEnsemble(application: Application, signature: Signature, download: Download, base: String, run: Timestamp, concurrent: Int, downloadConcurrent: Int, uploadQueues: [S3UploadQueue]) async throws {
+        let domain = download.domain
+        let logger = application.logger
+        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: 5.5, chunkSizeMB: EcmwfOpenDataSource.fullFileChunkSizeMB(base: base), retryUnauthorized: true, prepareRequest: EcmwfAzureAccess.prepareRequest(base: base, client: application.dedicatedHttpClient))
+        let hours = domain.getDownloadForecastSteps(run: run.hour).filter { $0 <= (signature.maxForecastHour ?? Int.max) }
+        guard let lastHour = hours.last else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+        let time = TimerangeDt(start: run, nTime: lastHour * 3600 / domain.dtSeconds + 1, dtSeconds: domain.dtSeconds)
+        let spatial = spatialWriter(domain: domain, run: run, logger: logger)
+        try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
+        let conversion = RunConversion(
+            application: application, domain: domain, run: run, hours: hours, lastHour: lastHour, time: time,
+            spatial: spatial, concurrent: concurrent, uploadQueues: uploadQueues,
+            createNetcdf: signature.createNetcdf, generateTimeSeries: !signature.skipTimeseries
+        )
+        if domain.isWave {
+            let (files, _) = try await downloadRunGribFiles(curl: curl, domain: domain, base: base, run: run, hours: hours, variables: download.waveVariables, downloadConcurrent: downloadConcurrent)
+            try await convertWaves(conversion, variables: download.waveVariables, filesByVariable: files)
+        } else {
+            let requireElevation = !domain.isPressureLevels && !FileManager.default.fileExists(atPath: domain.surfaceElevationFileOm.getFilePath())
+            let (files, elevationPath) = try await downloadRunGribFiles(curl: curl, domain: domain, base: base, run: run, hours: hours, variables: download.variables, downloadConcurrent: downloadConcurrent, requireElevation: requireElevation)
+            if requireElevation {
+                guard let elevationPath else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+                try await writeElevation(application: application, domain: domain, path: elevationPath, uploadQueues: uploadQueues)
+            }
+            try await convertAtmosphere(conversion, variables: download.variables, filesByVariable: files)
+        }
+        _ = try await spatial?.finalise(application: application, completed: true, validTimes: nil, uploadQueues: uploadQueues)
+        try await publishLocalGribRun(signature: signature, domain: domain, run: run, time: time, uploadQueues: uploadQueues)
         await curl.printStatistics()
-        return handles
+    }
+
+    private func convertAtmosphere(_ conversion: RunConversion, variables: [EcmwfVariable], filesByVariable: [EcmwfVariable: [EcmwfLocalGribFile]]) async throws {
+        let logger = conversion.application.logger
+        let domain = conversion.domain
+        let run = conversion.run
+        let hours = conversion.hours
+        let lastHour = conversion.lastHour
+        let time = conversion.time
+        let concurrent = conversion.concurrent
+        let spatial = conversion.spatial
+        let priorityVariables: [EcmwfVariable] = [
+            .temperature_2m, .temperature_2m_max, .temperature_2m_min,
+            .shortwave_radiation,
+            .wind_u_component_10m, .wind_v_component_10m,
+            .wind_u_component_100m, .wind_v_component_100m, .wind_gusts_10m,
+            .precipitation, .showers, .snowfall_water_equivalent,
+            .snow_depth,
+            .surface_temperature, .pressure_msl,
+            .cloud_cover, .cloud_cover_high, .cloud_cover_low, .cloud_cover_mid, .cape,
+            .soil_moisture_0_to_7cm, .soil_moisture_100_to_255cm,
+            .soil_moisture_28_to_100cm, .soil_moisture_7_to_28cm,
+            .soil_temperature_0_to_7cm, .soil_temperature_100_to_255cm,
+            .soil_temperature_28_to_100cm, .soil_temperature_7_to_28cm,
+            .total_column_integrated_water_vapour, .runoff, .precipitation_type,
+            .ocean_u_current, .ocean_v_current, .sea_ice_thickness, .sea_level_height_msl
+        ]
+        let priorities = Dictionary(uniqueKeysWithValues: priorityVariables.enumerated().map { ($0.element, $0.offset) })
+        var fields = [EnsembleField]()
+        var availableVariableCount = 0
+        fields.reserveCapacity(filesByVariable.values.joined().reduce(0) { $0 + $1.fields.count })
+        for variable in variables {
+            guard let files = filesByVariable[variable], let header = files.first?.fields.first?.header else { continue }
+            // Resolve each variable's sort key once, before sorting all members and hours.
+            let group: Int
+            let level: Int
+            let inputPriority: Int
+            let pressure = EcmwfVariable.PressureParameter(header)
+            if let parameter = pressure {
+                guard let hPa = header.firstSurface.value.integer(decimalPlaces: 2) else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+                group = priorityVariables.count + parameter.group.rawValue
+                level = hPa
+                inputPriority = parameter.rawValue
+            } else {
+                let primary: EcmwfVariable
+                switch variable {
+                case .relative_humidity_2m: primary = .temperature_2m
+                case .snow_depth_water_equivalent: primary = .snow_depth
+                default: primary = variable
+                }
+                guard let priority = priorities[primary] else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+                group = priority
+                level = 0
+                inputPriority = variable == primary ? 0 : 1
+            }
+            let skipZero = variable.skipHourZero
+            var indices = [[Int: Int]](repeating: [:], count: domain.countEnsembleMember)
+            for inventory in files {
+                for entry in inventory.fields {
+                    if entry.hour == 0 && skipZero { continue }
+                    guard indices.indices.contains(entry.member) else {
+                        throw Abort(.badRequest, reason: "Invalid member for \(variable) at hour \(entry.hour)")
+                    }
+                    let field = EnsembleField(group: group, level: level, inputPriority: inputPriority,
+                                              variable: variable, pressure: pressure, file: inventory, field: entry)
+                    if let previous = indices[entry.member][entry.hour] {
+                        // Prefer the canonical field to an alias (e.g. gh over z) in either order.
+                        guard variable.isAlias(entry.header) != variable.isAlias(fields[previous].field.header) else {
+                            throw Abort(.badRequest, reason: "Duplicate member for \(variable) at hour \(entry.hour)")
+                        }
+                        if !variable.isAlias(entry.header) { fields[previous] = field }
+                        continue
+                    }
+                    indices[entry.member][entry.hour] = fields.count
+                    fields.append(field)
+                }
+            }
+            guard indices.contains(where: { !$0.isEmpty }) else { continue }
+            let expected = Set(hours.filter { $0 != 0 || !skipZero })
+            for (member, actual) in indices.enumerated() where !expected.isSuperset(of: actual.keys) || actual.count != expected.count {
+                logger.error("Incomplete local GRIBs: \(variable.rawValue) member \(member) has hours \(actual.keys.sorted()), expected \(hours.filter { $0 != 0 || !skipZero })")
+                throw EcmwfLocalGribFile.Failure.invalidMetadata
+            }
+            availableVariableCount += 1
+        }
+        fields.sort {
+            if $0.group != $1.group { return $0.group < $1.group }
+            if $0.level != $1.level { return $0.level < $1.level }
+            if $0.member != $1.member { return $0.member < $1.member }
+            if $0.hour != $1.hour { return $0.hour < $1.hour }
+            if $0.inputPriority != $1.inputPriority { return $0.inputPriority < $1.inputPriority }
+            return $0.field.range.lowerBound < $1.field.range.lowerBound
+        }
+        logger.info("Reading \(availableVariableCount) variables: \(fields.count) local fields")
+        // Convert each variable once all its member time series have been written.
+        var conversionJob: Task<Void, any Error>?
+
+        let progress = TransferAmountTracker(logger: logger, totalSize: fields.reduce(0) { $0 + $1.field.range.count }, name: "Read \(domain.rawValue)")
+        guard !fields.isEmpty else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+        let isAifs = domain.isAifs
+        // Partial downloads must not retain an entire run of unpaired inputs.
+        let deriveHumidity = filesByVariable[.temperature_2m] != nil && filesByVariable[.relative_humidity_2m] != nil
+        let deriveSnowDepth = filesByVariable[.snow_depth] != nil && filesByVariable[.snow_depth_water_equivalent] != nil
+        let snowDepthCalculator = SnowDepthCalculator()
+        let verticalVelocityCalculator = VerticalVelocityCalculator<EcmwfVariable>()
+        let specificHumidityCalculator = SpecificHumidityCalculator<EcmwfVariable>()
+        let rhCalculator = RelativeHumidityCalculator(outVariable: EcmwfVariable.relative_humidity_2m)
+        let chunks = OmFileSplitter(domain).spatialReadChunkDimensions
+        let deaverager = GribDeaverager()
+        let inMemoryAccumulated = VariablePerMemberStorage<AccumulatedVariable>()
+        let positiveHours = hours.filter { $0 > 0 }
+        let nextHours = Dictionary(uniqueKeysWithValues: zip([0] + positiveHours, positiveHours))
+        var series = [EnsembleVariableMember: (timesteps: [(time: Int, data: [Float])], process: Double)]()
+        var handles = [EcmwfVariable: [GenericVariableHandle]]()
+        defer { conversionJob?.cancel() }
+
+        // Workers decode, deaccumulate and derive spatial fields. The consumer
+        // assembles complete member time series for interpolation and conversion.
+        let processed = fields.mapStream(nConcurrent: concurrent, body: { entry -> [(variable: EcmwfVariable, member: Int, hour: Int, data: [Float], process: Double)] in
+            let header = entry.field.header
+            var array2d = try entry.file.withMessage(field: entry.field) { message in
+                var grib = GribArray2D(nx: domain.grid.nx, ny: domain.grid.ny)
+                try grib.load(message: message)
+                // The first day of AIFS v2 used a different longitude origin.
+                if isAifs && run >= Timestamp(2026, 5, 12, 6) && run < Timestamp(2026, 5, 13, 6) {
+                    grib.array.shift180LongitudeAndFlipLatitude()
+                } else {
+                    grib.array.flipLatitude()
+                }
+                // These inputs are instantaneous. Convert units before sharing
+                // them, so RH uses Celsius and specific humidity uses g/kg.
+                if header.interval == nil {
+                    if header.isGeopotential { grib.array.data.multiplyAdd(multiply: 1 / 9.80665, add: 0) }
+                    let fma = entry.variable == .relative_humidity_2m ? (multiply: Float(1), add: Float(-273.15)) : entry.variable.multiplyAdd(domain: domain, dtSeconds: domain.dtSeconds)
+                    if let fma { grib.array.data.multiplyAdd(multiply: fma.multiply, add: fma.add) }
+                }
+                return grib.array
+            }
+            var decoded = [(variable: EcmwfVariable, member: Int, hour: Int, data: [Float], process: Double)]()
+            let processStart = DispatchTime.now()
+            if let statistic = header.interval?.statistic, statistic == .accumulation || statistic == .average {
+                if entry.hour == 0 {
+                    array2d.data = [Float](repeating: .nan, count: array2d.data.count)
+                } else {
+                    guard var start = header.forecastTime.hours else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+                    // AIFS Single totals accumulate from initialization. Some products
+                    // encode a single step with zero duration instead of the full range.
+                    if statistic == .accumulation && (domain == .aifs025_single || start == entry.hour) { start = 0 }
+                    guard start < entry.hour else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+                    let accumulated = AccumulatedVariable(variable: entry.variable, startHour: start, isAverage: statistic == .average)
+                    await inMemoryAccumulated.set(variable: accumulated, timestamp: run.add(hours: entry.hour), member: entry.member, data: array2d)
+                    // Drain buffered timesteps in sequence. Each result keeps its own timestamp.
+                    while true {
+                        try Task.checkCancellation()
+                        let processStart = DispatchTime.now()
+                        let lastStep = await deaverager.lastStep(entry.variable, entry.member) ?? 0
+                        guard let step = nextHours[lastStep] else { break }
+                        let timestamp = run.add(hours: step)
+                        guard let next = await inMemoryAccumulated.remove(timestamp: timestamp, member: entry.member, matching: { $0.variable == entry.variable }) else { break }
+                        let metadata = next.variable
+                        var data = next.data
+                        let start = metadata.startHour
+                        guard await deaverager.deaccumulateIfRequired(variable: metadata.variable, member: entry.member, isAverage: metadata.isAverage, startStep: start, currentStep: step, array2d: &data) else { continue }
+                        if step == lastHour { await deaverager.remove(variable: metadata.variable, member: entry.member) }
+                        let dtSeconds = (step - max(start, lastStep)) * 3600
+                        if let fma = metadata.variable.multiplyAdd(domain: domain, dtSeconds: dtSeconds) {
+                            data.data.multiplyAdd(multiply: fma.multiply, add: fma.add)
+                        }
+                        metadata.variable.clampNegativeAmounts(&data.data)
+                        let processTime = processStart.timeElapsedSeconds()
+                        decoded.append((metadata.variable, entry.member, step, data.data, processTime))
+                    }
+                    await progress.add(entry.field.range.count)
+                    return decoded
+                }
+            }
+            if let interval = header.interval {
+                guard let duration = interval.duration.seconds else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+                let dtSeconds = max(3600, duration)
+                if let fma = entry.variable.multiplyAdd(domain: domain, dtSeconds: dtSeconds) {
+                    array2d.data.multiplyAdd(multiply: fma.multiply, add: fma.add)
+                }
+            }
+            let timestamp = run.add(hours: entry.hour)
+            var results = [(variable: EcmwfVariable, data: [Float])]()
+            let pressure = entry.pressure
+            switch entry.variable {
+            case .temperature_2m, .relative_humidity_2m:
+                guard deriveHumidity else { break }
+                guard header.interval == nil else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+                let input: RelativeHumidityCalculator.Input = entry.variable == .temperature_2m ? .temperature(array2d) : .dewpoint(array2d)
+                if let data = await rhCalculator.calculate(input, member: entry.member, timestamp: timestamp) {
+                    results.append((.relative_humidity_2m, data))
+                }
+            case .snow_depth_water_equivalent, .snow_depth:
+                if deriveSnowDepth {
+                    guard header.interval == nil else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+                    let input: SnowDepthCalculator.Input = entry.variable == .snow_depth_water_equivalent ? .waterEquivalent(array2d) : .density(array2d)
+                    if let data = await snowDepthCalculator.calculate(input, member: entry.member, timestamp: timestamp) {
+                        results.append((.snow_depth, data))
+                    }
+                }
+            default:
+                let level = entry.level
+                guard pressure?.group == .temperature,
+                      let temperature = EcmwfVariable.pressureVariable(.temperature, level: level),
+                      filesByVariable[temperature] != nil else { break }
+                if pressure != .specificHumidity, let output = EcmwfVariable.pressureVariable(.omega, level: level),
+                   filesByVariable[output] != nil {
+                    guard header.interval == nil else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+                    let input: VerticalVelocityCalculator<EcmwfVariable>.Input = pressure == .temperature ? .temperature(array2d) : .omega(array2d)
+                    if let data = await verticalVelocityCalculator.calculate(input, member: entry.member, timestamp: timestamp, pressureLevel: Float(level), outVariable: output) {
+                        results.append((output, data))
+                    }
+                }
+                if isAifs && pressure != .omega,
+                   let humidity = EcmwfVariable.pressureVariable(.specificHumidity, level: level),
+                   filesByVariable[humidity] != nil,
+                   let output = EcmwfVariable.pressureVariable(.relativeHumidity, level: level),
+                   filesByVariable[output] == nil {
+                    guard header.interval == nil else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+                    let input: SpecificHumidityCalculator<EcmwfVariable>.Input = pressure == .temperature ? .temperature(array2d) : .specificHumidity(array2d)
+                    if let data = await specificHumidityCalculator.calculate(input, member: entry.member, timestamp: timestamp, pressureLevel: Float(level), outVariable: output) {
+                        results.append((output, data))
+                    }
+                }
+            }
+            // Dew point, snow density, omega and specific humidity are inputs only.
+            if entry.variable != .relative_humidity_2m && entry.variable != .snow_depth && pressure != .omega && pressure != .specificHumidity {
+                results.append((entry.variable, array2d.data))
+            }
+            let processTime = processStart.timeElapsedSeconds() / Double(max(1, results.count))
+            for result in results {
+                decoded.append((result.variable, entry.member, entry.hour, result.data, processTime))
+            }
+            await progress.add(entry.field.range.count)
+            return decoded
+        })
+        var precipitation = SpatialPrecipitation()
+        let previousHour = Dictionary(uniqueKeysWithValues: zip(hours.dropFirst(), hours))
+        for try await field in processed.flatMap({ $0.async }) {
+            let variable = field.variable
+            if let spatial {
+                if !domain.isEnsemble {
+                    try await spatial.write(time: run.add(hours: field.hour), member: 0, variable: variable, data: field.data)
+                } else if variable == .precipitation, let previous = previousHour[field.hour] {
+                    precipitation.add(hour: field.hour, durationHours: field.hour - previous, data: field.data)
+                }
+            }
+            let key = EnsembleVariableMember(variable: variable, member: field.member)
+            var current = series.removeValue(forKey: key) ?? ([], 0)
+            current.timesteps.append((time: field.hour * 3600 / domain.dtSeconds, data: field.data))
+            current.process += field.process
+            // A worker can drain several accumulated steps, so ordered input
+            // tasks do not guarantee ordered output hours (or member completion).
+            let expectedSteps = hours.count - (variable.skipHourZero && hours.first == 0 ? 1 : 0)
+            guard current.timesteps.count == expectedSteps else {
+                series[key] = current
+                continue
+            }
+
+            let writeStart = DispatchTime.now()
+            let writer = OmFileWriterHelper(dimensions: [domain.grid.ny, domain.grid.nx, time.count], chunks: [chunks.y, chunks.x, time.count])
+            let written = try await writer.writeTemporaryTimeSeries(compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, timesteps: current.timesteps, time: time, grid: domain.grid, interpolation: variable.interpolation, nConcurrent: concurrent)
+            current.timesteps.removeAll()
+            let handle = try await GenericVariableHandle(variable: variable, time: run, member: field.member, fn: written.handle, domain: domain)
+            logger.info("\(variable.rawValue) member \(field.member): process=\(current.process.asSecondsPrettyPrint), transpose=\(written.transpose.asSecondsPrettyPrint), interpolation=\(written.interpolation.asSecondsPrettyPrint), write=\(written.write.asSecondsPrettyPrint), total=\(writeStart.timeElapsedPretty())")
+            handles[variable, default: []].append(handle)
+            guard handles[variable]!.count == domain.countEnsembleMember else { continue }
+
+            if let spatial, domain.isEnsemble, variable == .precipitation {
+                for hour in positiveHours {
+                    guard let data = precipitation.probability(hour: hour, members: domain.countEnsembleMember) else {
+                        throw EcmwfLocalGribFile.Failure.invalidMetadata
+                    }
+                    try await spatial.write(time: run.add(hours: hour), member: 0, variable: ProbabilityVariable.precipitation_probability, data: data)
+                }
+            }
+            let completedHandles = handles.removeValue(forKey: variable)!
+            let conversionWaitStart = DispatchTime.now()
+            try await conversionJob?.value
+            logger.info("Before converting \(variable.rawValue): conversionWait=\(conversionWaitStart.timeElapsedPretty())")
+            conversionJob = Task {
+                let conversionStart = DispatchTime.now()
+                try await conversion.convert(completedHandles)
+                logger.info("Convert \(variable.rawValue): total=\(conversionStart.timeElapsedPretty())")
+            }
+        }
+        let remainingHistory = await deaverager.data.count
+        let remainingAccumulated = await inMemoryAccumulated.data.count
+        guard series.isEmpty, handles.isEmpty, remainingHistory == 0, remainingAccumulated == 0 else {
+            for (key, pending) in series {
+                let receivedHours = pending.timesteps.map { $0.time * domain.dtSeconds / 3600 }.sorted()
+                logger.error("Incomplete time series: \(key.variable.rawValue) member \(key.member), received hours \(receivedHours)")
+            }
+            for (variable, pending) in handles {
+                logger.error("Incomplete members: \(variable.rawValue), completed members \(pending.map(\.member).sorted())")
+            }
+            logger.error("Unfinished ensemble conversion: series=\(series.count), variables=\(handles.count), deaverager=\(remainingHistory), accumulated=\(remainingAccumulated)")
+            throw EcmwfLocalGribFile.Failure.invalidMetadata
+        }
+        await progress.finish()
+        let conversionWaitStart = DispatchTime.now()
+        try await conversionJob?.value
+        logger.info("Final conversionWait=\(conversionWaitStart.timeElapsedPretty())")
+    }
+
+    private func publishLocalGribRun(signature: Signature, domain: EcmwfDomain, run: Timestamp, time: TimerangeDt, uploadQueues: [S3UploadQueue]) async throws {
+        // Publish the run only after all available variables have been converted.
+        if !signature.skipTimeseries && signature.timeinterval == nil && domain.generateTimeSeries {
+            for outputDomain in [domain, domain.ensembleMeanDomain].compactMap({ $0 }) {
+                let data = try ModelUpdateMetaJson.update(domain: outputDomain, run: run, end: time.range.upperBound, now: .now())
+                for queue in uploadQueues {
+                    await queue.upload(data: data, objectName: "data/\(outputDomain.domainRegistry.rawValue)/static/meta.json", contentType: "application/json", lastModified: .now())
+                }
+            }
+        }
+    }
+
+    private func convertWaves(_ conversion: RunConversion, variables: [EcmwfWaveVariable], filesByVariable: [EcmwfWaveVariable: [EcmwfLocalGribFile]]) async throws {
+        let logger = conversion.application.logger
+        let domain = conversion.domain
+        let run = conversion.run
+        let hours = conversion.hours
+        let lastHour = conversion.lastHour
+        let time = conversion.time
+        let concurrent = conversion.concurrent
+        let spatial = conversion.spatial
+        let chunks = OmFileSplitter(domain).spatialReadChunkDimensions
+        var conversionJob: Task<Void, any Error>?
+        defer { conversionJob?.cancel() }
+        var convertedVariables = 0
+        for variable in variables {
+            guard let files = filesByVariable[variable] else { continue }
+            var fields = [(hour: Int, file: EcmwfLocalGribFile, field: EcmwfLocalGribFile.Field)]()
+            fields.reserveCapacity(hours.count * domain.countEnsembleMember)
+            for file in files {
+                for field in file.fields {
+                    fields.append((field.hour, file, field))
+                }
+            }
+            fields.sort { ($0.field.member, $0.hour) < ($1.field.member, $1.hour) }
+            guard !fields.isEmpty else { continue }
+            var hoursPerMember = [Set<Int>](repeating: [], count: domain.countEnsembleMember)
+            for entry in fields {
+                guard hoursPerMember.indices.contains(entry.field.member), hoursPerMember[entry.field.member].insert(entry.hour).inserted else {
+                    throw EcmwfLocalGribFile.Failure.invalidMetadata
+                }
+            }
+            let expected = Set(hours)
+            guard hoursPerMember.allSatisfy({ $0 == expected }) else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+            logger.info("Reading \(variable.rawValue): \(fields.count) local fields")
+            var timesteps = [(time: Int, data: [Float])]()
+            var handles = [GenericVariableHandle]()
+            var decodeTime = 0.0
+            let processed = fields.mapStream(nConcurrent: concurrent) { entry in
+                let decodeStart = DispatchTime.now()
+                let data = try entry.file.withMessage(field: entry.field) { message in
+                    var grib = GribArray2D(nx: domain.grid.nx, ny: domain.grid.ny)
+                    try grib.load(message: message)
+                    grib.array.flipLatitude()
+                    return grib.array.data
+                }
+                return (hour: entry.hour, member: entry.field.member, data: data, decode: decodeStart.timeElapsedSeconds())
+            }
+            for try await field in processed {
+                try await spatial?.write(time: run.add(hours: field.hour), member: 0, variable: variable, data: field.data)
+                timesteps.append((time: field.hour * 3600 / domain.dtSeconds, data: field.data))
+                decodeTime += field.decode
+                guard field.hour == lastHour else { continue }
+
+                let writeStart = DispatchTime.now()
+                let writer = OmFileWriterHelper(dimensions: [domain.grid.ny, domain.grid.nx, time.count], chunks: [chunks.y, chunks.x, time.count])
+                let written = try await writer.writeTemporaryTimeSeries(compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, timesteps: timesteps, time: time, grid: domain.grid, interpolation: variable.interpolation, nConcurrent: concurrent)
+                timesteps.removeAll()
+                handles.append(try await GenericVariableHandle(variable: variable, time: run, member: field.member, fn: written.handle, domain: domain))
+                logger.info("\(variable.rawValue) member \(field.member): decode=\(decodeTime.asSecondsPrettyPrint), transpose=\(written.transpose.asSecondsPrettyPrint), interpolation=\(written.interpolation.asSecondsPrettyPrint), write=\(written.write.asSecondsPrettyPrint), total=\(writeStart.timeElapsedPretty())")
+                decodeTime = 0
+            }
+            let conversionWaitStart = DispatchTime.now()
+            try await conversionJob?.value
+            logger.info("Before converting \(variable.rawValue): conversionWait=\(conversionWaitStart.timeElapsedPretty())")
+            let completedHandles = handles
+            conversionJob = Task {
+                let conversionStart = DispatchTime.now()
+                try await conversion.convert(completedHandles)
+                logger.info("Convert \(variable.rawValue): total=\(conversionStart.timeElapsedPretty())")
+            }
+            convertedVariables += 1
+        }
+        guard convertedVariables > 0 else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+        let conversionWaitStart = DispatchTime.now()
+        try await conversionJob?.value
+        logger.info("Final conversionWait=\(conversionWaitStart.timeElapsedPretty())")
     }
 }
 
 extension EcmwfDomain {
-    fileprivate var isWave: Bool { isWam01 || self == .wam025 || self == .wam025_ensemble }
-
     /// Based on the current time , guess the current run that should be available soon on the open-data server
     fileprivate var lastRun: Timestamp {
         let t = Timestamp.now()
@@ -574,7 +693,7 @@ extension EcmwfDomain {
         case .wam01, .wam01_ensemble, .ifs01, .ifs01_pressure_levels, .ifs01_ensemble, .ifs01_ensemble_pressure_levels:
             // IFS 0.1° open data is published two hours later than IFS 0.25°.
             return t.subtract(hours: 8).floor(toNearestHour: 6)
-        case .ifs04_ensemble, .ifs025_ensemble, .wam025_ensemble, .ifs04, . ifs025, .wam025:
+        case .ifs04_ensemble, .ifs025_ensemble, .wam025_ensemble, .ifs04, .ifs025, .wam025:
             // ECMWF has a delay of 7-8 hours after initialisation
             return t.subtract(hours: 6).floor(toNearestHour: 6)
         case .aifs025, .aifs025_single, .aifs025_ensemble:
@@ -600,9 +719,8 @@ extension EcmwfDomain {
         case .wam01, .wam01_ensemble:
             let root = "\(base)\(dateStr)/\(runStr)z/ifs/0p1/"
             let prefix = "\(dateStr)\(runStr)0000-\(hour)h"
-            let product = isEnsemble ? "waef" : "wave"
-            let type = isEnsemble ? "ef" : "fc"
-            return ["\(root)\(product)/\(prefix)-\(product)-\(type)-sfc.grib2"]
+            let control = "\(root)wave/\(prefix)-wave-fc-sfc.grib2"
+            return isEnsemble ? [control, "\(root)waef/\(prefix)-waef-ef-sfc.grib2"] : [control]
         case .wam025:
             let product = run.hour == 0 || run.hour == 12 || run >= Timestamp(2025,5,12,6,0) ? "wave" : "scwv"
             return ["\(base)\(dateStr)/\(runStr)z/ifs/0p25/\(product)/\(dateStr)\(runStr)0000-\(hour)h-\(product)-fc.grib2"]

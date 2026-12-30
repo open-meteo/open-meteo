@@ -1,4 +1,4 @@
-import Foundation
+/*import Foundation
 import NIOCore
 import OmFileFormat
 import OmFileIO
@@ -156,3 +156,4 @@ extension Curl {
         }
     }
 }
+*/

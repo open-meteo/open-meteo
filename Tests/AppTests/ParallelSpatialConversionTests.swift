@@ -35,6 +35,7 @@ struct ParallelSpatialConversionTests {
         let chunks = OmFileSplitter(domain).spatialReadChunkDimensions
         let writer = OmFileWriterHelper(dimensions: [domain.grid.ny, domain.grid.nx, time.count], chunks: [chunks.y, chunks.x, time.count])
         let written = try await writer.writeTemporaryTimeSeries(compressionType: .pfor_delta2d_int16, scalefactor: 1, timesteps: timesteps, time: time, grid: domain.grid, interpolation: .linear, nConcurrent: 4)
+        #expect(try written.handle.wasDeleted())
         let handle = try await GenericVariableHandle(variable: EcmwfVariable.temperature_2m, time: run, member: 0, fn: written.handle, domain: domain)
         #expect(handle.time.range == time.range)
         #expect(handle.reader.getDimensions() == [UInt64(domain.grid.ny), UInt64(domain.grid.nx), 7])

@@ -82,10 +82,22 @@ enum EcmwfDomain: String, StringEnumHashable, GenericDomain {
         !isIfs01 || variable.isPressureLevel == isPressureLevels
     }
 
-    /// IFS 0.1° supplies native clouds in its separate surface files.
-    var requiresCloudCoverFromHumidity: Bool { !isIfs01 }
+    var isWave: Bool { isWam01 || self == .wam025 || self == .wam025_ensemble }
 
-    var elevationDomain: Self { isIfs01 ? .ifs01 : self }
+    var isAifs: Bool { self == .aifs025_single || self == .aifs025_ensemble }
+
+    /// IFS and WAM use the deterministic forecast for member zero.
+    /// AIFS ENS has its own control forecast, independent of AIFS Single.
+    var controlDomain: Self {
+        switch self {
+        case .ifs01_ensemble: return .ifs01
+        case .ifs01_ensemble_pressure_levels: return .ifs01_pressure_levels
+        case .wam01_ensemble: return .wam01
+        case .ifs025_ensemble: return .ifs025
+        case .wam025_ensemble: return .wam025
+        default: return self
+        }
+    }
 
     var domainRegistry: DomainRegistry {
         switch self {

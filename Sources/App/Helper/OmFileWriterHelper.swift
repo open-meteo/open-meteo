@@ -63,6 +63,11 @@ public final class OmFileWriterHelper: Sendable {
         let writeStart = DispatchTime.now()
         let path = "\(OpenMeteo.tempDirectory)/\(UUID().uuidString).om"
         let fn = try FileHandle.createNewFile(file: path, overwrite: true, temporary: true)
+        // These time series are consumed through the handle and never linked.
+        // Unlink the named fallback on filesystems without O_TMPFILE.
+        if try !fn.wasDeleted() {
+            try FileManager.default.removeItem(atPath: "\(path)~")
+        }
         let file = OmFileWriter(fn: fn, initialCapacity: 4 * 1024)
         let array = try file.prepareArray(type: Float.self, dimensions: dimensions.map(UInt64.init), chunkDimensions: chunks.map(UInt64.init), compression: compressionType, scale_factor: scalefactor, add_offset: 0)
         var writeTime = writeStart.timeElapsedSeconds()

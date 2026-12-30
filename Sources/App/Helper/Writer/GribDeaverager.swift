@@ -53,6 +53,10 @@ actor GribDeaverager {
     func deaccumulateIfRequired<V: Hashable>(variable: V, member: Int, stepType: String, startStep: Int, currentStep: Int, array2d: inout Array2D, nConcurrent: Int = 4) async -> Bool {
         precondition(nConcurrent > 0)
         guard stepType == "accum" || stepType == "avg" else { return true }
+        return await deaccumulateIfRequired(variable: variable, member: member, isAverage: stepType == "avg", startStep: startStep, currentStep: currentStep, array2d: &array2d, nConcurrent: nConcurrent)
+    }
+
+    func deaccumulateIfRequired<V: Hashable>(variable: V, member: Int, isAverage: Bool, startStep: Int, currentStep: Int, array2d: inout Array2D, nConcurrent: Int = 4) async -> Bool {
         guard startStep != currentStep else { return false }
         // Retain the original cumulative field before the output array is modified.
         let previous = set(variable: variable, member: member, step: currentStep, data: array2d.data)
@@ -60,7 +64,7 @@ actor GribDeaverager {
         guard let previous, previous.step != startStep, currentStep > previous.step else { return true }
         precondition(previous.data.count == array2d.data.count)
         guard !array2d.data.isEmpty else { return true }
-        await deaccumulateConcurrent(&array2d.data, previous: previous.data, count: previous.data.count, isAverage: stepType == "avg", delta: Float(currentStep - startStep), previousDelta: Float(previous.step - startStep), nConcurrent: nConcurrent)
+        await deaccumulateConcurrent(&array2d.data, previous: previous.data, count: previous.data.count, isAverage: isAverage, delta: Float(currentStep - startStep), previousDelta: Float(previous.step - startStep), nConcurrent: nConcurrent)
         return true
     }
 

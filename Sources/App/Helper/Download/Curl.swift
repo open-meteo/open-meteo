@@ -178,7 +178,7 @@ final class Curl: Sendable {
     }
 
     /// Spit download into chunks and perform HTTP range downloads concurrently. Default chunk size 16 MB. Response is streamed to allow combination with GRIB stream decoding
-    private func initiateDownloadConcurrent(url: String, range: String?, minSize: Int?, deadline: Date?, nConcurrent: Int) async throws -> HTTPClientResponse {
+    func initiateDownloadConcurrent(url: String, range: String?, minSize: Int?, deadline: Date?, nConcurrent: Int) async throws -> HTTPClientResponse {
         let deadline = deadline ?? self.deadline
 
         let chunks: [Range<Int>]
@@ -211,55 +211,61 @@ final class Curl: Sendable {
         logger.info("Initiate concurrent download nConcurrent=\(nConcurrent) nChunks=\(chunks.count) length=\(length.bytesHumanReadable) chunkLength=\(chunkSize.bytesHumanReadable)")
 
         let stream = chunks.mapStream(nConcurrent: nConcurrent) { chunk in
-            let range = "\(chunk.lowerBound)-\(chunk.upperBound - 1)"
-            let timeout = TimeoutTracker(logger: self.logger, deadline: deadline)
-            let chunkTimeOut = ExponentialBackOff(factor: .seconds(120), maximum: .seconds(300))
-            var i = 0
-            while true {
-                i += 1
-                // 120 seconds timeout for each 16MB chunk
-                let deadLineChunk = chunkTimeOut.deadLine(attempt: i)
-                // Retry failed file transfers after this point
-                do {
-                    // Start the download and wait for the header
-                    let response = try await self.initiateDownload(url: url, range: range, minSize: minSize, deadline: deadLineChunk, nConcurrent: 1, quiet: true, waitAfterLastModifiedBeforeDownload: nil)
-                
-                    try CurlMemoryDownloadError.validateRange(status: Int(response.status.code), contentRange: response.headers.first(name: "Content-Range"), expected: chunk)
-                    var buffer = ByteBuffer()
-                    let contentLength = try response.contentLength()
-                    // let tracker = TransferAmountTracker(logger: self.logger, totalSize: contentLength)
-                    if let contentLength {
-                        try CurlMemoryDownloadError.validateSize(current: 0, additional: contentLength, limit: chunk.count)
-                        buffer.reserveCapacity(contentLength)
-                    }
-                    // Call next() directly because a for-await loop here can emit a duplicate
-                    // protocol witness with the wrong async frame size.
-                    var iterator = response.body.makeAsyncIterator()
-                    while let fragement = try await iterator.next() {
-                        // await tracker.add(fragement.readableBytes)
-                        if Date() > deadLineChunk {
-                            throw CurlError.timeoutPerChunkReached(httpRange: chunk)
-                        }
-                        if Date() > deadline {
-                            throw CurlError.timeoutReached
-                        }
-                        try Task.checkCancellation()
-                        try CurlMemoryDownloadError.validateSize(current: buffer.readableBytes, additional: fragement.readableBytes, limit: chunk.count)
-                        buffer.writeImmutableBuffer(fragement)
-                    }
-                    guard buffer.readableBytes == chunk.count else { throw CurlError.sizeTooSmall }
-                    self.totalBytesTransfered.add(buffer.readableBytes, ordering: .relaxed)
-                    if let minSize = minSize, buffer.readableBytes < minSize {
-                        throw CurlError.sizeTooSmall
-                    }
-
-                    return buffer
-                } catch {
-                    try await timeout.check(error: error)
-                }
-            }
+            try await self.downloadRange(url: url, chunk: chunk, minSize: minSize, deadline: deadline)
         }
         return HTTPClientResponse(status: .ok, headers: headers, body: .stream(stream))
+    }
+
+    /// Validate and retry a whole range before exposing any bytes to a sequential consumer.
+    func downloadRange(url: String, chunk: Range<Int>, minSize: Int?, deadline: Date, progress: TransferAmountTracker? = nil) async throws -> ByteBuffer {
+        let range = "\(chunk.lowerBound)-\(chunk.upperBound - 1)"
+        let timeout = TimeoutTracker(logger: self.logger, deadline: deadline)
+        let chunkTimeOut = ExponentialBackOff(factor: .seconds(120), maximum: .seconds(300))
+        var reported = 0
+        var i = 0
+        while true {
+            try Task.checkCancellation()
+            i += 1
+            let deadLineChunk = chunkTimeOut.deadLine(attempt: i)
+            // Retry failed file transfers after this point
+            do {
+                // Start the download and wait for the header
+                let response = try await self.initiateDownload(url: url, range: range, minSize: minSize, deadline: deadLineChunk, nConcurrent: 1, quiet: true, waitAfterLastModifiedBeforeDownload: nil)
+
+                try CurlMemoryDownloadError.validateRange(status: Int(response.status.code), contentRange: response.headers.first(name: "Content-Range"), expected: chunk)
+                var buffer = ByteBuffer()
+                let contentLength = try response.contentLength()
+                if let contentLength {
+                    try CurlMemoryDownloadError.validateSize(current: 0, additional: contentLength, limit: chunk.count)
+                    buffer.reserveCapacity(contentLength)
+                }
+                // Call next() directly because a for-await loop here can emit a duplicate
+                // protocol witness with the wrong async frame size.
+                var iterator = response.body.makeAsyncIterator()
+                while let fragment = try await iterator.next() {
+                    if Date() > deadLineChunk {
+                        throw CurlError.timeoutPerChunkReached(httpRange: chunk)
+                    }
+                    if Date() > deadline {
+                        throw CurlError.timeoutReached
+                    }
+                    try Task.checkCancellation()
+                    try CurlMemoryDownloadError.validateSize(current: buffer.readableBytes, additional: fragment.readableBytes, limit: chunk.count)
+                    buffer.writeImmutableBuffer(fragment)
+                    // Retried bytes already contributed to the progress of this range.
+                    if let progress, buffer.readableBytes > reported {
+                        await progress.add(buffer.readableBytes - reported)
+                        reported = buffer.readableBytes
+                    }
+                }
+                guard buffer.readableBytes == chunk.count else { throw CurlError.sizeTooSmall }
+                if let minSize, buffer.readableBytes < minSize { throw CurlError.sizeTooSmall }
+                self.totalBytesTransfered.add(buffer.readableBytes, ordering: .relaxed)
+                return buffer
+            } catch {
+                try await timeout.check(error: error)
+            }
+        }
     }
 
     /// Cache all HTTP download in temporary files. Only used for debugging.
