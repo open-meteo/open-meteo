@@ -159,6 +159,7 @@ struct JmaDownload: AsyncCommand {
                             return
                         }
                     }
+                    variable.clampNegativeAmounts(&grib2d.array.data)
 
                     // try data.writeNetcdf(filename: "\(domain.downloadDirectory)\(variable.variable.omFileName.file)_\(variable.hour).nc")
                     logger.info("Compressing and writing data to \(variable.omFileName.file)_\(hour).om")
@@ -182,6 +183,9 @@ struct JmaDownload: AsyncCommand {
 protocol JmaVariableDownloadable: GenericVariable, Hashable {
     var multiplyAdd: (multiply: Float, add: Float)? { get }
     var skipHour0: Bool { get }
+
+    /// GRIB packing can make deaccumulated amounts slightly negative. Set those to zero and keep NaN
+    func clampNegativeAmounts(_ data: inout [Float])
 }
 
 extension GribMessage {
@@ -375,6 +379,15 @@ enum JmaSurfaceVariable: String, StringEnumHashable, CaseIterable, JmaVariableDo
         default: return false
         }
     }
+
+    func clampNegativeAmounts(_ data: inout [Float]) {
+        guard self == .precipitation else {
+            return
+        }
+        for i in data.indices where data[i] < 0 {
+            data[i] = 0
+        }
+    }
 }
 
 /**
@@ -478,6 +491,9 @@ struct JmaPressureVariable: PressureVariableRespresentable, JmaVariableDownloada
     var skipHour0: Bool {
         return false
     }
+
+    /// Pressure level variables are not accumulated and can be negative
+    func clampNegativeAmounts(_ data: inout [Float]) { }
 }
 /**
  Combined surface and pressure level variables with all definitions for downloading and API
