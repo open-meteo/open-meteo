@@ -31,6 +31,9 @@ struct DownloadEcmwfCommand: AsyncCommand {
         @Option(name: "download-concurrent", help: "Concurrent range requests per GRIB file (defaults to twice --concurrent)")
         var downloadConcurrent: Int?
 
+        @Option(name: "download-chunk-size", help: "Size per HTTP range in whole MB, e.g. 128MB (unit required, default depends on source)")
+        var downloadChunkSize: String?
+
         @Option(name: "max-forecast-hour", help: "Only download data until this forecast hour")
         var maxForecastHour: Int?
 
@@ -259,10 +262,22 @@ struct DownloadEcmwfCommand: AsyncCommand {
         }
     }
 
+    static func downloadChunkSizeMB(_ value: String?, base: String) throws -> Int {
+        guard let value else { return EcmwfOpenDataSource.fullFileChunkSizeMB(base: base) }
+        let bytes = try ByteSizeParser.parseSizeStringToBytes(value)
+        let bytesPerMB = 1024 * 1024
+        // Each range must fit in one NIO ByteBuffer with 32-bit indices.
+        guard bytes > 0, bytes <= Int(UInt32.max), bytes.isMultiple(of: bytesPerMB) else {
+            throw Abort(.badRequest, reason: "--download-chunk-size must be 1 to 4095 whole MB, e.g. 128MB")
+        }
+        return bytes / bytesPerMB
+    }
+
     func downloadEnsemble(application: Application, signature: Signature, download: Download, base: String, run: Timestamp, concurrent: Int, downloadConcurrent: Int, uploadQueues: [S3UploadQueue]) async throws {
         let domain = download.domain
         let logger = application.logger
-        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: 5.5, chunkSizeMB: EcmwfOpenDataSource.fullFileChunkSizeMB(base: base), retryUnauthorized: true, prepareRequest: EcmwfAzureAccess.prepareRequest(base: base, client: application.dedicatedHttpClient))
+        let chunkSizeMB = try Self.downloadChunkSizeMB(signature.downloadChunkSize, base: base)
+        let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: 5.5, chunkSizeMB: chunkSizeMB, retryUnauthorized: true, prepareRequest: EcmwfAzureAccess.prepareRequest(base: base, client: application.dedicatedHttpClient))
         let hours = domain.getDownloadForecastSteps(run: run.hour).filter { $0 <= (signature.maxForecastHour ?? Int.max) }
         guard let lastHour = hours.last else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
         let time = TimerangeDt(start: run, nTime: lastHour * 3600 / domain.dtSeconds + 1, dtSeconds: domain.dtSeconds)
