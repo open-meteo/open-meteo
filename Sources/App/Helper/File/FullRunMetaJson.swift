@@ -40,6 +40,34 @@ struct FullRunMetaJson: Codable {
     }
 }
 
+/// Last time step and temporal resolution of a model run
+struct RunHorizon: Equatable {
+    let lastValidTime: Timestamp
+    let dtSeconds: Int
+
+    /// Cover the longest run at the finest resolution if multiple domains are combined
+    func union(_ other: RunHorizon) -> RunHorizon {
+        RunHorizon(lastValidTime: max(lastValidTime, other.lastValidTime), dtSeconds: min(dtSeconds, other.dtSeconds))
+    }
+
+    /// Seconds from `start` until the end of the last available step. Aligned to `dtSeconds`
+    func durationSeconds(from start: Timestamp, dtSeconds: Int) -> Int {
+        (lastValidTime.timeIntervalSince1970 - start.timeIntervalSince1970) / dtSeconds * dtSeconds + dtSeconds
+    }
+}
+
+extension FullRunMetaJson {
+    /// Nil if the run contains no time steps
+    func horizon() throws -> RunHorizon? {
+        guard let last = valid_times.last else {
+            return nil
+        }
+        // Stored as `2026-12-29T06:00Z`. `IsoDateTime` does not accept a time zone
+        let time = try IsoDateTime(fromIsoString: last.hasSuffix("Z") ? String(last.dropLast()) : last)
+        return RunHorizon(lastValidTime: time.toTimestamp(), dtSeconds: temporal_resolution_seconds)
+    }
+}
+
 enum FullRunMetaFile/*: RemoteFileManageableJson*/ {
     typealias Value = FullRunMetaJson
     

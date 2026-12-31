@@ -242,6 +242,23 @@ import Vapor
         }
     }
 
+    @Test func runHorizonUsesLongestAvailablePrimarySource() async throws {
+        let timestamp = run.toTimestamp()
+        let short = RunFixtureDomain(availability: .available(timestamp), runHours: 48)
+        let long = RunFixtureDomain(domainRegistry: .cmc_gem_rdps_10km, availability: .available(timestamp), runHours: 84)
+        let probability = RunFixtureDomain(domainRegistry: .cmc_gem_geps, availability: .available(timestamp), runHours: 384)
+        let missing = RunFixtureDomain(runHours: 240)
+        let mapping = MultiDomains.DomainReaderMapping(
+            primary: [
+                .domain(missing, GemVariable.self),
+                .mixedBeforeDerivation(MultiDomains.SameVariableReaderGroup(domains: [long, short], variableType: GemVariable.self, derivationDomain: long))
+            ],
+            secondary: [.domain(probability, GemVariable.self)]
+        )
+        #expect(try await mapping.getRunHorizon(run: timestamp) == RunHorizon(lastValidTime: timestamp.add(hours: 84), dtSeconds: 3600))
+        #expect(try await MultiDomains.DomainReaderMapping.single(missing, GemVariable.self).getRunHorizon(run: timestamp) == nil)
+    }
+
     private func grid(coversLocation: Bool) -> RegularGrid {
         RegularGrid(nx: 1, ny: 1, latMin: coversLocation ? 45 : 0, lonMin: -75, dx: 1, dy: 1)
     }
@@ -259,11 +276,17 @@ private struct RunFixtureDomain: GenericDomain {
     let domainRegistryStatic: DomainRegistry? = nil
     var grid: any Gridable = RegularGrid(nx: 1, ny: 1, latMin: 45, lonMin: -75, dx: 1, dy: 1)
     var availability: Availability = .missing
+    var runHours = 0
     let dtSeconds = 3600
     let updateIntervalSeconds = 21600
     let masterTimeRange: Range<Timestamp>? = nil
     let omFileLength = 4
     let countEnsembleMember = 1
+
+    func getRunHorizon(run: Timestamp) async throws -> RunHorizon? {
+        guard try await isRunAvailable(run: run) else { return nil }
+        return RunHorizon(lastValidTime: run.add(hours: runHours), dtSeconds: dtSeconds)
+    }
 
     func isRunAvailable(run: Timestamp) async throws -> Bool {
         switch availability {

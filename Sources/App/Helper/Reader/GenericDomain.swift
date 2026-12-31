@@ -38,11 +38,18 @@ protocol GenericDomain: Sendable {
 
     /// Whether metadata exists for the requested run. Invalid metadata must throw.
     func isRunAvailable(run: Timestamp) async throws -> Bool
+
+    /// Last time step of the requested run. Nil if the run is not available.
+    func getRunHorizon(run: Timestamp) async throws -> RunHorizon?
 }
 
 extension GenericDomain {
     func isRunAvailable(run: Timestamp) async throws -> Bool {
         try await domainRegistry.getFullRunMeta(run: run) != nil
+    }
+
+    func getRunHorizon(run: Timestamp) async throws -> RunHorizon? {
+        try await domainRegistry.getFullRunMeta(run: run)?.horizon()
     }
 
     var generateFullRun: Bool {

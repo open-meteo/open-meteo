@@ -314,6 +314,15 @@ struct WeatherApiController {
             /// Only read 15 minutely data if actually necessary
             let include15Min = params.current?.isEmpty == false || params.minutely_15?.isEmpty == false || params.current_weather == true || (params.temporal_resolution?.dtSeconds ?? 3600) <= 30*60
             
+            /// Single runs return the full run by default. Models without a domain mapping keep the fixed default.
+            var runHorizon: RunHorizon?
+            if type == .singleRunsApi, let run, params.forecast_days == nil {
+                for domain in domains {
+                    guard let next = try await domain.getDomainAndVariable()?.getRunHorizon(run: run.toTimestamp()) else { continue }
+                    runHorizon = runHorizon?.union(next) ?? next
+                }
+            }
+
             let prepared = try await params.prepareCoordinates(allowTimezones: true)
 
             let locations: [ForecastapiResult<MultiDomainsReader>.PerLocation]
@@ -331,7 +340,7 @@ struct WeatherApiController {
                     if params.run != nil {
                         try params.validateSingleRunAggregationsAlignWithLocalPeriodStart(timezone: timezone)
                     }
-                    let time = try params.getTimerange2(timezone: timezone, current: currentTime, forecastDaysDefault: forecastDayDefault, forecastDaysMax: forecastDaysMax, startEndDate: prepared.startEndDate, allowedRange: allowedRange, pastDaysMax: pastDaysMax)
+                    let time = try params.getTimerange2(timezone: timezone, current: currentTime, forecastDaysDefault: forecastDayDefault, forecastDaysMax: forecastDaysMax, startEndDate: prepared.startEndDate, allowedRange: allowedRange, pastDaysMax: pastDaysMax, runHorizon: runHorizon)
                     let readers: [MultiDomainsReader] = try await domains.asyncCompactMap { domain in
                         let run = (domain.useLatestRun && run == nil) ? try await domain.getDomainAndVariable()?.gridForBoundingBoxRequests?.getLatestFullRun()?.toIsoDateTime() : run
                         var options = options
@@ -380,7 +389,7 @@ struct WeatherApiController {
                         if params.run != nil {
                             try params.validateSingleRunAggregationsAlignWithLocalPeriodStart(timezone: timezone)
                         }
-                        let time = try params.getTimerange2(timezone: timezone, current: currentTime, forecastDaysDefault: forecastDayDefault, forecastDaysMax: forecastDaysMax, startEndDate: nil, allowedRange: allowedRange, pastDaysMax: pastDaysMax)
+                        let time = try params.getTimerange2(timezone: timezone, current: currentTime, forecastDaysDefault: forecastDayDefault, forecastDaysMax: forecastDaysMax, startEndDate: nil, allowedRange: allowedRange, pastDaysMax: pastDaysMax, runHorizon: runHorizon)
                         let timeLocal = TimerangeLocal(range: time.dailyRead.range, utcOffsetSeconds: timezone.utcOffsetSeconds)
                         var locationId = -1
                         return try await gridpoionts.asyncMap( { gridpoint in
@@ -395,7 +404,7 @@ struct WeatherApiController {
                         if params.run != nil {
                             try params.validateSingleRunAggregationsAlignWithLocalPeriodStart(timezone: timezone)
                         }
-                        let time = try params.getTimerange2(timezone: timezone, current: currentTime, forecastDaysDefault: forecastDayDefault, forecastDaysMax: forecastDaysMax, startEndDate: date, allowedRange: allowedRange, pastDaysMax: pastDaysMax)
+                        let time = try params.getTimerange2(timezone: timezone, current: currentTime, forecastDaysDefault: forecastDayDefault, forecastDaysMax: forecastDaysMax, startEndDate: date, allowedRange: allowedRange, pastDaysMax: pastDaysMax, runHorizon: runHorizon)
                         let timeLocal = TimerangeLocal(range: time.dailyRead.range, utcOffsetSeconds: timezone.utcOffsetSeconds)
                         var locationId = -1
                         return try await gridpoionts.asyncMap( { gridpoint in
@@ -1027,6 +1036,9 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
     typealias RawReaderResult = (reader: any GenericReaderOptionalProtocol<ForecastVariable>, elevation: Float)
 
     protocol RawReaderGroupProtocol {
+        /// All domains that contribute raw data
+        var sourceDomains: [any GenericDomain] { get }
+
         func makeReader(selection: RawReaderSelection, elevation: Float, options: GenericReaderOptions) async throws -> RawReaderResult?
     }
 
@@ -1054,6 +1066,8 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
         let domains: [Domain]
         let variableType: Variable.Type
         let derivationDomain: Domain
+
+        var sourceDomains: [any GenericDomain] { domains }
 
         func makeReader(selection: RawReaderSelection, elevation: Float, options: GenericReaderOptions) async throws -> RawReaderResult? {
             var resolvedElevation = elevation
@@ -1099,6 +1113,8 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
         let primary: (PrimaryDomain, PrimaryVariable.Type)
         let supplemental: (SupplementalDomain, SupplementalVariable.Type)
 
+        var sourceDomains: [any GenericDomain] { [primary.0, supplemental.0] }
+
         func makeReader(selection: RawReaderSelection, elevation: Float, options: GenericReaderOptions) async throws -> RawReaderResult? {
             guard let primaryRawReader: GenericReader<PrimaryDomain, PrimaryVariable> = try await selection.makeReader(
                 domain: primary.0,
@@ -1141,6 +1157,13 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
             case domain(any GenericDomain, any GenericVariable.Type)
             /// Mix raw variables within the group before deriving forecast variables.
             case mixedBeforeDerivation(any RawReaderGroupProtocol)
+
+            var domains: [any GenericDomain] {
+                switch self {
+                case .domain(let domain, _): return [domain]
+                case .mixedBeforeDerivation(let group): return group.sourceDomains
+                }
+            }
 
             func makeReader(lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> RawReaderResult? {
                 switch self {
@@ -1202,6 +1225,16 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
 
         static func multipleWithPrecipitationProbability(_ primary: [Source], precipitationProb: any GenericDomain) -> Self {
             .init(primary: primary, secondary: [.domain(precipitationProb, ProbabilityVariable.self)])
+        }
+
+        /// Horizon of the longest primary source. Nil if no primary source has the requested run.
+        func getRunHorizon(run: Timestamp) async throws -> RunHorizon? {
+            var horizon: RunHorizon?
+            for domain in primary.flatMap(\.domains) {
+                guard let next = try await domain.getRunHorizon(run: run) else { continue }
+                horizon = horizon?.union(next) ?? next
+            }
+            return horizon
         }
 
         static func appendDomainReaders(

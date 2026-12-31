@@ -386,7 +386,7 @@ struct ApiQueryParameter: Content, ApiUnitsSelectable {
         })
     }
 
-    func getTimerange2(timezone: TimezoneWithOffset, current: Timestamp, forecastDaysDefault: Int, forecastDaysMax: Int, startEndDate: ApiQueryStartEndRanges?, allowedRange: Range<Timestamp>, pastDaysMax: Int, forecastDaysMinutely15Default: Int = 3) throws -> ForecastApiTimeRange {
+    func getTimerange2(timezone: TimezoneWithOffset, current: Timestamp, forecastDaysDefault: Int, forecastDaysMax: Int, startEndDate: ApiQueryStartEndRanges?, allowedRange: Range<Timestamp>, pastDaysMax: Int, forecastDaysMinutely15Default: Int = 3, runHorizon: RunHorizon? = nil) throws -> ForecastApiTimeRange {
         let actualUtcOffset = timezone.utcOffsetSeconds
         /// Align data to nearest hour -> E.g. timezones in india may have 15 minutes offsets
         let utcOffset = (actualUtcOffset / 3600) * 3600
@@ -394,6 +394,9 @@ struct ApiQueryParameter: Content, ApiUnitsSelectable {
         // If a single run is selected, start time-range from run
         if let run {
             let current = run.toTimestamp()
+            if let runHorizon, forecast_days == nil {
+                return fullRunTimeRange(run: current, horizon: runHorizon, forecastDaysMax: forecastDaysMax)
+            }
             let daily = TimerangeDt(start: current, nTime: forecast_days ?? forecastDaysDefault, dtSeconds: 86400)
 
             let defaultForecastHours = (forecast_days ?? forecastDaysDefault)*24
@@ -460,6 +463,28 @@ struct ApiQueryParameter: Content, ApiUnitsSelectable {
             hourlyDisplay: hourly.add(-1 * actualUtcOffset),
             hourlyRead: hourly.add(-1 * utcOffset),
             minutely15: minutely_15.add(-1 * actualUtcOffset)
+        )
+    }
+
+    /// Cover all steps of a run without trailing missing values
+    private func fullRunTimeRange(run: Timestamp, horizon: RunHorizon, forecastDaysMax: Int) -> ForecastApiTimeRange {
+        let start = run.floor(toNearest: 3600)
+        let maxSeconds = forecastDaysMax * 86400
+        // Native resolution has no fixed `dtSeconds`
+        let hourlyDt = (temporal_resolution ?? .hourly).dtSeconds ?? horizon.dtSeconds
+        let hourlySeconds = forecast_hours.map { $0 * 3600 } ?? min(horizon.durationSeconds(from: start, dtSeconds: hourlyDt), maxSeconds)
+        let minutely15Seconds = forecast_minutely_15.map { $0 * 900 } ?? forecast_hours.map { $0 * 3600 } ?? min(horizon.durationSeconds(from: start, dtSeconds: 900), maxSeconds)
+        // Only complete days can be aggregated, but return at least one day for short runs
+        let days = max(1, min(horizon.durationSeconds(from: run, dtSeconds: horizon.dtSeconds) / 86400, forecastDaysMax))
+
+        let daily = TimerangeDt(start: run, nTime: days, dtSeconds: 86400)
+        let hourly = TimerangeDt(start: start, to: start.add(hourlySeconds), dtSeconds: 3600)
+        return ForecastApiTimeRange(
+            dailyDisplay: daily,
+            dailyRead: daily,
+            hourlyDisplay: hourly,
+            hourlyRead: hourly,
+            minutely15: TimerangeDt(start: start, to: start.add(minutely15Seconds), dtSeconds: 900)
         )
     }
 

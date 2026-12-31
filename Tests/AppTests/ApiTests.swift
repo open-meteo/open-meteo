@@ -89,6 +89,47 @@ import VaporTesting
         #expect(time.hourlyRead.range.lowerBound == Timestamp(2026, 6, 1, 4))
     }
 
+    /// Without `forecast_days`, single runs end at the last available step
+    @Test(arguments: [
+        // KNMI Harmonie 06z: 60 hours
+        ("", 60, 3600, 61, 241, 2),
+        // ECMWF IFS 00z: 360 hours
+        ("", 360, 3600, 361, 1441, 15),
+        // Short runs return at least one day
+        ("", 18, 3600, 19, 73, 1),
+        // 3-hourly output includes the last step at hour 60
+        (#","temporal_resolution":"hourly_3""#, 60, 3600, 63, 241, 2),
+        (#","temporal_resolution":"native""#, 60, 10800, 63, 241, 2),
+        // Limited to 16 days
+        ("", 1104, 3600, 384, 1536, 16),
+        // Explicit lengths take priority
+        (#","forecast_days":3"#, 60, 3600, 72, 288, 3),
+        (#","forecast_hours":5"#, 60, 3600, 5, 20, 2)
+    ])
+    func singleRunDefaultsToFullRun(parameter: String, lastHour: Int, dtSeconds: Int, hours: Int, quarterHours: Int, days: Int) throws {
+        let run = Timestamp(2026, 6, 1, 6)
+        let params = try JSONDecoder().decode(ApiQueryParameter.self, from: Data("{\"run\":\"2026-06-01T06:00\"\(parameter)}".utf8))
+        let time = try params.getTimerange2(
+            timezone: .gmt, current: Timestamp(2026, 6, 24), forecastDaysDefault: 7, forecastDaysMax: 16, startEndDate: nil,
+            allowedRange: Timestamp(2023, 1, 1)..<Timestamp(2026, 7, 1), pastDaysMax: 3650,
+            runHorizon: RunHorizon(lastValidTime: run.add(hours: lastHour), dtSeconds: dtSeconds)
+        )
+        #expect(time.hourlyRead == TimerangeDt(start: run, nTime: hours, dtSeconds: 3600))
+        #expect(time.hourlyDisplay == time.hourlyRead)
+        #expect(time.minutely15 == TimerangeDt(start: run, nTime: quarterHours, dtSeconds: 900))
+        #expect(time.dailyRead == TimerangeDt(start: run, nTime: days, dtSeconds: 86400))
+    }
+
+    @Test func runHorizonFromMetadata() throws {
+        func meta(validTimes: String) throws -> FullRunMetaJson {
+            let json = #"{"reference_time":0,"created_at":0,"variables":[],"temporal_resolution_seconds":3600,"valid_times":[\#(validTimes)]}"#
+            return try JSONDecoder().decode(FullRunMetaJson.self, from: Data(json.utf8))
+        }
+        let horizon = try meta(validTimes: #""2026-12-29T06:00Z","2026-12-31T18:00Z""#).horizon()
+        #expect(horizon == RunHorizon(lastValidTime: Timestamp(2026, 12, 31, 18), dtSeconds: 3600))
+        #expect(try meta(validTimes: "").horizon() == nil)
+    }
+
     @Test func timeAlignmentMinutely15() throws {
         // Test that unaligned timestamps are properly rounded to 15-minute boundaries
         let start = Timestamp(2025, 12, 03, 0, 20)  // 00:20 should round down to 00:15
