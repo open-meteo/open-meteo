@@ -160,13 +160,20 @@ struct NbmDownload: AsyncCommand {
         var grib2d = GribArray2D(nx: domain.grid.nx, ny: domain.grid.ny)
         
         let solarConverter = InstantaneousSolarRadiationConverter<NbmSurfaceVariable>()
-        let handles: [GenericVariableHandle] = try await timestamps.enumerated().asyncFlatMap { (i,timestamp) -> [GenericVariableHandle] in
+        let splitSnow = domain.hasExtendedHourlyPrecipitation(run: run.hour) && includePrecipitation
+            && variables.contains { $0 as? NbmSurfaceVariable == .snowfall_water_equivalent }
+        var window = NbmSnowWindow()
+        var pending = [OmSpatialTimestepWriter]()
+        var handles = [GenericVariableHandle]()
+        for (i, timestamp) in timestamps.enumerated() {
             let forecastHour = (timestamp.timeIntervalSince1970 - run.timeIntervalSince1970) / 3600
             logger.info("Downloading forecastHour \(forecastHour)")
 
             let url = domain.getGribUrl(run: run, forecastHour: forecastHour, member: 0)
             let writer = OmSpatialTimestepWriter(domain: domain, run: run, time: timestamp, storeOnDisk: true, realm: nil, logger: logger)
             let inMemory = VariablePerMemberStorage<NbmSurfaceVariable>()
+            let hourly = splitSnow && forecastHour > domain.sharedHourlyHorizon
+            pending.append(writer)
 
             let fields = NbmGribField.select(variables: variables, domain: domain, timestep: forecastHour, run: run.hour)
             for (field, message) in try await curl.downloadIndexedGrib(url: url, variables: fields, errorOnMissing: false) {
@@ -207,17 +214,102 @@ struct NbmDownload: AsyncCommand {
                 
                 if field.useForSnow, let variable = field.variable as? NbmSurfaceVariable {
                     await inMemory.set(variable: variable, timestamp: timestamp, member: 0, data: grib2d.array)
-                    try await inMemory.calculateSnowfallWaterEquivalent(snowfall: .snowfall, liquidRatio: .snowfall_water_equivalent, precipitation: .precipitation, snowfallHeight: .snowfall_height, domainElevation: domainElevation, outVariable: NbmSurfaceVariable.snowfall_water_equivalent, writer: writer)
                 }
                 if field.writeOutput {
+                    if hourly && field.variable as? NbmSurfaceVariable == .precipitation {
+                        window.precipitation.append(grib2d.array.data)
+                    }
                     try await writer.write(member: 0, variable: field.variable, data: grib2d.array.data)
                 }
             }
+
+            // Keep at most six writers open. Flush a partial last window even
+            // when the forecast ends before the next UTC accumulation boundary.
             let completed = i == timestamps.count - 1
-            return try await writer.finalise(application: application, completed: completed, validTimes: Array(timestamps[0...i]), uploadQueues: uploadQueues)
+            if hourly && timestamp.hour % 6 != 0 && !completed { continue }
+
+            if let snow = await inMemory.takeSnowfallWaterEquivalent(
+                snowfall: .snowfall, liquidRatio: .snowfall_water_equivalent, precipitation: .precipitation,
+                snowfallHeight: .snowfall_height, domainElevation: domainElevation, timestamp: timestamp
+            ) {
+                if hourly {
+                    let water = window.distribute(snow: snow.water, total: snow.precipitation, hours: pending.count)
+                    for (step, data) in zip(pending.suffix(water.count), water) {
+                        try await step.write(member: snow.member, variable: NbmSurfaceVariable.snowfall_water_equivalent, data: data)
+                    }
+                } else {
+                    try await writer.write(member: snow.member, variable: NbmSurfaceVariable.snowfall_water_equivalent, data: snow.water)
+                }
+                if splitSnow && forecastHour >= domain.sharedHourlyHorizon {
+                    window = NbmSnowWindow(previousSnow: snow.water)
+                }
+            } else if hourly {
+                window = NbmSnowWindow()
+            }
+            for (offset, step) in pending.enumerated() {
+                let index = i + 1 - pending.count + offset
+                handles += try await step.finalise(application: application, completed: index == timestamps.count - 1, validTimes: Array(timestamps[0...index]), uploadQueues: uploadQueues)
+            }
+            pending.removeAll(keepingCapacity: true)
         }
         await curl.printStatistics()
         return handles
+    }
+}
+
+/// CONUS runs at 01, 07, 13 and 19 UTC have hourly precipitation even
+/// when snow is only available as a six-hour total. Use the hourly amounts
+/// as weights rather than spreading snow evenly into dry hours.
+struct NbmSnowWindow {
+    var precipitation = [[Float]]()
+    var previousSnow: [Float]?
+
+    /// Return one grid per hour, or just the original accumulation at
+    /// the endpoint when an hourly field or the preceding endpoint is missing.
+    mutating func distribute(snow: [Float], total: [Float], hours: Int) -> [[Float]] {
+        guard let previousSnow else { return [snow] }
+        // The first six-hour window (f047–053) includes f048, already written.
+        var remaining = snow
+        if hours == 5 {
+            for i in remaining.indices where previousSnow[i].isFinite && snow[i].isFinite {
+                remaining[i] = max(0, snow[i] - previousSnow[i])
+            }
+        }
+        guard precipitation.count == hours else { return [remaining] }
+
+        var fraction = [Float](repeating: 0, count: snow.count)
+        for hour in precipitation {
+            for i in fraction.indices {
+                fraction[i] += hour[i]
+            }
+        }
+        for i in fraction.indices {
+            // The time series converter spreads the first value after a
+            // gap backwards. Give it an accumulation rather than one hour.
+            guard previousSnow[i].isFinite, remaining[i].isFinite, total[i].isFinite, fraction[i].isFinite else {
+                fraction[i] = .nan
+                continue
+            }
+            // Hourly fields can differ from the six-hour total by rounding.
+            // For all snow, keep each hour's exact precipitation amount.
+            if remaining[i] <= 0 || fraction[i] <= 0 {
+                fraction[i] = 0
+            } else if snow[i] == total[i] {
+                fraction[i] = 1
+            } else {
+                fraction[i] = min(1, remaining[i] / fraction[i])
+            }
+        }
+        for hour in precipitation.indices {
+            for i in fraction.indices {
+                if fraction[i].isNaN {
+                    precipitation[hour][i] = hour == hours - 1 ? remaining[i] : .nan
+                } else {
+                    precipitation[hour][i] *= fraction[i]
+                }
+            }
+        }
+        return precipitation
     }
 }
 
