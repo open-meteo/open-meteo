@@ -63,7 +63,7 @@ struct DownloadEcmwfCommand: AsyncCommand {
     }
 
     var help: String {
-        "Download ECMWF domains sequentially for each forecast run"
+        "Download ECMWF domains in order while converting the previous domain"
     }
 
     struct Download {
@@ -135,12 +135,24 @@ struct DownloadEcmwfCommand: AsyncCommand {
 
         let live = signature.timeinterval == nil
         let uploadQueues = live ? resolvedUploadQueues : []
+        let application = context.application
+        let chunkSizeMB = try Self.downloadChunkSizeMB(signature.downloadChunkSize, base: base)
+        let maxForecastHour = signature.maxForecastHour ?? Int.max
+        try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
         for run in runs {
-            for download in chain {
-                let domain = download.domain
-                context.application.logger.info("Downloading ECMWF \(domain.rawValue) run '\(run.iso8601_YYYY_MM_dd_HH_mm)'")
-                try await downloadEnsemble(application: context.application, signature: signature, download: download, base: base, run: run, concurrent: nConcurrent, downloadConcurrent: nDownloadConcurrent, uploadQueues: uploadQueues)
+            // Download the first model, then overlap each conversion with the next download.
+            // The last model has no next download, so process it after the loop.
+            try Task.checkCancellation()
+            var current = try await download(application: application, model: first, base: base, run: run, maxForecastHour: maxForecastHour, chunkSizeMB: chunkSizeMB, downloadConcurrent: nDownloadConcurrent)
+            for next in chain.dropFirst() {
+                try Task.checkCancellation()
+                // Scope the next download to this conversion so failures cancel it.
+                async let pending = download(application: application, model: next, base: base, run: run, maxForecastHour: maxForecastHour, chunkSizeMB: chunkSizeMB, downloadConcurrent: nDownloadConcurrent)
+                try await process(application: application, signature: signature, downloaded: consume current, run: run, concurrent: nConcurrent, uploadQueues: uploadQueues)
+                current = try await pending
             }
+            try Task.checkCancellation()
+            try await process(application: application, signature: signature, downloaded: consume current, run: run, concurrent: nConcurrent, uploadQueues: uploadQueues)
         }
     }
 
@@ -273,36 +285,60 @@ struct DownloadEcmwfCommand: AsyncCommand {
         return bytes / bytesPerMB
     }
 
-    func downloadEnsemble(application: Application, signature: Signature, download: Download, base: String, run: Timestamp, concurrent: Int, downloadConcurrent: Int, uploadQueues: [S3UploadQueue]) async throws {
-        let domain = download.domain
+    private struct DownloadedRun: Sendable {
+        enum Files: Sendable {
+            case waves([EcmwfWaveVariable: [EcmwfLocalGribFile]])
+            case atmosphere([EcmwfVariable: [EcmwfLocalGribFile]], elevationPath: String?)
+        }
+
+        let model: Download
+        let hours: [Int]
+        let files: Files
+    }
+
+    private func download(application: Application, model: Download, base: String, run: Timestamp, maxForecastHour: Int, chunkSizeMB: Int, downloadConcurrent: Int) async throws -> DownloadedRun {
+        let domain = model.domain
         let logger = application.logger
-        let chunkSizeMB = try Self.downloadChunkSizeMB(signature.downloadChunkSize, base: base)
+        logger.info("Downloading ECMWF \(domain.rawValue) run '\(run.iso8601_YYYY_MM_dd_HH_mm)'")
         let curl = Curl(logger: logger, client: application.dedicatedHttpClient, deadLineHours: 5.5, chunkSizeMB: chunkSizeMB, retryUnauthorized: true, prepareRequest: EcmwfAzureAccess.prepareRequest(base: base, client: application.dedicatedHttpClient))
-        let hours = domain.getDownloadForecastSteps(run: run.hour).filter { $0 <= (signature.maxForecastHour ?? Int.max) }
+        let hours = domain.getDownloadForecastSteps(run: run.hour).filter { $0 <= maxForecastHour }
+        guard !hours.isEmpty else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+        let files: DownloadedRun.Files
+        if domain.isWave {
+            let result = try await downloadRunGribFiles(curl: curl, domain: domain, base: base, run: run, hours: hours, variables: model.waveVariables, downloadConcurrent: downloadConcurrent)
+            files = .waves(result.files)
+        } else {
+            let requireElevation = !domain.isPressureLevels && !FileManager.default.fileExists(atPath: domain.surfaceElevationFileOm.getFilePath())
+            let result = try await downloadRunGribFiles(curl: curl, domain: domain, base: base, run: run, hours: hours, variables: model.variables, downloadConcurrent: downloadConcurrent, requireElevation: requireElevation)
+            guard !requireElevation || result.elevationPath != nil else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+            files = .atmosphere(result.files, elevationPath: requireElevation ? result.elevationPath : nil)
+        }
+        await curl.printStatistics()
+        return DownloadedRun(model: model, hours: hours, files: files)
+    }
+
+    private func process(application: Application, signature: Signature, downloaded: consuming DownloadedRun, run: Timestamp, concurrent: Int, uploadQueues: [S3UploadQueue]) async throws {
+        let domain = downloaded.model.domain
+        let hours = downloaded.hours
         guard let lastHour = hours.last else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
         let time = TimerangeDt(start: run, nTime: lastHour * 3600 / domain.dtSeconds + 1, dtSeconds: domain.dtSeconds)
-        let spatial = spatialWriter(domain: domain, run: run, logger: logger)
-        try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
+        let spatial = spatialWriter(domain: domain, run: run, logger: application.logger)
         let conversion = RunConversion(
             application: application, domain: domain, run: run, hours: hours, lastHour: lastHour, time: time,
             spatial: spatial, concurrent: concurrent, uploadQueues: uploadQueues,
             createNetcdf: signature.createNetcdf, generateTimeSeries: !signature.skipTimeseries
         )
-        if domain.isWave {
-            let (files, _) = try await downloadRunGribFiles(curl: curl, domain: domain, base: base, run: run, hours: hours, variables: download.waveVariables, downloadConcurrent: downloadConcurrent)
-            try await convertWaves(conversion, variables: download.waveVariables, filesByVariable: files)
-        } else {
-            let requireElevation = !domain.isPressureLevels && !FileManager.default.fileExists(atPath: domain.surfaceElevationFileOm.getFilePath())
-            let (files, elevationPath) = try await downloadRunGribFiles(curl: curl, domain: domain, base: base, run: run, hours: hours, variables: download.variables, downloadConcurrent: downloadConcurrent, requireElevation: requireElevation)
-            if requireElevation {
-                guard let elevationPath else { throw EcmwfLocalGribFile.Failure.invalidMetadata }
+        switch downloaded.files {
+        case .waves(let files):
+            try await convertWaves(conversion, variables: downloaded.model.waveVariables, filesByVariable: files)
+        case .atmosphere(let files, let elevationPath):
+            if let elevationPath {
                 try await writeElevation(application: application, domain: domain, path: elevationPath, uploadQueues: uploadQueues)
             }
-            try await convertAtmosphere(conversion, variables: download.variables, filesByVariable: files)
+            try await convertAtmosphere(conversion, variables: downloaded.model.variables, filesByVariable: files)
         }
         _ = try await spatial?.finalise(application: application, completed: true, validTimes: nil, uploadQueues: uploadQueues)
         try await publishLocalGribRun(signature: signature, domain: domain, run: run, time: time, uploadQueues: uploadQueues)
-        await curl.printStatistics()
     }
 
     private func convertAtmosphere(_ conversion: RunConversion, variables: [EcmwfVariable], filesByVariable: [EcmwfVariable: [EcmwfLocalGribFile]]) async throws {
