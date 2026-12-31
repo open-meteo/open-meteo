@@ -707,12 +707,14 @@ extension EcmwfDomain {
         switch self {
         case .wam01, .wam01_ensemble, .ifs01, .ifs01_pressure_levels, .ifs01_ensemble, .ifs01_ensemble_pressure_levels:
             // IFS 0.1° open data is published two hours later than IFS 0.25°.
-            return t.subtract(hours: 8).floor(toNearestHour: 6)
+            // Delay around 9:30-9:40
+            return t.subtract(hours: 7).floor(toNearestHour: 6)
         case .ifs04_ensemble, .ifs025_ensemble, .wam025_ensemble, .ifs04, .ifs025, .wam025:
             // ECMWF has a delay of 7-8 hours after initialisation
+            // Delay around 7:30-7:40
             return t.subtract(hours: 6).floor(toNearestHour: 6)
         case .aifs025, .aifs025_single, .aifs025_ensemble:
-            // AIFS025 has a delay of 5-7 hours after initialisation
+            // AIFS025 has a delay of 5:40 for control and 6:40 for ens hours after initialisation. Runs in model lockstep and finished around 7:40
             return t.subtract(hours: 4).floor(toNearestHour: 6)
         case .wam01_ensemble_mean, .ifs01_ensemble_mean, .ifs01_ensemble_pressure_levels_mean, .ifs025_ensemble_mean, .aifs025_ensemble_mean, .wam025_ensemble_mean:
             fatalError()
