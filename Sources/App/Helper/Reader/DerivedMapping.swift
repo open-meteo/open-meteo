@@ -43,6 +43,9 @@ indirect enum DerivedMapping<Variable>: GenericVariableMixable {
     case four(RawOrMapped, RawOrMapped, RawOrMapped, RawOrMapped, (DataAndUnit, DataAndUnit, DataAndUnit, DataAndUnit, TimerangeDtAndSettings) -> (DataAndUnit))
     
     case weatherCode(cloudcover: RawOrMapped, precipitation: Variable, convectivePrecipitation: RawOrMapped?, snowfallCentimeters: RawOrMapped, gusts: Variable?, cape: Variable?, liftedIndex: Variable?, convectiveInhibition: Variable?, boundaryLayerHeight: Variable?, visibilityMeters: Variable?, categoricalFreezingRain: Variable?)
+    /// Mapping that depends on the location of the reader (model coordinates or elevation).
+    /// The closure is called with the reader that evaluates the mapping, so the enclosing graph does not capture a location and can be shared between locations.
+    case located((any GenericReaderBaseProtocol) -> DerivedMapping)
     
     init?(rawValue: String) {
         fatalError("DerivedMapping must not be used via string initializer")
@@ -324,6 +327,8 @@ extension GenericDeriverProtocol {
             let c = try await get(mapping: c, time: time)
             let d = try await get(mapping: d, time: time)
             return fn(a, b, c, d, time)
+        case .located(let resolve):
+            return try await get(variable: resolve(reader), time: time)
         case .weatherCode(cloudcover: let cloudcover, precipitation: let precipitation, convectivePrecipitation: let convectivePrecipitation, snowfallCentimeters: let snowfallCentimeters, gusts: let gusts, cape: let cape, liftedIndex: let liftedIndex, convectiveInhibition: let convectiveInhibition, boundaryLayerHeight: let boundaryLayerHeight, visibilityMeters: let visibilityMeters, categoricalFreezingRain: let categoricalFreezingRain):
             
             let cloudcover = try await get(mapping: cloudcover, time: time)
@@ -397,6 +402,8 @@ extension GenericDeriverProtocol {
             try await prefetchData(mapping: b, time: time)
             try await prefetchData(mapping: c, time: time)
             try await prefetchData(mapping: d, time: time)
+        case .located(let resolve):
+            try await prefetchData(variable: resolve(reader), time: time)
         case .weatherCode(cloudcover: let cloudcover, precipitation: let precipitation, convectivePrecipitation: let convectivePrecipitation, snowfallCentimeters: let snowfallCentimeters, gusts: let gusts, cape: let cape, liftedIndex: let liftedIndex, convectiveInhibition: let convectiveInhibition, boundaryLayerHeight: let boundaryLayerHeight, visibilityMeters: let visibilityMeters, categoricalFreezingRain: let categoricalFreezingRain):
             try await prefetchData(mapping: cloudcover, time: time)
             try await prefetchData(mapping: snowfallCentimeters, time: time)
@@ -551,6 +558,8 @@ extension GenericDeriverOptionalProtocol {
                 return nil
             }
             return fn(a, b, c, d, time)
+        case .located(let resolve):
+            return try await get(variable: resolve(reader), time: time)
         case .weatherCode(cloudcover: let cloudcover, precipitation: let precipitation, convectivePrecipitation: let convectivePrecipitation, snowfallCentimeters: let snowfallCentimeters, gusts: let gusts, cape: let cape, liftedIndex: let liftedIndex, convectiveInhibition: let convectiveInhibition, boundaryLayerHeight: let boundaryLayerHeight, visibilityMeters: let visibilityMeters, categoricalFreezingRain: let categoricalFreezingRain):
             
             guard
@@ -633,6 +642,8 @@ extension GenericDeriverOptionalProtocol {
             let c = try await prefetchData(mapping: c, time: time)
             let d = try await prefetchData(mapping: d, time: time)
             return a && b && c && d
+        case .located(let resolve):
+            return try await prefetchData(variable: resolve(reader), time: time)
         case .weatherCode(cloudcover: let cloudcover, precipitation: let precipitation, convectivePrecipitation: let convectivePrecipitation, snowfallCentimeters: let snowfallCentimeters, gusts: let gusts, cape: let cape, liftedIndex: let liftedIndex, convectiveInhibition: let convectiveInhibition, boundaryLayerHeight: let boundaryLayerHeight, visibilityMeters: let visibilityMeters, categoricalFreezingRain: let categoricalFreezingRain):
             let a = try await prefetchData(mapping: cloudcover, time: time)
             let b = try await prefetchData(mapping: snowfallCentimeters, time: time)

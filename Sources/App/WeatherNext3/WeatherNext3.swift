@@ -267,7 +267,7 @@ struct WeatherNext3Variable<Field: WeatherNext3Field>: GenericVariable {
     var storePreviousForecast: Bool { false }
 }
 
-extension VariableHourlyDeriver {
+extension VariableHourlyMappings {
     func weatherNext3SpreadMapping(for name: String) -> DerivedMapping<Reader.MixingVar>? {
         switch ForecastSurfaceVariable(rawValue: name) {
         case .temperature_2m, .dew_point_2m, .pressure_msl, .wind_speed_10m, .wind_speed_100m:
