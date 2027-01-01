@@ -1151,6 +1151,18 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
                     return try await group.makeReader(selection: .point(lat: lat, lon: lon, mode: mode), elevation: elevation, options: options)
                 }
             }
+
+            /// Remap this source to one output cell of a bounding-box request. Return nil outside its grid.
+            func makeReader(gridpoint: Int, outputDomain: any GenericDomain, coordinate: (latitude: Float, longitude: Float), options: GenericReaderOptions) async throws -> (any GenericReaderOptionalProtocol<ForecastVariable>)? {
+                switch self {
+                case .domain(let domain, let variable):
+                    let position = domain.domainRegistry == outputDomain.domainRegistry ? gridpoint : domain.grid.findPoint(lat: coordinate.latitude, lon: coordinate.longitude)
+                    guard let position else { return nil }
+                    return try await domain.makeDerivedHourly(variableType: variable, position: position, modelCoordinates: coordinate, options: options)
+                case .mixedBeforeDerivation(let group):
+                    return try await group.makeReader(selection: .outputGridCell(latitude: coordinate.latitude, longitude: coordinate.longitude), elevation: .nan, options: options)?.reader
+                }
+            }
         }
 
         /// Forecast sources, ordered from lowest to highest priority. At least one
@@ -1158,7 +1170,7 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
         let primary: [Source]
         /// Optional providers (e.g. precipitation probability), ordered from lowest to
         /// highest priority, below all primary sources. They cannot satisfy run availability
-        /// or required primary coverage, and are omitted from bounding-box requests.
+        /// or required primary coverage.
         let secondary: [Source]
         /// Defines the output grid for bounding-box requests; nil disables these requests.
         /// All primary sources are remapped onto this grid. The domain also supplies
@@ -2364,16 +2376,9 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
         }
         let coordinate = gridForBoundingBoxRequests.grid.getCoordinates(gridpoint: gridpoint)
         var unavailableRun: ForecastApiError?
-        let readers: [any GenericReaderOptionalProtocol<ForecastVariable>] = try await mapping.primary.reversed().asyncCompactMap { source in
+        var readers: [any GenericReaderOptionalProtocol<ForecastVariable>] = try await mapping.primary.reversed().asyncCompactMap { source in
             do {
-                switch source {
-                case .domain(let domain, let variable):
-                    let position = domain.domainRegistry == gridForBoundingBoxRequests.domainRegistry ? gridpoint : domain.grid.findPoint(lat: coordinate.latitude, lon: coordinate.longitude)
-                    guard let position else { return nil }
-                    return try await domain.makeDerivedHourly(variableType: variable, position: position, modelCoordinates: coordinate, options: options)
-                case .mixedBeforeDerivation(let group):
-                    return try await group.makeReader(selection: .outputGridCell(latitude: coordinate.latitude, longitude: coordinate.longitude), elevation: .nan, options: options)?.reader
-                }
+                return try await source.makeReader(gridpoint: gridpoint, outputDomain: gridForBoundingBoxRequests, coordinate: coordinate, options: options)
             } catch let error as ForecastApiError {
                 guard case .modelRunUnavailable = error else { throw error }
                 // Preserve the first unavailable run in declaration order.
@@ -2382,6 +2387,15 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
             }
         }
         if readers.isEmpty, let error = unavailableRun { throw error }
+        if !readers.isEmpty || !mapping.requirePrimaryCoverage {
+            readers += try await mapping.secondary.reversed().asyncCompactMap { source in
+                do {
+                    return try await source.makeReader(gridpoint: gridpoint, outputDomain: gridForBoundingBoxRequests, coordinate: coordinate, options: options)
+                } catch ForecastApiError.modelRunUnavailable {
+                    return nil
+                }
+            }
+        }
         // Keep an empty reader so an unmapped output cell still produces null forecast columns.
         let hourly = GenericReaderMultiSameType<ForecastVariable>(readersHighestFirst: readers, prefetchAllReaders: mapping.prefetchAllReaders, smoothTransitions: mapping.smoothTransitions)
         return (hourly, hourly.makeDailyAggregator(), nil, nil)
