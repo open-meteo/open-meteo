@@ -21,6 +21,20 @@ import Synchronization
         }
     }
 
+    @Test func legacyIconModelsIncludeModelLevelData() throws {
+        #expect(try SyncCommand.parseModels("dwd_icon") == [.dwd_icon, .dwd_icon_global_native, .dwd_icon_global_native_model_level])
+        #expect(try SyncCommand.parseModels("dwd_icon_eu") == [.dwd_icon_eu, .dwd_icon_eu_native, .dwd_icon_eu_native_model_level])
+        #expect(try SyncCommand.parseModels("dwd_icon_d2") == [.dwd_icon_d2, .dwd_icon_d2_native, .dwd_icon_d2_native_model_level])
+        #expect(try SyncCommand.parseModels("dwd_icon_d2_15min") == [.dwd_icon_d2_15min, .dwd_icon_d2_native_15min])
+    }
+
+    @Test func explicitIconCompanionsAreNotRepeated() throws {
+        let models = try SyncCommand.parseModels("dwd_icon,dwd_icon_global_native")
+        #expect(models == [.dwd_icon, .dwd_icon_global_native, .dwd_icon_global_native_model_level])
+        #expect(try SyncCommand.parseModels("dwd_icon,dwd_icon_global_native,dwd_icon_global_native_model_level") == models)
+        #expect(try SyncCommand.parseModels("dwd_icon_global_native") == [.dwd_icon_global_native])
+    }
+
     @Test func explicitCompanionsSyncTheirOwnGrids() {
         let selections = SyncCommand.addingGridDependencies(to: [
             (0, .dwd_icon, ["temperature_2m", "static"]),

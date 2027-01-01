@@ -160,6 +160,16 @@ struct SyncCommand: AsyncCommand {
         if let index = models.firstIndex(of: .ecmwf_ifs) {
             models.insert(models.remove(at: index), at: 0)
         }
+        // Legacy ICON domains now split surface and model-level data across native domains.
+        for model in models {
+            guard let fallback = domainFallbacks[model] else { continue }
+            if !models.contains(fallback) {
+                models.append(fallback)
+            }
+            if let modelLevel = fallback.nativeDefinition?.modelLevelDomain?.domainRegistry, !models.contains(modelLevel) {
+                models.append(modelLevel)
+            }
+        }
         return models
     }
 
@@ -227,15 +237,7 @@ struct SyncCommand: AsyncCommand {
 
         let serverSet = try Self.parseServerGroups(signature.server ?? "https://openmeteo.s3.amazonaws.com/")
         let modelGroups = signature.models.split(separator: ";")
-        let modelsSet = try modelGroups.map({
-            var models = try Self.parseModels(String($0))
-            for model in models {
-                if let fallback = Self.domainFallbacks[model], !models.contains(fallback) {
-                    models.append(fallback)
-                }
-            }
-            return models
-        })
+        let modelsSet = try modelGroups.map { try Self.parseModels(String($0)) }
         guard Curl.cacheDirectory == nil else {
             fatalError("HTTP_CACHE enabled")
         }
