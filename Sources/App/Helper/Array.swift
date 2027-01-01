@@ -144,18 +144,28 @@ extension Array where Element == Float {
         }
     }
 
-    /// Flip south.north
+    /// Reverse latitude rows independently for each timestep.
     mutating func flipLatitude(nt: Int, ny: Int, nx: Int) {
-        precondition(nt * ny * nx == count)
-        self.withUnsafeMutableBufferPointer { data in
+        let (plane, planeOverflow) = ny.multipliedReportingOverflow(by: nx)
+        let (total, totalOverflow) = nt.multipliedReportingOverflow(by: plane)
+        guard nt >= 0, ny >= 0, nx >= 0, !planeOverflow, !totalOverflow, total == count else {
+            fatalError("Invalid latitude grid dimensions: nt=\(nt) ny=\(ny) nx=\(nx) count=\(count)")
+        }
+        guard !isEmpty, ny > 1 else { return }
+        withUnsafeMutableBufferPointer { data in
+            guard let base = data.baseAddress else { return }
             for t in 0..<nt {
-                /// Also flip south / north
-                for y in 0..<ny / 2 {
+                // Advancing both row pointers lets the compiler vectorize the contiguous swaps.
+                var top = base + t * plane
+                var bottom = top + (plane - nx)
+                while top < bottom {
                     for x in 0..<nx {
-                        let val = data[t * nx * ny + y * nx + x]
-                        data[t * nx * ny + y * nx + x] = data[t * nx * ny + (ny - 1 - y) * nx + x]
-                        data[t * nx * ny + (ny - 1 - y) * nx + x] = val
+                        let value = top[x]
+                        top[x] = bottom[x]
+                        bottom[x] = value
                     }
+                    top += nx
+                    bottom -= nx
                 }
             }
         }
