@@ -8,7 +8,7 @@ actor EnsembleMeanCalculator {
     
     func ingest(variable: any GenericVariable, spreadVariable: (any GenericVariable)?, data: [Float]) async {
         guard let stats = variablesAndStats.first(where: {$0.0.omFileName == variable.omFileName}) else {
-            let stats = ArrayMeanStdDevSampler()
+            let stats = ArrayMeanStdDevSampler(isDirection: variable.interpolation.isDirection)
             await stats.ingest(data)
             variablesAndStats.append((variable, spreadVariable, stats))
             return
@@ -49,20 +49,54 @@ actor EnsembleMeanCalculatorMultistep {
 
 
 
+/// Circular mean and spread of directions in degrees, calculated from the sums of their sine and cosine.
+enum DirectionStatistics {
+    /// Mean direction from 0 to 360°. NaN if any member is missing.
+    static func mean(sinSum: Float, cosSum: Float) -> Float {
+        let degrees = atan2(sinSum, cosSum).radiansToDegrees
+        return degrees < 0 ? degrees + 360 : degrees
+    }
+
+    /// Standard deviation in degrees using the Yamartino method. It only needs running sums and stays finite for opposing directions.
+    /// Scaled to a sample standard deviation to match the spread of other variables. NaN for a single member or if any member is missing.
+    static func spread(sinSum: Float, cosSum: Float, count: Int) -> Float {
+        let n = Float(count)
+        let variance = 1 - (sinSum * sinSum + cosSum * cosSum) / (n * n)
+        // `max` would turn NaN into 0
+        guard count > 1, !variance.isNaN else {
+            return .nan
+        }
+        let epsilon = sqrt(min(max(variance, 0), 1))
+        let sigma = asin(epsilon) * (1 + 0.1547 * epsilon * epsilon * epsilon)
+        return sigma.radiansToDegrees * sqrt(n / (n - 1))
+    }
+}
+
 /// Calculate mean and std dev for individual indices of multiple arrays
 /// Streams data from 20-50 ensemble members
-/// Welford's algorithm
+/// Welford's algorithm. Directions use circular statistics instead.
 actor ArrayMeanStdDevSampler {
     private(set) var count: Int = 0
+    private let isDirection: Bool
     private final class Storage {
+        /// Sum of sines for directions.
         var means: [Float] = []
-        /// Sum of squares of differences from the current mean.
+        /// Sum of squares of differences from the current mean. Sum of cosines for directions.
         var m2s: [Float] = []
     }
 
     private let storage = Storage()
 
-    var means: [Float] { storage.means }
+    init(isDirection: Bool = false) {
+        self.isDirection = isDirection
+    }
+
+    var means: [Float] {
+        guard isDirection else {
+            return storage.means
+        }
+        return zip(storage.means, storage.m2s).map { DirectionStatistics.mean(sinSum: $0, cosSum: $1) }
+    }
 
     /// Callers await each member's ingestion before submitting the next member.
     func ingest(_ values: [Float], nConcurrent: Int = 4) async {
@@ -79,6 +113,7 @@ actor ArrayMeanStdDevSampler {
 
     private func processConcurrent(_ values: UnsafePointer<Float>, valueCount: Int, means: UnsafeMutablePointer<Float>, m2s: UnsafeMutablePointer<Float>, nConcurrent: Int) async {
         let n = Float(count)
+        let isDirection = isDirection
         // The caller owns all buffers for this call; child tasks read shared input and update disjoint ranges.
         nonisolated(unsafe) let meansPointer = means
         nonisolated(unsafe) let m2Pointer = m2s
@@ -88,6 +123,14 @@ actor ArrayMeanStdDevSampler {
                 let lower = valueCount * worker / workers
                 let upper = valueCount * (worker + 1) / workers
                 group.addTask {
+                    if isDirection {
+                        for i in lower..<upper {
+                            let radians = values[i].degreesToRadians
+                            meansPointer[i] += sin(radians)
+                            m2Pointer[i] += cos(radians)
+                        }
+                        return
+                    }
                     for i in lower..<upper {
                         let x = values[i]
                         let delta = x - meansPointer[i]
@@ -103,6 +146,9 @@ actor ArrayMeanStdDevSampler {
 
     /// Per-element standard deviation (sample stddev).
     var standardDeviation: [Float] {
-        storage.m2s.map { sqrt($0 / Float(count - 1)) }
+        guard isDirection else {
+            return storage.m2s.map { sqrt($0 / Float(count - 1)) }
+        }
+        return zip(storage.means, storage.m2s).map { DirectionStatistics.spread(sinSum: $0, cosSum: $1, count: count) }
     }
 }

@@ -165,6 +165,14 @@ enum ReaderInterpolation {
     /// Replicate value backwards. E.g. min/max of previous hours
     case backwards
 
+    /// Directions wrap around at 360° and require circular statistics
+    var isDirection: Bool {
+        if case .linearDegrees = self {
+            return true
+        }
+        return false
+    }
+
     /// How many timesteps on the left and right side are used for interpolation
     var padding: Int {
         switch self {

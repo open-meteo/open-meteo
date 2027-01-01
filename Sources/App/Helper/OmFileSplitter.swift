@@ -278,6 +278,7 @@ struct OmFileSplitter {
         }
         let calculateMeanAndSpread = statisticsWriter?.calculateMeanAndSpread ?? false
         let calculateProbability = statisticsWriter?.calculateProbability ?? false
+        let isDirection = statisticsWriter?.isDirection ?? false
         let prepared = blocks.mapStream(nConcurrent: concurrent, body: { block in
             let (yRange, xRange) = block
             let memberRange = 0..<UInt64(nMembers)
@@ -287,6 +288,7 @@ struct OmFileSplitter {
                     data: Array3DFastTime(data: Array(data), nLocations: yRange.count * xRange.count, nLevel: memberRange.count, nTime: time.count),
                     meanAndSpread: calculateMeanAndSpread,
                     probability: calculateProbability,
+                    isDirection: isDirection,
                     dtSeconds: time.dtSeconds
                 ) : []
             var merged = [[Float]]()
@@ -433,6 +435,7 @@ struct OmFileSplitter {
         }
         let calculateMeanAndSpread = statisticsWriter?.calculateMeanAndSpread ?? false
         let calculateProbability = statisticsWriter?.calculateProbability ?? false
+        let isDirection = statisticsWriter?.isDirection ?? false
         let prepared = blocks.mapStream(nConcurrent: concurrent, body: { block in
             let (yRange, xRange) = block
             let memberRange = 0..<UInt64(nMembers)
@@ -442,6 +445,7 @@ struct OmFileSplitter {
                     data: Array3DFastTime(data: Array(data), nLocations: yRange.count * xRange.count, nLevel: memberRange.count, nTime: time.count),
                     meanAndSpread: calculateMeanAndSpread,
                     probability: calculateProbability,
+                    isDirection: isDirection,
                     dtSeconds: time.dtSeconds
                 ) : []
             // Each worker owns its history/merge buffer, including the NaN regions

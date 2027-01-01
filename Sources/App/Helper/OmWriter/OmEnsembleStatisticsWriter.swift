@@ -7,12 +7,14 @@ import OmFileIO
 struct OmEnsembleStatisticsWriter {
     let calculateMeanAndSpread: Bool
     let calculateProbability: Bool
+    let isDirection: Bool
     let time: TimerangeDt
     let outputs: [(variable: any GenericVariable, domain: any GenericDomain, handle: FileHandle, file: OmFileWriter<FileHandle>, array: OmFileWriterArray<Float, FileHandle>)]
 
     init(domain: (any GenericDomain)?, variable: any GenericVariable, time: TimerangeDt, chunkLocations: Int, probabilityDomain: (any GenericDomain)? = nil) throws {
         self.calculateMeanAndSpread = domain != nil
         self.calculateProbability = probabilityDomain != nil
+        self.isDirection = variable.interpolation.isDirection
         self.time = time
         try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
         var variables = [(variable: any GenericVariable, domain: any GenericDomain)]()
@@ -39,10 +41,10 @@ struct OmEnsembleStatisticsWriter {
     }
 
     /// Pure block calculation can run in parallel; file writes stay ordered.
-    static func calculate(data: Array3DFastTime, meanAndSpread: Bool, probability: Bool, dtSeconds: Int) -> [[Float]] {
+    static func calculate(data: Array3DFastTime, meanAndSpread: Bool, probability: Bool, isDirection: Bool, dtSeconds: Int) -> [[Float]] {
         var arrays = [[Float]]()
         if meanAndSpread {
-            let statistics = data.ensembleMeanAndSpread()
+            let statistics = isDirection ? data.ensembleDirectionMeanAndSpread() : data.ensembleMeanAndSpread()
             arrays += [statistics.mean, statistics.spread]
         }
         if probability {
@@ -62,7 +64,7 @@ struct OmEnsembleStatisticsWriter {
 
     func write(data: Array3DFastTime, yCount: Int, xCount: Int) throws {
         precondition(data.nLocations == yCount * xCount && data.nTime == time.count)
-        try write(arrays: Self.calculate(data: data, meanAndSpread: calculateMeanAndSpread, probability: calculateProbability, dtSeconds: time.dtSeconds), yCount: yCount, xCount: xCount)
+        try write(arrays: Self.calculate(data: data, meanAndSpread: calculateMeanAndSpread, probability: calculateProbability, isDirection: isDirection, dtSeconds: time.dtSeconds), yCount: yCount, xCount: xCount)
     }
 
     func finalise() async throws -> [GenericVariableHandle] {
@@ -128,5 +130,27 @@ extension Array3DFastTime {
             m2[i] = sqrt(m2[i] / Float(nLevel - 1))
         }
         return (mean, m2)
+    }
+
+    /// Same reduction as `ensembleMeanAndSpread`, but with circular statistics for directions in degrees.
+    func ensembleDirectionMeanAndSpread() -> (mean: [Float], spread: [Float]) {
+        precondition(nLevel > 0)
+        var sinSum = [Float](repeating: 0, count: nLocations * nTime)
+        var cosSum = [Float](repeating: 0, count: nLocations * nTime)
+        for location in 0..<nLocations {
+            let outputOffset = location * nTime
+            for member in 0..<nLevel {
+                let inputOffset = (location * nLevel + member) * nTime
+                for t in 0..<nTime {
+                    let radians = data[inputOffset + t].degreesToRadians
+                    sinSum[outputOffset + t] += sin(radians)
+                    cosSum[outputOffset + t] += cos(radians)
+                }
+            }
+        }
+        return (
+            zip(sinSum, cosSum).map { DirectionStatistics.mean(sinSum: $0, cosSum: $1) },
+            zip(sinSum, cosSum).map { DirectionStatistics.spread(sinSum: $0, cosSum: $1, count: nLevel) }
+        )
     }
 }
