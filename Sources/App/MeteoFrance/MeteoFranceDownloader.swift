@@ -144,11 +144,14 @@ struct MeteoFranceDownload: AsyncCommand {
         case tirf // rain
         case tsnowp // snow
 
-        static func getVariable(shortName: String, levelStr: String, parameterName: String, typeOfLevel: String) -> Self? {
+        static func getVariable(domain: MeteoFranceDomain, shortName: String, levelStr: String, typeOfLevel: String) -> Self? {
+            guard domain == .arome_france || domain == .arome_france_hd else {
+                return nil
+            }
             switch (shortName, typeOfLevel, levelStr) {
             case ("tgrp", "surface", "0"):
                 return .tgrp
-            case ("tirf", "surface", "0"):
+            case ("tirf", "surface", "0") where domain == .arome_france_hd:
                 return .tirf
             case ("tsnowp", "surface", "0"):
                 return .tsnowp
@@ -333,7 +336,7 @@ struct MeteoFranceDownload: AsyncCommand {
                         return
                     }
 
-                    if domain == .arome_france_hd, let temporary = MfVariablePrecipTemporary.getVariable(shortName: shortName, levelStr: levelStr, parameterName: parameterName, typeOfLevel: typeOfLevel) {
+                    if let temporary = MfVariablePrecipTemporary.getVariable(domain: domain, shortName: shortName, levelStr: levelStr, typeOfLevel: typeOfLevel) {
                         logger.info("Keep in memory: \(shortName) level=\(levelStr) [\(typeOfLevel)] \(stepRange) \(stepType) '\(parameterName)' \(parameterUnits)  id=\(paramId)")
                         var grib2d = GribArray2D(nx: nx, ny: ny)
                         try grib2d.load(message: message)
@@ -353,7 +356,12 @@ struct MeteoFranceDownload: AsyncCommand {
                             return
                         }
                         await inMemoryPrecip.set(variable: temporary, timestamp: timestamp, member: 0, data: grib2d.array)
-                        try await inMemoryPrecip.calculatePrecip(tgrp: .tgrp, tirf: .tirf, tsnowp: .tsnowp, outVariable: MeteoFranceSurfaceVariable.precipitation, writer: writer)
+                        if domain == .arome_france {
+                            // SP1 supplies total precipitation separately. Only combine the solid components.
+                            try await inMemoryPrecip.sumUpRemovingBoth(var1: .tsnowp, var2: .tgrp, outVariable: MeteoFranceSurfaceVariable.snowfall_water_equivalent, writer: writer)
+                        } else {
+                            try await inMemoryPrecip.calculatePrecip(tgrp: .tgrp, tirf: .tirf, tsnowp: .tsnowp, outVariable: MeteoFranceSurfaceVariable.precipitation, writer: writer)
+                        }
                         return
                     }
 

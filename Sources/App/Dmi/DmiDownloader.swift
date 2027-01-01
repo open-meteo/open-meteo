@@ -195,7 +195,7 @@ struct DmiDownload: AsyncCommand {
                         return
                     }
 
-                    guard let variable = getVariable(shortName: shortName, levelStr: levelStr, parameterName: parameterName, typeOfLevel: typeOfLevel) else {
+                    guard let variable = getVariable(shortName: shortName, levelStr: levelStr, parameterName: parameterName, typeOfLevel: typeOfLevel, stepType: stepType) else {
                         logger.warning("Unmapped GRIB message \(shortName) level=\(levelStr) [\(typeOfLevel)] \(stepRange) \(stepType) '\(parameterName)' \(parameterUnits)  id=\(paramId) unit=\(unit) member=\(member)")
                         return
                     }
@@ -304,7 +304,7 @@ struct DmiDownload: AsyncCommand {
     }
 
     /// https://opendatadocs.dmi.govcloud.dk/Data/Forecast_Data_Weather_Model_HARMONIE_DINI_EDR
-    func getVariable(shortName: String, levelStr: String, parameterName: String, typeOfLevel: String) -> (any GenericVariable)? {
+    func getVariable(shortName: String, levelStr: String, parameterName: String, typeOfLevel: String, stepType: String) -> (any GenericVariable)? {
         // if parameterName == "Direct solar exposure" {
             // This contains DNI
             // return DmiSurfaceVariable.shortwave_radiation
@@ -319,7 +319,8 @@ struct DmiDownload: AsyncCommand {
             return DmiSurfaceVariable.direct_radiation
 //        case "Direct solar exposure": // Seems to be DNI
 //            return DmiSurfaceVariable.direct_radiation
-        case "Total snowfall rate water equivalent":
+        case "Total solid precipitation rate" where stepType == "accum":
+            // HARMONIE DINI field 40 includes graupel. Field 86 (TSRWE) contains snow alone.
             return DmiSurfaceVariable.snowfall_water_equivalent
         default:
             break
@@ -407,8 +408,8 @@ struct DmiDownload: AsyncCommand {
             return DmiSurfaceVariable.snow_depth_water_equivalent
         case ("rain", "0"):
             return DmiSurfaceVariable.precipitation
-        case ("tsrwe", "0"):
-            return DmiSurfaceVariable.snowfall_water_equivalent // ok
+        case ("titspf", "0"), ("tsprate", "0"):
+            return stepType == "accum" ? DmiSurfaceVariable.snowfall_water_equivalent : nil
         default: return nil
         }
     }
