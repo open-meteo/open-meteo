@@ -6,10 +6,7 @@ import Testing
 
 @Suite struct GribStreamTests {
     @Test func maskedGridPreservesMissingCells() throws {
-        // A 2 × 2 GRIB2 field with 3 m/s on the diagonal and two missing cells.
-        let packed = try #require(Data(base64Encoded:
-            "R1JJQv//AAIAAAAAAAAAtAAAABUBAGIAAAQAAQfXAxcMAAAAAgAAAEgDAAAAAAQAAAAABv///////////////////wAAAAIAAAACAAAAAP////8Dk4cAAAAAADAAAAAAAcnDgAAehIAAHoSAAAAAACIEAAAAAAICAP+AAAAAAQAAAAAB//////////////8AAAAVBQAAAAIAAEBAAAAAAAAAAAAAAAAHBgCQAAAABQc3Nzc3"
-        ))
+        let packed = try Self.maskedGridPayload()
         let grid = try packed.withUnsafeBytes { bytes in
             let message = try SwiftEccodes.getMessage(memory: bytes)
             return try message.to2D(nx: 2, ny: 2, shift180LongitudeAndFlipLatitudeIfRequired: false)
@@ -18,6 +15,13 @@ import Testing
         #expect(grid.array.data[1].isNaN)
         #expect(grid.array.data[2].isNaN)
         #expect(grid.array.data[3] == 3)
+    }
+
+    static func maskedGridPayload() throws -> Data {
+        // A 2 × 2 GRIB2 field with 3 m/s on the diagonal and two missing cells.
+        try #require(Data(base64Encoded:
+            "R1JJQv//AAIAAAAAAAAAtAAAABUBAGIAAAQAAQfXAxcMAAAAAgAAAEgDAAAAAAQAAAAABv///////////////////wAAAAIAAAACAAAAAP////8Dk4cAAAAAADAAAAAAAcnDgAAehIAAHoSAAAAAACIEAAAAAAICAP+AAAAAAQAAAAAB//////////////8AAAAVBQAAAAIAAEBAAAAAAAAAAAAAAAAHBgCQAAAABQc3Nzc3"
+        ))
     }
 
     @Test func concurrentWindSubmessagesStayInTheirStreams() async throws {

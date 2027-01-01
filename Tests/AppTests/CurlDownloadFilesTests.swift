@@ -73,6 +73,51 @@ struct CurlDownloadFilesTests {
         }
     }
 
+    @Test(arguments: [1, 3]) func downloadedBytesCountedOnce(concurrent: Int) async throws {
+        let grib = try GribStreamTests.maskedGridPayload()
+        // Cross two 1 MiB chunk boundaries and finish with a partial chunk.
+        let payload = Data(repeating: 7, count: 2 * 1024 * 1024 + 3)
+        try await withApp { app in
+            app.lifecycle.use(ShutdownServer())
+            app.get("forecast") { request throws -> Response in
+                let range = try #require(request.headers.first(name: "Range"))
+                #expect(range == "bytes=0-\(grib.count - 1)")
+                return Response(status: .partialContent, headers: [
+                    "Content-Range": "bytes 0-\(grib.count - 1)/\(grib.count)"
+                ], body: .init(data: grib))
+            }
+            app.on(.HEAD, "grid") { _ in
+                Response(status: .ok, body: .init(data: payload))
+            }
+            app.get("grid") { request throws -> Response in
+                guard let range = request.headers.first(name: "Range") else {
+                    return Response(status: .ok, body: .init(data: payload))
+                }
+                let bounds = range.dropFirst(6).split(separator: "-")
+                try #require(bounds.count == 2)
+                let start = try #require(Int(bounds[0]))
+                let end = try #require(Int(bounds[1]))
+                try #require(start >= 0 && start <= end && end < payload.count)
+                return Response(status: .partialContent, headers: [
+                    "Content-Range": "bytes \(start)-\(end)/\(payload.count)"
+                ], body: .init(data: payload.subdata(in: start..<(end + 1))))
+            }
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try #require(app.http.server.shared.localAddress?.port)
+            let url = "http://127.0.0.1:\(port)"
+            let curl = Curl(logger: app.logger, client: HTTPClient.shared, chunkSizeMB: 1)
+            let messages = try await curl.downloadGrib(url: "\(url)/forecast", bzip2Decode: false,
+                                                       range: "0-\(grib.count - 1)", nConcurrent: concurrent)
+            #expect(messages.count == 1)
+            let afterGrib = curl.totalBytesTransfered.load(ordering: .relaxed)
+            #expect(afterGrib == grib.count)
+            let data = try await curl.downloadInMemoryAsync(url: "\(url)/grid", minSize: nil, nConcurrent: concurrent)
+            #expect(data.readableBytes == payload.count)
+            let afterGrid = curl.totalBytesTransfered.load(ordering: .relaxed)
+            #expect(afterGrid == grib.count + payload.count)
+        }
+    }
+
     @Test func truncatedChunkRetriesOverwritePartialWrites() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
