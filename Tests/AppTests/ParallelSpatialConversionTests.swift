@@ -90,17 +90,18 @@ struct ParallelSpatialConversionTests {
 
     @Test func nativeRollingForecastRoundTrip() async throws {
         try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
-        let domain = StatisticsDomain(ny: 1, countEnsembleMember: 2, domainRegistry: .ecmwf_ifs01_ensemble)
-        let time = TimerangeDt(start: run, nTime: 7, dtSeconds: 3600)
+        // Exercise a partial location tile and a fifth column after a group of four.
+        let domain = StatisticsDomain(nx: 513, ny: 1, countEnsembleMember: 2, domainRegistry: .ecmwf_ifs01_ensemble)
+        let time = TimerangeDt(start: run, nTime: 8, dtSeconds: 3600)
         let variable = ForecastVariable(rawValue: "__native_\(UUID().uuidString)")
         let file = OmFileType.domainChunk(domain: domain.domainRegistry, variable: variable.rawValue, type: .rolling, chunk: nil, ensembleMember: 0, previousDay: 0)
         let path = URL(fileURLWithPath: file.getFilePath())
         defer { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
-        let samples = [0, 1, 2, 6].map { run.add(hours: $0) }
-        let writer = OmFileWriterHelper(dimensions: [1, domain.nx, samples.count], chunks: [1, 8, 4])
+        let samples = [0, 1, 2, 6, 7].map { run.add(hours: $0) }
+        let writer = OmFileWriterHelper(dimensions: [1, domain.nx, samples.count], chunks: [1, 8, samples.count])
         var handles = [GenericVariableHandle]()
         for member in 0..<2 {
-            let steps = [6, 0, 2, 1].map { hour in
+            let steps = [6, 0, 7, 2, 1].map { hour in
                 (time: hour, data: (0..<domain.nx).map { Float(member * 100 + $0 + hour) })
             }
             let written = try await writer.writeTemporaryTimeSeries(compressionType: .pfor_delta2d_int16, scalefactor: 10, timesteps: steps, time: time, grid: domain.grid, interpolation: nil, nConcurrent: 2)
@@ -110,9 +111,9 @@ struct ParallelSpatialConversionTests {
         let payload = try await convertRolling(handles, domain: domain, path: path)
         #expect(payload.timestamps == samples)
         #expect(payload.timeRangeDt == time)
-        #expect(payload.reader.getDimensions() == [1, 17, 2, 4])
-        let raw = try await payload.reader.read(range: [0..<1, 0..<1, 0..<2, 0..<4])
-        #expect(raw == [0, 1, 2, 6, 100, 101, 102, 106])
+        #expect(payload.reader.getDimensions() == [1, 513, 2, 5])
+        let raw = try await payload.reader.read(range: [0..<1, 512..<513, 0..<2, 0..<5])
+        #expect(raw == [512, 513, 514, 518, 519, 612, 613, 614, 618, 619])
 
         // Both interpolation endpoints lie outside this request.
         let fs = try OmFileSystemManager(paths: ["data": OpenMeteo.dataDirectory])

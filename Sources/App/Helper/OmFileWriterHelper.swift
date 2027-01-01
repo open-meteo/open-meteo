@@ -51,6 +51,47 @@ public final class OmFileWriterHelper: Sendable {
         return GenericVariableHandle(variable: variable, time: time, member: member, fn: fn)
     }*/
 
+    /// The caller validates unique, in-range columns and sorts native samples by time.
+    private static func transpose(samples: [(time: Int, data: [Float])], locations: Range<Int>, nTime: Int, native: Bool) -> Array2DFastTime {
+        let values = [Float](unsafeUninitializedCapacity: locations.count * nTime) { output, initialized in
+            // Dense rows overwrite every element. Only interpolation gaps need NaNs.
+            if samples.count != nTime {
+                output.initialize(repeating: .nan)
+            }
+            // Four adjacent stores per row reduce strided writes. A tile of 512 locations
+            // keeps the four input slices at 8 KiB while amortizing grid switches.
+            let grouped = native ? samples.count / 4 * 4 : 0
+            for start in stride(from: 0, to: locations.count, by: 512) {
+                let end = min(start + 512, locations.count)
+                for i in stride(from: 0, to: grouped, by: 4) {
+                    let a = samples[i].data
+                    let b = samples[i + 1].data
+                    let c = samples[i + 2].data
+                    let d = samples[i + 3].data
+                    for location in start..<end {
+                        let source = locations.lowerBound + location
+                        let target = location * nTime + i
+                        output[target] = a[source]
+                        output[target + 1] = b[source]
+                        output[target + 2] = c[source]
+                        output[target + 3] = d[source]
+                    }
+                }
+                // Interpolated grids can arrive out of order and have gaps between columns.
+                for i in grouped..<samples.count {
+                    let column = native ? i : samples[i].time
+                    samples[i].data.withUnsafeBufferPointer { input in
+                        for location in start..<end {
+                            output[location * nTime + column] = input[locations.lowerBound + location]
+                        }
+                    }
+                }
+            }
+            initialized = output.count
+        }
+        return Array2DFastTime(data: values, nLocations: locations.count, nTime: nTime)
+    }
+
     /// Transpose bounded row blocks in parallel, then append them
     /// in chunk order. Only the original timesteps and a few row blocks stay in memory.
     /// A nil interpolation keeps only the sorted native samples for rolling files.
@@ -84,16 +125,7 @@ public final class OmFileWriterHelper: Sendable {
             try Task.checkCancellation()
             let transposeStart = DispatchTime.now()
             let locations = y.lowerBound * grid.nx..<y.upperBound * grid.nx
-            var data = Array2DFastTime(nLocations: locations.count, nTime: nTime)
-            for start in stride(from: 0, to: locations.count, by: 64) {
-                let end = min(start + 64, locations.count)
-                for (index, timestep) in samples.enumerated() {
-                    let column = interpolation == nil ? index : timestep.time
-                    for location in start..<end {
-                        data.data[location * nTime + column] = timestep.data[locations.lowerBound + location]
-                    }
-                }
-            }
+            var data = Self.transpose(samples: samples, locations: locations, nTime: nTime, native: interpolation == nil)
             let transpose = transposeStart.timeElapsedSeconds()
             guard let interpolation else { return (rows: y.count, data: data.data, transpose: transpose, interpolation: 0.0) }
             let interpolationStart = DispatchTime.now()
