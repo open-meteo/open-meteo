@@ -237,7 +237,7 @@ final class EcmwfEnsembleGribStream<Variable: EcmwfVariableDownloadable> {
                 output = try Output(path: directory.appendingPathComponent(filename).path)
                 outputs[variable] = output
             }
-            output.fields.append(Field(range: output.offset..<output.offset + length, submessage: 0, header: product, hour: expectedHour))
+            output.fields.append(Field(range: output.offset..<output.offset + length, header: product, hour: expectedHour))
             destination = output
         }
         if writeElevation && elevationOutput == nil {

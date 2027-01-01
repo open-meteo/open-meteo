@@ -5,27 +5,30 @@ import Testing
 @testable import App
 
 struct EcmwfLocalGribFileTests {
-    // One 2x2 GRIB2 physical message containing U=3 and V=4 submessages.
-    private let fixture = "R1JJQv//AAIAAAAAAAAA9QAAABUBAGIAAAQAAQfXAxcMAAAAAgAAAEgDAAAAAAQAAAAABv///////////////////wAAAAIAAAACAAAAAP////8Dk4cAAAAAADAAAAAAAcnDgAAehIAAHoSAAAAAACIEAAAAAAICAP+AAAAAAQAAAAAB//////////////8AAAAVBQAAAAQAAEBAAAAAAAAAAAAAAAAGBv8AAAAFBwAAACIEAAAAAAIDAP+AAAAAAQAAAAAB//////////////8AAAAVBQAAAAQAAECAAAAAAAAAAAAAAAAGBv8AAAAFBzc3Nzc="
-
-    @Test func scansAndReadsSubmessagesFromMultipleFilesConcurrently() async throws {
-        let data = try #require(Data(base64Encoded: fixture))
+    @Test func concurrentCachedFieldReads() async throws {
+        let data = try #require(Data(base64Encoded: Self.wind))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = EcmwfEnsembleGribStream<EcmwfVariable>(directory: directory, run: Timestamp(2026, 11, 24, 6), variables: [.wind_u_component_10m, .wind_v_component_10m], members: 1..<51, elevation: false)
+        try writer.consume(ByteBuffer(bytes: data + data), hour: 0)
+        try writer.finishObject(expectedBytes: data.count * 2)
+        let files = try writer.finish()
         try await withThrowingTaskGroup(of: Void.self) { group in
-            for i in 0..<4 {
-                let path = directory.appendingPathComponent("\(i).grib2")
-                try (data + data).write(to: path)
-                group.addTask {
-                    let file = try EcmwfLocalGribFile(handle: FileHandle.openFileReading(file: path.path), source: path.path)
-                    #expect(file.fields.count == 4)
-                    #expect(file.fields.map(\.submessage) == [0, 1, 0, 1])
-                    #expect(file.fields.map(\.range) == [0..<data.count, 0..<data.count, data.count..<2 * data.count, data.count..<2 * data.count])
-                    // These small, unaligned messages share pages; repeated reads must remain valid.
-                    for index in [3, 0, 2, 1, 3, 0] {
-                        let values = try file.withMessage(field: file.fields[index]) { try $0.getFloat() }
-                        #expect(values == Array(repeating: index.isMultiple(of: 2) ? 3 : 4, count: 4))
+            let cases: [(EcmwfVariable, [Float])] = [(.wind_u_component_10m, [3, 4, 5, 6]), (.wind_v_component_10m, [4, 5, 6, 7])]
+            for (variable, expected) in cases {
+                let written = try #require(files[variable])
+                let path = directory.appendingPathComponent("2026112406-\(variable.rawValue)-members.grib2").path
+                let handle = try FileHandle.openFileReading(file: path)
+                let cached = try EcmwfLocalGribFile(handle: handle, source: path)
+                try handle.close()
+                #expect(cached.fields.map(\.range) == [0..<186, 186..<372])
+                for file in [written, cached] {
+                    for field in file.fields {
+                        group.addTask {
+                            let values = try file.withMessage(field: field) { try $0.getFloat() }
+                            #expect(values == expected)
+                        }
                     }
                 }
             }
