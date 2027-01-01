@@ -51,15 +51,19 @@ public final class OmFileWriterHelper: Sendable {
         return GenericVariableHandle(variable: variable, time: time, member: member, fn: fn)
     }*/
 
-    /// Transpose and interpolate bounded row blocks in parallel, then append them
+    /// Transpose bounded row blocks in parallel, then append them
     /// in chunk order. Only the original timesteps and a few row blocks stay in memory.
+    /// A nil interpolation keeps only the sorted native samples for rolling files.
     /// Transpose/interpolation timings sum worker time; write measures compression and IO.
-    func writeTemporaryTimeSeries(compressionType: OmCompressionType, scalefactor: Float, timesteps: [(time: Int, data: [Float])], time: TimerangeDt, grid: any Gridable, interpolation: ReaderInterpolation, nConcurrent: Int) async throws -> (handle: FileHandle, transpose: Double, interpolation: Double, write: Double) {
-        precondition(nConcurrent > 0 && time.count > 0)
-        precondition(dimensions == [grid.ny, grid.nx, time.count] && chunks.count == 3 && chunks.allSatisfy { $0 > 0 })
-        precondition(chunks[2] == time.count)
-        precondition(timesteps.allSatisfy { $0.time >= 0 && $0.time < time.count && $0.data.count == grid.count })
-        precondition(Set(timesteps.map(\.time)).count == timesteps.count)
+    func writeTemporaryTimeSeries(compressionType: OmCompressionType, scalefactor: Float, timesteps: [(time: Int, data: [Float])], time: TimerangeDt, grid: any Gridable, interpolation: ReaderInterpolation?, nConcurrent: Int, bytesPerWorker: Int = 8 * 1024 * 1024) async throws -> (handle: FileHandle, timestamps: [Timestamp]?, transpose: Double, interpolation: Double, write: Double) {
+        let nTime = interpolation == nil ? timesteps.count : time.count
+        guard nConcurrent > 0, bytesPerWorker > 0, nTime > 0, dimensions == [grid.ny, grid.nx, nTime],
+              chunks.count == 3, chunks.allSatisfy({ $0 > 0 }), chunks[2] == nTime,
+              timesteps.allSatisfy({ $0.time >= 0 && $0.time < time.count && $0.data.count == grid.count }),
+              Set(timesteps.lazy.map(\.time)).count == timesteps.count else { throw OmTimeAxisError.invalidTimesteps }
+        // Accumulated fields can complete out of order. Sort references, never the grids.
+        let samples = interpolation == nil ? timesteps.sorted { $0.time < $1.time } : timesteps
+        let timestamps = interpolation == nil ? samples.map { time.range.lowerBound.add($0.time * time.dtSeconds) } : nil
         let writeStart = DispatchTime.now()
         let path = "\(OpenMeteo.tempDirectory)/\(UUID().uuidString).om"
         let fn = try FileHandle.createNewFile(file: path, overwrite: true, temporary: true)
@@ -73,23 +77,25 @@ public final class OmFileWriterHelper: Sendable {
         var writeTime = writeStart.timeElapsedSeconds()
         var transposeTime = 0.0
         var interpolationTime = 0.0
-        // Aim for 8 MiB per worker, rounded down to complete spatial chunk rows.
-        let rows = max(1, 8 * 1024 * 1024 / (grid.nx * time.count * MemoryLayout<Float>.size * chunks[0])) * chunks[0]
+        // Round the worker budget down to complete spatial chunk rows.
+        let rows = max(1, bytesPerWorker / (grid.nx * nTime * MemoryLayout<Float>.size * chunks[0])) * chunks[0]
         let blocks = stride(from: 0, to: grid.ny, by: rows).map { $0..<min($0 + rows, grid.ny) }
         let prepared = blocks.mapStream(nConcurrent: nConcurrent) { y in
             try Task.checkCancellation()
             let transposeStart = DispatchTime.now()
             let locations = y.lowerBound * grid.nx..<y.upperBound * grid.nx
-            var data = Array2DFastTime(nLocations: locations.count, nTime: time.count)
+            var data = Array2DFastTime(nLocations: locations.count, nTime: nTime)
             for start in stride(from: 0, to: locations.count, by: 64) {
                 let end = min(start + 64, locations.count)
-                for timestep in timesteps {
+                for (index, timestep) in samples.enumerated() {
+                    let column = interpolation == nil ? index : timestep.time
                     for location in start..<end {
-                        data.data[location * time.count + timestep.time] = timestep.data[locations.lowerBound + location]
+                        data.data[location * nTime + column] = timestep.data[locations.lowerBound + location]
                     }
                 }
             }
             let transpose = transposeStart.timeElapsedSeconds()
+            guard let interpolation else { return (rows: y.count, data: data.data, transpose: transpose, interpolation: 0.0) }
             let interpolationStart = DispatchTime.now()
             data.interpolateInplace(type: interpolation, time: time, grid: grid, locationRange: locations)
             return (rows: y.count, data: data.data, transpose: transpose, interpolation: interpolationStart.timeElapsedSeconds())
@@ -98,7 +104,7 @@ public final class OmFileWriterHelper: Sendable {
             transposeTime += block.transpose
             interpolationTime += block.interpolation
             let writeStart = DispatchTime.now()
-            try await array.writeDataConcurrent(array: block.data, arrayDimensions: [UInt64(block.rows), UInt64(grid.nx), UInt64(time.count)], nConcurrent: nConcurrent)
+            try await array.writeDataConcurrent(array: block.data, arrayDimensions: [UInt64(block.rows), UInt64(grid.nx), UInt64(nTime)], nConcurrent: nConcurrent)
             writeTime += writeStart.timeElapsedSeconds()
         }
         let finaliseStart = DispatchTime.now()
@@ -107,7 +113,7 @@ public final class OmFileWriterHelper: Sendable {
         let root = try file.write(array: finalised, name: "", children: [createdAt])
         try file.writeTrailer(rootVariable: root)
         writeTime += finaliseStart.timeElapsedSeconds()
-        return (fn, transposeTime, interpolationTime, writeTime)
+        return (fn, timestamps, transposeTime, interpolationTime, writeTime)
     }
 
     public func writeTemporary(compressionType: OmCompressionType, scalefactor: Float, all: [Float]) throws -> FileHandle {

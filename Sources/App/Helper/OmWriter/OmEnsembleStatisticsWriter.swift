@@ -39,14 +39,32 @@ struct OmEnsembleStatisticsWriter {
     }
 
     /// Pure block calculation can run in parallel; file writes stay ordered.
-    static func calculate(data: Array3DFastTime, meanAndSpread: Bool, probability: Bool, dtSeconds: Int) -> [[Float]] {
+    static func calculate(data: Array3DFastTime, meanAndSpread: Bool, probability: Bool, time: TimerangeDt, intervals: [Range<Int>]? = nil) -> [[Float]] {
         var arrays = [[Float]]()
         if meanAndSpread {
             let statistics = data.ensembleMeanAndSpread()
             arrays += [statistics.mean, statistics.spread]
         }
         if probability {
-            arrays.append(data.precipitationProbability(dtSeconds: dtSeconds))
+            arrays.append(data.precipitationProbability(dtSeconds: time.dtSeconds, intervals: intervals))
+        }
+        // Only the derived single-member products use regular time chunks.
+        // Leave gaps for their own interpolation pass, without expanding members.
+        guard let intervals else { return arrays }
+        for i in arrays.indices {
+            var expanded = [Float](repeating: .nan, count: data.nLocations * time.count)
+            for l in 0..<data.nLocations {
+                for (column, interval) in intervals.enumerated() {
+                    let value = arrays[i][l * data.nTime + column]
+                    if probability && i == arrays.count - 1 {
+                        // Each probability describes the whole interval ending at this step.
+                        for t in interval { expanded[l * time.count + t] = value }
+                    } else {
+                        expanded[l * time.count + interval.upperBound - 1] = value
+                    }
+                }
+            }
+            arrays[i] = expanded
         }
         return arrays
     }
@@ -62,7 +80,7 @@ struct OmEnsembleStatisticsWriter {
 
     func write(data: Array3DFastTime, yCount: Int, xCount: Int) throws {
         precondition(data.nLocations == yCount * xCount && data.nTime == time.count)
-        try write(arrays: Self.calculate(data: data, meanAndSpread: calculateMeanAndSpread, probability: calculateProbability, dtSeconds: time.dtSeconds), yCount: yCount, xCount: xCount)
+        try write(arrays: Self.calculate(data: data, meanAndSpread: calculateMeanAndSpread, probability: calculateProbability, time: time), yCount: yCount, xCount: xCount)
     }
 
     func finalise() async throws -> [GenericVariableHandle] {
@@ -77,11 +95,14 @@ struct OmEnsembleStatisticsWriter {
 }
 
 extension Array3DFastTime {
-    /// Percentage of members with at least 0.1 mm/h in each interpolated timestep.
+    /// Percentage of members with at least 0.1 mm/h over each forecast interval.
     /// Preserve NaN when any member is missing, including the initial forecast step.
-    func precipitationProbability(dtSeconds: Int) -> [Float] {
+    func precipitationProbability(dtSeconds: Int, intervals: [Range<Int>]? = nil) -> [Float] {
         precondition(nLevel > 0 && dtSeconds > 0)
-        let threshold = Float(dtSeconds) / 3600 * 0.1
+        let thresholds = (0..<nTime).map { t -> Float in
+            let steps = intervals?[t].count ?? 1
+            return Float(steps * dtSeconds) / 3600 * 0.1
+        }
         var probability = [Float](repeating: 0, count: nLocations * nTime)
         for location in 0..<nLocations {
             let outputOffset = location * nTime
@@ -91,7 +112,7 @@ extension Array3DFastTime {
                     let value = data[inputOffset + t]
                     if value.isNaN {
                         probability[outputOffset + t] = .nan
-                    } else if value >= threshold {
+                    } else if value >= thresholds[t] {
                         probability[outputOffset + t] += 1
                     }
                 }

@@ -446,6 +446,7 @@ struct DownloadEcmwfCommand: AsyncCommand {
         let verticalVelocityCalculator = VerticalVelocityCalculator<EcmwfVariable>()
         let specificHumidityCalculator = SpecificHumidityCalculator<EcmwfVariable>()
         let rhCalculator = RelativeHumidityCalculator(outVariable: EcmwfVariable.relative_humidity_2m)
+        let rolling = domain.isEnsemble && domain.domainRegistry.useRollingDays != nil
         let chunks = OmFileSplitter(domain).spatialReadChunkDimensions
         let deaverager = GribDeaverager()
         let inMemoryAccumulated = VariablePerMemberStorage<AccumulatedVariable>()
@@ -601,10 +602,11 @@ struct DownloadEcmwfCommand: AsyncCommand {
             }
 
             let writeStart = DispatchTime.now()
-            let writer = OmFileWriterHelper(dimensions: [domain.grid.ny, domain.grid.nx, time.count], chunks: [chunks.y, chunks.x, time.count])
-            let written = try await writer.writeTemporaryTimeSeries(compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, timesteps: current.timesteps, time: time, grid: domain.grid, interpolation: variable.interpolation, nConcurrent: concurrent)
+            let nTime = rolling ? current.timesteps.count : time.count
+            let writer = OmFileWriterHelper(dimensions: [domain.grid.ny, domain.grid.nx, nTime], chunks: [chunks.y, chunks.x, nTime])
+            let written = try await writer.writeTemporaryTimeSeries(compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, timesteps: current.timesteps, time: time, grid: domain.grid, interpolation: rolling ? nil : variable.interpolation, nConcurrent: concurrent)
             current.timesteps.removeAll()
-            let handle = try await GenericVariableHandle(variable: variable, time: run, member: field.member, fn: written.handle, domain: domain)
+            let handle = try await GenericVariableHandle(variable: variable, time: run, member: field.member, fn: written.handle, domain: domain, timestamps: written.timestamps)
             logger.info("\(variable.rawValue) member \(field.member): process=\(current.process.asSecondsPrettyPrint), transpose=\(written.transpose.asSecondsPrettyPrint), interpolation=\(written.interpolation.asSecondsPrettyPrint), write=\(written.write.asSecondsPrettyPrint), total=\(writeStart.timeElapsedPretty())")
             handles[variable, default: []].append(handle)
             guard handles[variable]!.count == domain.countEnsembleMember else { continue }
@@ -667,6 +669,7 @@ struct DownloadEcmwfCommand: AsyncCommand {
         let time = conversion.time
         let concurrent = conversion.concurrent
         let spatial = conversion.spatial
+        let rolling = domain.isEnsemble && domain.domainRegistry.useRollingDays != nil
         let chunks = OmFileSplitter(domain).spatialReadChunkDimensions
         var conversionJob: Task<Void, any Error>?
         defer { conversionJob?.cancel() }
@@ -711,10 +714,11 @@ struct DownloadEcmwfCommand: AsyncCommand {
                 guard field.hour == lastHour else { continue }
 
                 let writeStart = DispatchTime.now()
-                let writer = OmFileWriterHelper(dimensions: [domain.grid.ny, domain.grid.nx, time.count], chunks: [chunks.y, chunks.x, time.count])
-                let written = try await writer.writeTemporaryTimeSeries(compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, timesteps: timesteps, time: time, grid: domain.grid, interpolation: variable.interpolation, nConcurrent: concurrent)
+                let nTime = rolling ? timesteps.count : time.count
+                let writer = OmFileWriterHelper(dimensions: [domain.grid.ny, domain.grid.nx, nTime], chunks: [chunks.y, chunks.x, nTime])
+                let written = try await writer.writeTemporaryTimeSeries(compressionType: .pfor_delta2d_int16, scalefactor: variable.scalefactor, timesteps: timesteps, time: time, grid: domain.grid, interpolation: rolling ? nil : variable.interpolation, nConcurrent: concurrent)
                 timesteps.removeAll()
-                handles.append(try await GenericVariableHandle(variable: variable, time: run, member: field.member, fn: written.handle, domain: domain))
+                handles.append(try await GenericVariableHandle(variable: variable, time: run, member: field.member, fn: written.handle, domain: domain, timestamps: written.timestamps))
                 logger.info("\(variable.rawValue) member \(field.member): decode=\(decodeTime.asSecondsPrettyPrint), transpose=\(written.transpose.asSecondsPrettyPrint), interpolation=\(written.interpolation.asSecondsPrettyPrint), write=\(written.write.asSecondsPrettyPrint), total=\(writeStart.timeElapsedPretty())")
                 decodeTime = 0
             }
