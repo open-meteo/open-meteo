@@ -410,12 +410,6 @@ enum ForecastSurfaceVariable: String, StringEnumHashable, GenericVariableMixable
     case wind_v_component_10m
     case wind_u_component_100m
     case wind_v_component_100m
-    /*case wind_u_component_200m
-    case wind_v_component_200m
-    case wind_u_component_70m
-    case wind_v_component_70m
-    case wind_u_component_170m
-    case wind_v_component_170m*/
     
     case pm10
     case pm2_5
@@ -501,6 +495,53 @@ enum ForecastSurfaceVariable: String, StringEnumHashable, GenericVariableMixable
     case lightning_density
     case sea_ice_thickness
 
+    // Append new fields to preserve the existing case tags used for hashing.
+    case ocean_u_current
+    case ocean_v_current
+    case snowfall_convective_water_equivalent
+    case snowfall_water_equivalent_convective
+    case temperature_250m
+    case temperature_300m
+    case total_column_integrated_water_vapour_spread
+    case wave_mean_zero_crossing_period
+    case wind_direction_75m
+    case wind_direction_125m
+    case wind_direction_175m
+    case wind_speed_75m
+    case wind_speed_125m
+    case wind_speed_175m
+    case wind_u_component_20m
+    case wind_u_component_30m
+    case wind_u_component_40m
+    case wind_u_component_40m_spread
+    case wind_u_component_50m
+    case wind_u_component_70m
+    case wind_u_component_80m
+    case wind_u_component_80m_spread
+    case wind_u_component_120m
+    case wind_u_component_120m_spread
+    case wind_u_component_140m
+    case wind_u_component_150m
+    case wind_u_component_160m
+    case wind_u_component_170m
+    case wind_u_component_180m
+    case wind_u_component_200m
+    case wind_v_component_20m
+    case wind_v_component_30m
+    case wind_v_component_40m
+    case wind_v_component_40m_spread
+    case wind_v_component_50m
+    case wind_v_component_70m
+    case wind_v_component_80m
+    case wind_v_component_80m_spread
+    case wind_v_component_120m
+    case wind_v_component_120m_spread
+    case wind_v_component_140m
+    case wind_v_component_150m
+    case wind_v_component_160m
+    case wind_v_component_170m
+    case wind_v_component_180m
+    case wind_v_component_200m
 
     /// Some variables are kept for backwards compatibility
     var remapped: Self {
@@ -605,6 +646,14 @@ struct ForecastHeightVariable: HeightVariableRespresentable, GenericVariableMixa
 typealias ForecastVariable = SurfacePressureAndHeightVariable<VariableAndPreviousDay, VariableOrSpread<ForecastPressureVariable>, ForecastHeightVariable>
 
 extension ForecastVariable {
+    var weatherVariable: WeatherVariable {
+        switch self {
+        case .surface(let field): return .surface(field.variable, previousDay: field.previousDay)
+        case .pressure(let field): return .pressure(field.variable.variable, hPa: field.variable.level, isSpread: field.isSpread)
+        case .height(let field): return .height(field.variable, aboveGround: field.level)
+        }
+    }
+
     var variableAndPreviousDay: (ForecastVariable, Int) {
         switch self {
         case .surface(let surface):
@@ -619,43 +668,43 @@ extension ForecastVariable {
 
 extension GenericDomain {
     /// Construct a cached hourly deriver, retaining its static type until composition.
-    func makeDerivedHourly<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (some GenericReaderOptionalProtocol<ForecastVariable>)? {
-        let reader = try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+    func makeDerivedHourly(schema: ReaderSchema, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (some GenericReaderOptionalProtocol<ForecastVariable>)? {
+        let reader = try await GenericReader(domain: self, schema: schema, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         return reader.map {
             VariableHourlyDeriver(reader: GenericReaderCached(reader: $0), options: options, domainRegistry: domainRegistry)
         }
     }
 
-    func makeWeeklyDeriverCached<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> SeasonalForecastDeriverWeekly<GenericReaderCached<Self, Variable>>? {
-        guard let reader = try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+    func makeWeeklyDeriverCached(schema: ReaderSchema, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> SeasonalForecastDeriverWeekly<GenericReaderCached>? {
+        guard let reader = try await GenericReader(domain: self, schema: schema, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return nil
         }
-        return SeasonalForecastDeriverWeekly<GenericReaderCached<Self, Variable>>(reader: GenericReaderCached(reader: reader), options: options)
+        return SeasonalForecastDeriverWeekly<GenericReaderCached>(reader: GenericReaderCached(reader: reader), options: options)
     }
     
-    func makeMonthlyDeriverCached<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> SeasonalForecastDeriverMonthly<GenericReaderCached<Self, Variable>>? {
-        guard let reader = try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+    func makeMonthlyDeriverCached(schema: ReaderSchema, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> SeasonalForecastDeriverMonthly<GenericReaderCached>? {
+        guard let reader = try await GenericReader(domain: self, schema: schema, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return nil
         }
-        return SeasonalForecastDeriverMonthly<GenericReaderCached<Self, Variable>>(reader: GenericReaderCached(reader: reader), options: options)
+        return SeasonalForecastDeriverMonthly<GenericReaderCached>(reader: GenericReaderCached(reader: reader), options: options)
     }
     
     /// Type-erase an uncached raw reader for heterogeneous domain compositions.
-    func makeHourlyReader<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (any GenericReaderProtocol)? {
-        return try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+    func makeHourlyReader(schema: ReaderSchema, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (any GenericReaderProtocol)? {
+        return try await GenericReader(domain: self, schema: schema, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
     }
     
     /// Compose daily output from the same cached hourly reader.
-    func makeGenericHourlyDaily<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> MultiDomains.ForecastReaderResult {
-        guard let hourly = try await makeDerivedHourly(variableType: variableType, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
+    func makeGenericHourlyDaily(schema: ReaderSchema, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> MultiDomains.ForecastReaderResult {
+        guard let hourly = try await makeDerivedHourly(schema: schema, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options) else {
             return (nil, nil, nil, nil)
         }
         return (hourly, hourly.makeDailyAggregator(), nil, nil)
     }
 
     /// Construct a cached hourly deriver at a known grid position.
-    func makeDerivedHourly<Variable: GenericVariable>(variableType: Variable.Type, position: Int, modelCoordinates: (latitude: Float, longitude: Float)? = nil, options: GenericReaderOptions) async throws -> some GenericReaderOptionalProtocol<ForecastVariable> {
-        let reader = try await GenericReader<Self, Variable>(domain: self, position: position, modelCoordinates: modelCoordinates, options: options)
+    func makeDerivedHourly(schema: ReaderSchema, position: Int, modelCoordinates: (latitude: Float, longitude: Float)? = nil, options: GenericReaderOptions) async throws -> some GenericReaderOptionalProtocol<ForecastVariable> {
+        let reader = try await GenericReader(domain: self, schema: schema, position: position, modelCoordinates: modelCoordinates, options: options)
         return VariableHourlyDeriver(reader: GenericReaderCached(reader: reader), options: options, domainRegistry: domainRegistry)
     }
 }
@@ -678,11 +727,11 @@ struct GenericReaderProtocolOptionally<Reader: GenericReaderProtocol>: GenericRe
     let reader: Reader
     
     func get(variable: ForecastVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit? {
-        try await reader.get(mixed: variable.rawValue, time: time)
+        try await reader.get(mixed: variable.weatherVariable, time: time)
     }
     
     func prefetchData(variable: ForecastVariable, time: TimerangeDtAndSettings) async throws -> Bool {
-        return try await reader.prefetchData(mixed: variable.rawValue, time: time)
+        return try await reader.prefetchData(mixed: variable.weatherVariable, time: time)
     }
 
     func releaseCache() {
@@ -923,14 +972,14 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
     private func convectivePrecipitationInput() -> DerivedMapping<Reader.MixingVar>.RawOrMapped? {
         switch compatibility.convectivePrecipitation {
         case .zeroWherePrecipitationIsAvailable:
-            guard let precipitation = Reader.variableFromString("precipitation") else {
+            guard let precipitation = reader.resolve(.surface(.precipitation)) else {
                 return nil
             }
             return .mapped(.one(.raw(precipitation)) { precipitation, _ in
                 return Self.zeroPrecipitationComponent(precipitation)
             })
         case .storedShowers:
-            return Reader.variableFromString("showers").map { .raw($0) }
+            return reader.resolve(.surface(.showers)).map { .raw($0) }
         }
     }
 
@@ -948,7 +997,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
     }
 
     private func shortwaveRadiationInput() -> DerivedMapping<Reader.MixingVar>.RawOrMapped? {
-        guard let shortwave = Reader.variableFromString("shortwave_radiation") else {
+        guard let shortwave = reader.resolve(.surface(.shortwave_radiation)) else {
             return nil
         }
 
@@ -974,14 +1023,14 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
     /// This function never calls `getDeriverMap`, keeping pressure-level derivations acyclic.
     private func pressureLevelInput(_ variable: ForecastPressureVariableType, at level: Int) -> DerivedMapping<Reader.MixingVar>.RawOrMapped? {
         func raw() -> DerivedMapping<Reader.MixingVar>.RawOrMapped? {
-            return Reader.variableFromString("\(variable.rawValue)_\(level)hPa").map { .raw($0) }
+            return reader.resolve(.pressure(variable, hPa: level)).map { .raw($0) }
         }
 
         guard let interpolation = pressureLevelInterpolations[level] else {
             return raw()
         }
 
-        // `variableFromString` validates the name, not whether the domain stores the requested level.
+        // Some schemas accept levels that are missing in individual domains.
         // Interpolate known missing ICON levels before falling back to the structurally valid raw name.
         let calculate: (DataAndUnit, DataAndUnit) -> DataAndUnit
         switch variable {
@@ -1016,8 +1065,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         }
 
         guard
-            let lower = Reader.variableFromString("\(variable.rawValue)_\(interpolation.lowerLevel)hPa"),
-            let upper = Reader.variableFromString("\(variable.rawValue)_\(interpolation.upperLevel)hPa")
+            let lower = reader.resolve(.pressure(variable, hPa: interpolation.lowerLevel)),
+            let upper = reader.resolve(.pressure(variable, hPa: interpolation.upperLevel))
         else {
             return nil
         }
@@ -1030,7 +1079,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
     func getDeriverMap(variable: VariableOrSpread<ForecastPressureVariable>) -> DerivedMapping<Reader.MixingVar>? {
         guard variable.isSpread == false else {
             // TODO implement derived spread variables
-            return .direct(Reader.variableFromString(variable.rawValue))
+            return .direct(reader.resolve(.pressure(variable.variable.variable, hPa: variable.variable.level, isSpread: true)))
         }
 
         let pressure = variable.variable
@@ -1108,7 +1157,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
     }
     
     func getDeriverMap(variable: ForecastHeightVariable) -> DerivedMapping<Reader.MixingVar>? {
-        if let variable = Reader.variableFromString(variable.rawValue) {
+        if let variable = reader.resolve(.height(variable.variable, aboveGround: variable.level)) {
             return .direct(variable)
         }
         return nil
@@ -1120,7 +1169,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         precondition(variables.count == weights.count && !variables.isEmpty)
         var result: DerivedMapping<Reader.MixingVar>?
         for (variable, weight) in zip(variables, weights) {
-            guard let input = Reader.variableFromString(variable.rawValue) else { return nil }
+            guard let input = reader.resolve(.surface(variable)) else { return nil }
             if let previous = result {
                 result = .two(.mapped(previous), .raw(input)) { sum, value, _ in
                     DataAndUnit(zip(sum.data, value.data).map { $0 + $1 * weight }, sum.unit)
@@ -1135,8 +1184,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
     }
 
     func getDeriverMap(variable: ForecastSurfaceVariable) -> DerivedMapping<Reader.MixingVar>? {
-        if compatibility.derivesSpreadFromPercentiles, variable.rawValue.hasSuffix("_spread") {
-            return weatherNext3SpreadMapping(for: String(variable.rawValue.dropLast("_spread".count)))
+        if compatibility.derivesSpreadFromPercentiles, WeatherVariable.surface(variable).spreadBase != nil {
+            return weatherNext3SpreadMapping(for: variable)
         }
 
         // Historical ICON-EPS archives stored total shortwave radiation as `diffuse_radiation`.
@@ -1144,8 +1193,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             switch variable {
             case .shortwave_radiation:
                 guard
-                    let shortwave = Reader.variableFromString("shortwave_radiation"),
-                    let legacyShortwave = Reader.variableFromString("legacy_shortwave_radiation")
+                    let shortwave = reader.resolve(.surface(.shortwave_radiation)),
+                    let legacyShortwave = reader.resolve(.legacyShortwaveRadiation)
                 else {
                     return nil
                 }
@@ -1172,7 +1221,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
         }
 
-        let rawVariable = Reader.variableFromString(variable.rawValue)
+        let rawVariable = reader.resolve(.surface(variable))
 
         if variable == .diffuse_radiation, compatibility.estimatesDiffuseRadiationFromShortwave {
             guard let shortwave = shortwaveRadiationInput() else { return nil }
@@ -1198,7 +1247,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             switch variable {
             case .snowfall_water_equivalent:
                 if let snowfall = rawVariable,
-                   let temperature = Reader.variableFromString("temperature_2m") {
+                   let temperature = reader.resolve(.surface(.temperature_2m)) {
                     return .two(.raw(snowfall), .raw(temperature)) { snowfall, temperature, _ in
                         let corrected = zip(snowfall.data, temperature.data).map { $0 * ($1 >= 0 ? 0 : 1) }
                         return DataAndUnit(corrected, snowfall.unit)
@@ -1206,8 +1255,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 }
             case .rain:
                 if let rain = rawVariable,
-                   let snowfall = Reader.variableFromString("snowfall_water_equivalent"),
-                   let temperature = Reader.variableFromString("temperature_2m") {
+                   let snowfall = reader.resolve(.surface(.snowfall_water_equivalent)),
+                   let temperature = reader.resolve(.surface(.temperature_2m)) {
                     return .three(.raw(rain), .raw(snowfall), .raw(temperature)) { rain, snowfall, temperature, _ in
                         let corrected = zip(zip(rain.data, snowfall.data), temperature.data).map {
                             $0.0 + max(0, $0.1 * ($1 >= 0 ? 1 : 0))
@@ -1217,7 +1266,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 }
             case .weather_code:
                 if let weatherCode = rawVariable,
-                   let temperature = Reader.variableFromString("temperature_2m") {
+                   let temperature = reader.resolve(.surface(.temperature_2m)) {
                     return .two(.raw(weatherCode), .raw(temperature)) { weatherCode, temperature, _ in
                         let corrected = zip(weatherCode.data, temperature.data).map { value, temperature -> Float in
                             guard value.isFinite, let code = WeatherCode(rawValue: Int(value)) else {
@@ -1260,40 +1309,40 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         case .mass_density_8m:
             // RRFS stores fine organic aerosol under its descriptive API name.
             // Native fields (including HRRR mass_density_8m) take precedence above.
-            return .direct(Reader.variableFromString("pm2_5_total_organic_matter"))
+            return .direct(reader.resolve(.surface(.pm2_5_total_organic_matter)))
         case .temperature_2m_min, .temperature_2m_max:
-            guard let temperature = Reader.variableFromString("temperature_2m") else { return nil }
+            guard let temperature = reader.resolve(.surface(.temperature_2m)) else { return nil }
             return .hermiteIntervalExtrema(temperature, minimum: variable == .temperature_2m_min)
         case .european_aqi_pm2_5:
-            guard let pm2_5 = Reader.variableFromString("pm2_5") else {
+            guard let pm2_5 = reader.resolve(.surface(.pm2_5)) else {
                 return nil
             }
             return .one(.raw(pm2_5)) { pm2_5, _ in
                 return DataAndUnit(pm2_5.data.map(EuropeanAirQuality.indexPm2_5), .europeanAirQualityIndex)
             }
         case .european_aqi_pm10:
-            guard let pm10 = Reader.variableFromString("pm10") else {
+            guard let pm10 = reader.resolve(.surface(.pm10)) else {
                 return nil
             }
             return .one(.raw(pm10)) { pm10, _ in
                 return DataAndUnit(pm10.data.map(EuropeanAirQuality.indexPm10), .europeanAirQualityIndex)
             }
         case .european_aqi_nitrogen_dioxide, .european_aqi_no2:
-            guard let nitrogenDioxide = Reader.variableFromString("nitrogen_dioxide") else {
+            guard let nitrogenDioxide = reader.resolve(.surface(.nitrogen_dioxide)) else {
                 return nil
             }
             return .one(.raw(nitrogenDioxide)) { nitrogenDioxide, _ in
                 return DataAndUnit(nitrogenDioxide.data.map(EuropeanAirQuality.indexNo2), .europeanAirQualityIndex)
             }
         case .european_aqi_ozone, .european_aqi_o3:
-            guard let ozone = Reader.variableFromString("ozone") else {
+            guard let ozone = reader.resolve(.surface(.ozone)) else {
                 return nil
             }
             return .one(.raw(ozone)) { ozone, _ in
                 return DataAndUnit(ozone.data.map(EuropeanAirQuality.indexO3), .europeanAirQualityIndex)
             }
         case .european_aqi_sulphur_dioxide, .european_aqi_so2:
-            guard let sulphurDioxide = Reader.variableFromString("sulphur_dioxide") else {
+            guard let sulphurDioxide = reader.resolve(.surface(.sulphur_dioxide)) else {
                 return nil
             }
             return .one(.raw(sulphurDioxide)) { sulphurDioxide, _ in
@@ -1311,28 +1360,28 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
             return maximum(maximum(maximum(maximum(pm2_5, pm10), nitrogenDioxide), ozone), sulphurDioxide)
         case .us_aqi_pm2_5:
-            guard let pm2_5 = Reader.variableFromString("pm2_5") else {
+            guard let pm2_5 = reader.resolve(.surface(.pm2_5)) else {
                 return nil
             }
             return .one(.mapped(.runningMean(pm2_5, windowSeconds: 24 * 3600, maximumStepSeconds: 3600))) { pm2_5, _ in
                 return DataAndUnit(pm2_5.data.map(UnitedStatesAirQuality.indexPm2_5), .usAirQualityIndex)
             }
         case .us_aqi_pm10:
-            guard let pm10 = Reader.variableFromString("pm10") else {
+            guard let pm10 = reader.resolve(.surface(.pm10)) else {
                 return nil
             }
             return .one(.mapped(.runningMean(pm10, windowSeconds: 24 * 3600, maximumStepSeconds: 3600))) { pm10, _ in
                 return DataAndUnit(pm10.data.map(UnitedStatesAirQuality.indexPm10), .usAirQualityIndex)
             }
         case .us_aqi_nitrogen_dioxide, .us_aqi_no2:
-            guard let nitrogenDioxide = Reader.variableFromString("nitrogen_dioxide") else {
+            guard let nitrogenDioxide = reader.resolve(.surface(.nitrogen_dioxide)) else {
                 return nil
             }
             return .one(.raw(nitrogenDioxide)) { nitrogenDioxide, _ in
                 return DataAndUnit(nitrogenDioxide.data.map { UnitedStatesAirQuality.indexNo2(no2: $0 / 1.88) }, .usAirQualityIndex)
             }
         case .us_aqi_ozone, .us_aqi_o3:
-            guard let ozone = Reader.variableFromString("ozone") else {
+            guard let ozone = reader.resolve(.surface(.ozone)) else {
                 return nil
             }
             return .two(.raw(ozone), .mapped(.runningMean(ozone, windowSeconds: 8 * 3600, maximumStepSeconds: 3600))) { ozone, ozoneMean, _ in
@@ -1341,7 +1390,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 }, .usAirQualityIndex)
             }
         case .us_aqi_sulphur_dioxide, .us_aqi_so2:
-            guard let sulphurDioxide = Reader.variableFromString("sulphur_dioxide") else {
+            guard let sulphurDioxide = reader.resolve(.surface(.sulphur_dioxide)) else {
                 return nil
             }
             return .two(.raw(sulphurDioxide), .mapped(.runningMean(sulphurDioxide, windowSeconds: 24 * 3600, maximumStepSeconds: 3600))) { sulphurDioxide, sulphurDioxideMean, _ in
@@ -1350,7 +1399,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 }, .usAirQualityIndex)
             }
         case .us_aqi_carbon_monoxide, .us_aqi_co:
-            guard let carbonMonoxide = Reader.variableFromString("carbon_monoxide") else {
+            guard let carbonMonoxide = reader.resolve(.surface(.carbon_monoxide)) else {
                 return nil
             }
             return .one(.mapped(.runningMean(carbonMonoxide, windowSeconds: 8 * 3600, maximumStepSeconds: 3600))) { carbonMonoxide, _ in
@@ -1382,173 +1431,177 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         case .windspeed_10m:
             return getDeriverMap(variable: .wind_speed_10m)
         case .wind_speed_10m:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_10m"), v: Reader.variableFromString("wind_v_component_10m"))
+            return .windSpeed(u: reader.resolve(.surface(.wind_u_component_10m)), v: reader.resolve(.surface(.wind_v_component_10m)))
         case .winddirection_10m:
             return getDeriverMap(variable: .wind_direction_10m)
         case .wind_direction_10m:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_10m"), v: Reader.variableFromString("wind_v_component_10m"), trueNorth: trueNorth, swapUVComponents: compatibility.swapUVComponents)
+            return .windDirection(u: reader.resolve(.surface(.wind_u_component_10m)), v: reader.resolve(.surface(.wind_v_component_10m)), trueNorth: trueNorth, swapUVComponents: compatibility.swapUVComponents)
         case .windspeed_20m:
             return getDeriverMap(variable: .wind_speed_20m)
         case .wind_speed_20m:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_20m"), v: Reader.variableFromString("wind_v_component_20m"))
+            return .windSpeed(u: reader.resolve(.surface(.wind_u_component_20m)), v: reader.resolve(.surface(.wind_v_component_20m)))
         case .winddirection_20m:
             return getDeriverMap(variable: .wind_direction_20m)
         case .wind_direction_20m:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_20m"), v: Reader.variableFromString("wind_v_component_20m"), trueNorth: trueNorth)
+            return .windDirection(u: reader.resolve(.surface(.wind_u_component_20m)), v: reader.resolve(.surface(.wind_v_component_20m)), trueNorth: trueNorth)
         case .wind_speed_30m:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_30m"), v: Reader.variableFromString("wind_v_component_30m"))
+            return .windSpeed(u: reader.resolve(.surface(.wind_u_component_30m)), v: reader.resolve(.surface(.wind_v_component_30m)))
         case .wind_direction_30m:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_30m"), v: Reader.variableFromString("wind_v_component_30m"), trueNorth: trueNorth)
+            return .windDirection(u: reader.resolve(.surface(.wind_u_component_30m)), v: reader.resolve(.surface(.wind_v_component_30m)), trueNorth: trueNorth)
         case .windspeed_40m:
             return getDeriverMap(variable: .wind_speed_40m)
         case .wind_speed_40m:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_40m"), v: Reader.variableFromString("wind_v_component_40m"))
+            return .windSpeed(u: reader.resolve(.surface(.wind_u_component_40m)), v: reader.resolve(.surface(.wind_v_component_40m)))
         case .winddirection_40m:
             return getDeriverMap(variable: .wind_direction_40m)
         case .wind_direction_40m:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_40m"), v: Reader.variableFromString("wind_v_component_40m"), trueNorth: trueNorth)
+            return .windDirection(u: reader.resolve(.surface(.wind_u_component_40m)), v: reader.resolve(.surface(.wind_v_component_40m)), trueNorth: trueNorth)
         case .windspeed_50m:
             return getDeriverMap(variable: .wind_speed_50m)
         case .wind_speed_50m:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_50m"), v: Reader.variableFromString("wind_v_component_50m"))
+            return .windSpeed(u: reader.resolve(.surface(.wind_u_component_50m)), v: reader.resolve(.surface(.wind_v_component_50m)))
         case .winddirection_50m:
             return getDeriverMap(variable: .wind_direction_50m)
         case .wind_direction_50m:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_50m"), v: Reader.variableFromString("wind_v_component_50m"), trueNorth: trueNorth)
+            return .windDirection(u: reader.resolve(.surface(.wind_u_component_50m)), v: reader.resolve(.surface(.wind_v_component_50m)), trueNorth: trueNorth)
         case .wind_speed_70m:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_70m"), v: Reader.variableFromString("wind_v_component_70m"))
+            return .windSpeed(u: reader.resolve(.surface(.wind_u_component_70m)), v: reader.resolve(.surface(.wind_v_component_70m)))
         case .wind_direction_70m:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_70m"), v: Reader.variableFromString("wind_v_component_70m"), trueNorth: trueNorth)
+            return .windDirection(u: reader.resolve(.surface(.wind_u_component_70m)), v: reader.resolve(.surface(.wind_v_component_70m)), trueNorth: trueNorth)
         case .windspeed_80m:
             return getDeriverMap(variable: .wind_speed_80m)
         case .wind_speed_80m:
             // ukmo uses 75m
             return
-                .windSpeed(u: Reader.variableFromString("wind_u_component_80m"), v: Reader.variableFromString("wind_v_component_80m")) ??
-                .windSpeed(speed: Reader.variableFromString("wind_speed_75m"), levelFrom: 75, levelTo: 80) ??
-                .windSpeed(speed: Reader.variableFromString("wind_speed_100m"), levelFrom: 100, levelTo: 80) ??
-                .windSpeed(u: Reader.variableFromString("wind_u_component_100m"), v: Reader.variableFromString("wind_v_component_100m"), levelFrom: 100, levelTo: 80)
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_80m)), v: reader.resolve(.surface(.wind_v_component_80m))) ??
+                .windSpeed(speed: reader.resolve(.surface(.wind_speed_75m)), levelFrom: 75, levelTo: 80) ??
+                .windSpeed(speed: reader.resolve(.surface(.wind_speed_100m)), levelFrom: 100, levelTo: 80) ??
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_100m)), v: reader.resolve(.surface(.wind_v_component_100m)), levelFrom: 100, levelTo: 80)
         case .winddirection_80m:
             return getDeriverMap(variable: .wind_direction_80m)
         case .wind_direction_80m:
             return
-                .windDirection(u: Reader.variableFromString("wind_u_component_80m"), v: Reader.variableFromString("wind_v_component_80m"), trueNorth: trueNorth, swapUVComponents: compatibility.swapUVComponents) ??
-                .direct(Reader.variableFromString("wind_direction_75m")) ??
-                .direct(Reader.variableFromString("wind_direction_100m")) ??
-                .windDirection(u: Reader.variableFromString("wind_u_component_100m"), v: Reader.variableFromString("wind_v_component_100m"), trueNorth: trueNorth)
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_80m)), v: reader.resolve(.surface(.wind_v_component_80m)), trueNorth: trueNorth, swapUVComponents: compatibility.swapUVComponents) ??
+                .direct(reader.resolve(.surface(.wind_direction_75m))) ??
+                .direct(reader.resolve(.surface(.wind_direction_100m))) ??
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_100m)), v: reader.resolve(.surface(.wind_v_component_100m)), trueNorth: trueNorth)
         case .windspeed_100m:
             return getDeriverMap(variable: .wind_speed_100m)
         case .wind_speed_100m:
             return
-                .windSpeed(u: Reader.variableFromString("wind_u_component_100m"), v: Reader.variableFromString("wind_v_component_100m")) ??
-                .windSpeed(u: Reader.variableFromString("wind_u_component_70m"), v: Reader.variableFromString("wind_v_component_70m"), levelFrom: 70, levelTo: 100) ??
-                .windSpeed(u: Reader.variableFromString("wind_u_component_120m"), v: Reader.variableFromString("wind_v_component_120m"), levelFrom: 120, levelTo: 100)
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_100m)), v: reader.resolve(.surface(.wind_v_component_100m))) ??
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_70m)), v: reader.resolve(.surface(.wind_v_component_70m)), levelFrom: 70, levelTo: 100) ??
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_120m)), v: reader.resolve(.surface(.wind_v_component_120m)), levelFrom: 120, levelTo: 100)
         case .winddirection_100m:
             return getDeriverMap(variable: .wind_direction_100m)
         case .wind_direction_100m:
             return
-                .windDirection(u: Reader.variableFromString("wind_u_component_100m"), v: Reader.variableFromString("wind_v_component_100m"), trueNorth: trueNorth) ??
-                .windDirection(u: Reader.variableFromString("wind_u_component_70m"), v: Reader.variableFromString("wind_v_component_70m"), trueNorth: trueNorth) ??
-                .windDirection(u: Reader.variableFromString("wind_u_component_120m"), v: Reader.variableFromString("wind_v_component_120m"), trueNorth: trueNorth)
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_100m)), v: reader.resolve(.surface(.wind_v_component_100m)), trueNorth: trueNorth) ??
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_70m)), v: reader.resolve(.surface(.wind_v_component_70m)), trueNorth: trueNorth) ??
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_120m)), v: reader.resolve(.surface(.wind_v_component_120m)), trueNorth: trueNorth)
         case .windspeed_120m:
             return getDeriverMap(variable: .wind_speed_120m)
         case .wind_speed_120m:
             // ukmo uses 125m
+            if let native = DerivedMapping<Reader.MixingVar>.windSpeed(u: reader.resolve(.surface(.wind_u_component_120m)), v: reader.resolve(.surface(.wind_v_component_120m))) ??
+                .windSpeed(speed: reader.resolve(.surface(.wind_speed_125m)), levelFrom: 125, levelTo: 120) {
+                return native
+            }
             return
-                .windSpeed(u: Reader.variableFromString("wind_u_component_120m"), v: Reader.variableFromString("wind_v_component_120m")) ??
-                .windSpeed(speed: Reader.variableFromString("wind_speed_125m"), levelFrom: 125, levelTo: 120) ??
-                .windSpeed(u: Reader.variableFromString("wind_u_component_150m"), v: Reader.variableFromString("wind_v_component_150m"), levelFrom: 150, levelTo: 120) ??
-                .windSpeed(speed: Reader.variableFromString("wind_speed_100m"), levelFrom: 100, levelTo: 120) ??
-                .windSpeed(u: Reader.variableFromString("wind_u_component_100m"), v: Reader.variableFromString("wind_v_component_100m"), levelFrom: 100, levelTo: 120)
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_150m)), v: reader.resolve(.surface(.wind_v_component_150m)), levelFrom: 150, levelTo: 120) ??
+                .windSpeed(speed: reader.resolve(.surface(.wind_speed_100m)), levelFrom: 100, levelTo: 120) ??
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_100m)), v: reader.resolve(.surface(.wind_v_component_100m)), levelFrom: 100, levelTo: 120)
         case .winddirection_120m:
             return getDeriverMap(variable: .wind_direction_120m)
         case .wind_direction_120m:
+            if let native = DerivedMapping<Reader.MixingVar>.windDirection(u: reader.resolve(.surface(.wind_u_component_120m)), v: reader.resolve(.surface(.wind_v_component_120m)), trueNorth: trueNorth) ??
+                .direct(reader.resolve(.surface(.wind_direction_125m))) {
+                return native
+            }
             return
-                .windDirection(u: Reader.variableFromString("wind_u_component_120m"), v: Reader.variableFromString("wind_v_component_120m"), trueNorth: trueNorth) ??
-                .direct(Reader.variableFromString("wind_direction_125m")) ??
-                .windDirection(u: Reader.variableFromString("wind_u_component_150m"), v: Reader.variableFromString("wind_v_component_150m"), trueNorth: trueNorth) ??
-                .direct(Reader.variableFromString("wind_direction_100m")) ??
-                .windDirection(u: Reader.variableFromString("wind_u_component_100m"), v: Reader.variableFromString("wind_v_component_100m"), trueNorth: trueNorth)
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_150m)), v: reader.resolve(.surface(.wind_v_component_150m)), trueNorth: trueNorth) ??
+                .direct(reader.resolve(.surface(.wind_direction_100m))) ??
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_100m)), v: reader.resolve(.surface(.wind_v_component_100m)), trueNorth: trueNorth)
         case .wind_speed_140m:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_140m"), v: Reader.variableFromString("wind_v_component_140m"))
+            return .windSpeed(u: reader.resolve(.surface(.wind_u_component_140m)), v: reader.resolve(.surface(.wind_v_component_140m)))
         case .wind_direction_140m:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_140m"), v: Reader.variableFromString("wind_v_component_140m"), trueNorth: trueNorth)
+            return .windDirection(u: reader.resolve(.surface(.wind_u_component_140m)), v: reader.resolve(.surface(.wind_v_component_140m)), trueNorth: trueNorth)
         case .windspeed_150m:
             return getDeriverMap(variable: .wind_speed_150m)
         case .wind_speed_150m:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_150m"), v: Reader.variableFromString("wind_v_component_150m"))
+            return .windSpeed(u: reader.resolve(.surface(.wind_u_component_150m)), v: reader.resolve(.surface(.wind_v_component_150m)))
         case .winddirection_150m:
             return getDeriverMap(variable: .wind_direction_150m)
         case .wind_direction_150m:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_150m"), v: Reader.variableFromString("wind_v_component_150m"), trueNorth: trueNorth)
+            return .windDirection(u: reader.resolve(.surface(.wind_u_component_150m)), v: reader.resolve(.surface(.wind_v_component_150m)), trueNorth: trueNorth)
         case .wind_speed_160m:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_160m"), v: Reader.variableFromString("wind_v_component_160m"))
+            return .windSpeed(u: reader.resolve(.surface(.wind_u_component_160m)), v: reader.resolve(.surface(.wind_v_component_160m)))
         case .wind_direction_160m:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_160m"), v: Reader.variableFromString("wind_v_component_160m"), trueNorth: trueNorth)
+            return .windDirection(u: reader.resolve(.surface(.wind_u_component_160m)), v: reader.resolve(.surface(.wind_v_component_160m)), trueNorth: trueNorth)
         case .windspeed_180m:
             return getDeriverMap(variable: .wind_speed_180m)
         case .wind_speed_180m:
             // ukmo uses 175m
             return
-                .windSpeed(u: Reader.variableFromString("wind_u_component_180m"), v: Reader.variableFromString("wind_v_component_180m")) ??
-                .windSpeed(speed: Reader.variableFromString("wind_speed_175m"), levelFrom: 175, levelTo: 180) ??
-                .windSpeed(speed: Reader.variableFromString("wind_speed_200m"), levelFrom: 200, levelTo: 180) ??
-                .windSpeed(u: Reader.variableFromString("wind_u_component_200m"), v: Reader.variableFromString("wind_v_component_200m"), levelFrom: 200, levelTo: 180) ??
-                .windSpeed(speed: Reader.variableFromString("wind_speed_150m"), levelFrom: 150, levelTo: 180)
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_180m)), v: reader.resolve(.surface(.wind_v_component_180m))) ??
+                .windSpeed(speed: reader.resolve(.surface(.wind_speed_175m)), levelFrom: 175, levelTo: 180) ??
+                .windSpeed(speed: reader.resolve(.surface(.wind_speed_200m)), levelFrom: 200, levelTo: 180) ??
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_200m)), v: reader.resolve(.surface(.wind_v_component_200m)), levelFrom: 200, levelTo: 180) ??
+                .windSpeed(speed: reader.resolve(.surface(.wind_speed_150m)), levelFrom: 150, levelTo: 180)
         case .winddirection_180m:
             return getDeriverMap(variable: .wind_direction_180m)
         case .wind_direction_180m:
             return
-                .windDirection(u: Reader.variableFromString("wind_u_component_180m"), v: Reader.variableFromString("wind_v_component_180m"), trueNorth: trueNorth) ??
-                .direct(Reader.variableFromString("wind_direction_175m")) ??
-                .direct(Reader.variableFromString("wind_direction_200m")) ??
-                .windDirection(u: Reader.variableFromString("wind_u_component_200m"), v: Reader.variableFromString("wind_v_component_200m"), trueNorth: trueNorth) ??
-                .direct(Reader.variableFromString("wind_direction_150m"))
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_180m)), v: reader.resolve(.surface(.wind_v_component_180m)), trueNorth: trueNorth) ??
+                .direct(reader.resolve(.surface(.wind_direction_175m))) ??
+                .direct(reader.resolve(.surface(.wind_direction_200m))) ??
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_200m)), v: reader.resolve(.surface(.wind_v_component_200m)), trueNorth: trueNorth) ??
+                .direct(reader.resolve(.surface(.wind_direction_150m)))
         case .windspeed_200m:
             return getDeriverMap(variable: .wind_speed_200m)
         case .wind_speed_200m:
             return
-                .windSpeed(u: Reader.variableFromString("wind_u_component_200m"), v: Reader.variableFromString("wind_v_component_200m")) ??
-                .windSpeed(u: Reader.variableFromString("wind_u_component_170m"), v: Reader.variableFromString("wind_v_component_170m"), levelFrom: 170, levelTo: 200) ??
-                .windSpeed(u: Reader.variableFromString("wind_u_component_180m"), v: Reader.variableFromString("wind_v_component_180m"), levelFrom: 180, levelTo: 200)
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_200m)), v: reader.resolve(.surface(.wind_v_component_200m))) ??
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_170m)), v: reader.resolve(.surface(.wind_v_component_170m)), levelFrom: 170, levelTo: 200) ??
+                .windSpeed(u: reader.resolve(.surface(.wind_u_component_180m)), v: reader.resolve(.surface(.wind_v_component_180m)), levelFrom: 180, levelTo: 200)
         case .winddirection_200m:
             return getDeriverMap(variable: .wind_direction_200m)
         case .wind_direction_200m:
             return
-                .windDirection(u: Reader.variableFromString("wind_u_component_200m"), v: Reader.variableFromString("wind_v_component_200m"), trueNorth: trueNorth) ??
-                .windDirection(u: Reader.variableFromString("wind_u_component_170m"), v: Reader.variableFromString("wind_v_component_170m"), trueNorth: trueNorth) ??
-                .windDirection(u: Reader.variableFromString("wind_u_component_180m"), v: Reader.variableFromString("wind_v_component_180m"), trueNorth: trueNorth)
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_200m)), v: reader.resolve(.surface(.wind_v_component_200m)), trueNorth: trueNorth) ??
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_170m)), v: reader.resolve(.surface(.wind_v_component_170m)), trueNorth: trueNorth) ??
+                .windDirection(u: reader.resolve(.surface(.wind_u_component_180m)), v: reader.resolve(.surface(.wind_v_component_180m)), trueNorth: trueNorth)
         case .windgusts_10m:
             return getDeriverMap(variable: .wind_gusts_10m)
         case .wind_speed_10m_spread:
-            return .windSpeedSpread(u: Reader.variableFromString("wind_u_component_10m"), v: Reader.variableFromString("wind_v_component_10m"), uSpread: Reader.variableFromString("wind_u_component_10m_spread"), vSpread: Reader.variableFromString("wind_v_component_10m_spread"))
+            return .windSpeedSpread(u: reader.resolve(.surface(.wind_u_component_10m)), v: reader.resolve(.surface(.wind_v_component_10m)), uSpread: reader.resolve(.surface(.wind_u_component_10m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_10m_spread)))
         case .wind_speed_40m_spread:
-            return .windSpeedSpread(u: Reader.variableFromString("wind_u_component_40m"), v: Reader.variableFromString("wind_v_component_40m"), uSpread: Reader.variableFromString("wind_u_component_40m_spread"), vSpread: Reader.variableFromString("wind_v_component_40m_spread"))
+            return .windSpeedSpread(u: reader.resolve(.surface(.wind_u_component_40m)), v: reader.resolve(.surface(.wind_v_component_40m)), uSpread: reader.resolve(.surface(.wind_u_component_40m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_40m_spread)))
         case .wind_speed_80m_spread:
-            return .windSpeedSpread(u: Reader.variableFromString("wind_u_component_80m"), v: Reader.variableFromString("wind_v_component_80m"), uSpread: Reader.variableFromString("wind_u_component_80m_spread"), vSpread: Reader.variableFromString("wind_v_component_80m_spread"))
+            return .windSpeedSpread(u: reader.resolve(.surface(.wind_u_component_80m)), v: reader.resolve(.surface(.wind_v_component_80m)), uSpread: reader.resolve(.surface(.wind_u_component_80m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_80m_spread)))
         case .wind_speed_100m_spread:
-            return .windSpeedSpread(u: Reader.variableFromString("wind_u_component_100m"), v: Reader.variableFromString("wind_v_component_100m"), uSpread: Reader.variableFromString("wind_u_component_100m_spread"), vSpread: Reader.variableFromString("wind_v_component_100m_spread"))
+            return .windSpeedSpread(u: reader.resolve(.surface(.wind_u_component_100m)), v: reader.resolve(.surface(.wind_v_component_100m)), uSpread: reader.resolve(.surface(.wind_u_component_100m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_100m_spread)))
         case .wind_speed_120m_spread:
-            return .windSpeedSpread(u: Reader.variableFromString("wind_u_component_120m"), v: Reader.variableFromString("wind_v_component_120m"), uSpread: Reader.variableFromString("wind_u_component_120m_spread"), vSpread: Reader.variableFromString("wind_v_component_120m_spread"))
+            return .windSpeedSpread(u: reader.resolve(.surface(.wind_u_component_120m)), v: reader.resolve(.surface(.wind_v_component_120m)), uSpread: reader.resolve(.surface(.wind_u_component_120m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_120m_spread)))
         case .wind_speed_200m_spread:
-            return .windSpeedSpread(u: Reader.variableFromString("wind_u_component_200m"), v: Reader.variableFromString("wind_v_component_200m"), uSpread: Reader.variableFromString("wind_u_component_200m_spread"), vSpread: Reader.variableFromString("wind_v_component_200m_spread"))
+            return .windSpeedSpread(u: reader.resolve(.surface(.wind_u_component_200m)), v: reader.resolve(.surface(.wind_v_component_200m)), uSpread: reader.resolve(.surface(.wind_u_component_200m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_200m_spread)))
         case .wind_direction_10m_spread:
-            return .windDirectionSpread(u: Reader.variableFromString("wind_u_component_10m"), v: Reader.variableFromString("wind_v_component_10m"), uSpread: Reader.variableFromString("wind_u_component_10m_spread"), vSpread: Reader.variableFromString("wind_v_component_10m_spread"))
+            return .windDirectionSpread(u: reader.resolve(.surface(.wind_u_component_10m)), v: reader.resolve(.surface(.wind_v_component_10m)), uSpread: reader.resolve(.surface(.wind_u_component_10m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_10m_spread)))
         case .wind_direction_40m_spread:
-            return .windDirectionSpread(u: Reader.variableFromString("wind_u_component_40m"), v: Reader.variableFromString("wind_v_component_40m"), uSpread: Reader.variableFromString("wind_u_component_40m_spread"), vSpread: Reader.variableFromString("wind_v_component_40m_spread"))
+            return .windDirectionSpread(u: reader.resolve(.surface(.wind_u_component_40m)), v: reader.resolve(.surface(.wind_v_component_40m)), uSpread: reader.resolve(.surface(.wind_u_component_40m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_40m_spread)))
         case .wind_direction_80m_spread:
-            return .windDirectionSpread(u: Reader.variableFromString("wind_u_component_80m"), v: Reader.variableFromString("wind_v_component_80m"), uSpread: Reader.variableFromString("wind_u_component_80m_spread"), vSpread: Reader.variableFromString("wind_v_component_80m_spread"))
+            return .windDirectionSpread(u: reader.resolve(.surface(.wind_u_component_80m)), v: reader.resolve(.surface(.wind_v_component_80m)), uSpread: reader.resolve(.surface(.wind_u_component_80m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_80m_spread)))
         case .wind_direction_100m_spread:
-            return .windDirectionSpread(u: Reader.variableFromString("wind_u_component_100m"), v: Reader.variableFromString("wind_v_component_100m"), uSpread: Reader.variableFromString("wind_u_component_100m_spread"), vSpread: Reader.variableFromString("wind_v_component_100m_spread"))
+            return .windDirectionSpread(u: reader.resolve(.surface(.wind_u_component_100m)), v: reader.resolve(.surface(.wind_v_component_100m)), uSpread: reader.resolve(.surface(.wind_u_component_100m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_100m_spread)))
         case .wind_direction_120m_spread:
-            return .windDirectionSpread(u: Reader.variableFromString("wind_u_component_120m"), v: Reader.variableFromString("wind_v_component_120m"), uSpread: Reader.variableFromString("wind_u_component_120m_spread"), vSpread: Reader.variableFromString("wind_v_component_120m_spread"))
+            return .windDirectionSpread(u: reader.resolve(.surface(.wind_u_component_120m)), v: reader.resolve(.surface(.wind_v_component_120m)), uSpread: reader.resolve(.surface(.wind_u_component_120m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_120m_spread)))
         case .wind_direction_200m_spread:
-            return .windDirectionSpread(u: Reader.variableFromString("wind_u_component_200m"), v: Reader.variableFromString("wind_v_component_200m"), uSpread: Reader.variableFromString("wind_u_component_200m_spread"), vSpread: Reader.variableFromString("wind_v_component_200m_spread"))
+            return .windDirectionSpread(u: reader.resolve(.surface(.wind_u_component_200m)), v: reader.resolve(.surface(.wind_v_component_200m)), uSpread: reader.resolve(.surface(.wind_u_component_200m_spread)), vSpread: reader.resolve(.surface(.wind_v_component_200m_spread)))
             
         case .apparent_temperature:
             guard
                 let wind = getDeriverMap(variable: .wind_speed_10m),
-                let temp = Reader.variableFromString("temperature_2m"),
+                let temp = reader.resolve(.surface(.temperature_2m)),
                 let relhum = getDeriverMap(variable: .relative_humidity_2m),
                 let radiation = getDeriverMap(variable: .shortwave_radiation)
             else {
@@ -1562,8 +1615,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             return getDeriverMap(variable: .relative_humidity_2m)
         case .relative_humidity_2m:
             guard
-                let temperature = Reader.variableFromString("temperature_2m"),
-                let dew = Reader.variableFromString("dew_point_2m")
+                let temperature = reader.resolve(.surface(.temperature_2m)),
+                let dew = reader.resolve(.surface(.dew_point_2m))
             else {
                 return nil
             }
@@ -1573,7 +1626,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
         case .air_density_2m:
             guard
-                let temperature = Reader.variableFromString("temperature_2m"),
+                let temperature = reader.resolve(.surface(.temperature_2m)),
                 let relhum = getDeriverMap(variable: .relative_humidity_2m),
                 let pressure = getDeriverMap(variable: .surface_pressure)
             else {
@@ -1587,8 +1640,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             return getDeriverMap(variable: .dew_point_2m)
         case .dew_point_2m:
             guard
-                let temperature = Reader.variableFromString("temperature_2m"),
-                let rh = Reader.variableFromString("relative_humidity_2m")
+                let temperature = reader.resolve(.surface(.temperature_2m)),
+                let rh = reader.resolve(.surface(.relative_humidity_2m))
             else {
                 return nil
             }
@@ -1598,7 +1651,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
         case .vapour_pressure_deficit, .vapor_pressure_deficit:
             guard
-                let temperature = Reader.variableFromString("temperature_2m"),
+                let temperature = reader.resolve(.surface(.temperature_2m)),
                 let dewpoint = self.getDeriverMap(variable: .dew_point_2m)
             else {
                 return nil
@@ -1607,7 +1660,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 return DataAndUnit(zip(temperature.data, dewpoint.data).map(Meteorology.vaporPressureDeficit), .kilopascal)
             }
         case .evapotranspiration:
-            guard let latent = Reader.variableFromString("latent_heat_flux") else {
+            guard let latent = reader.resolve(.surface(.latent_heat_flux)) else {
                 return nil
             }
             return .one(.raw(latent)) { latent, time in
@@ -1617,7 +1670,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         case .et0_fao_evapotranspiration:
             guard
                 let wind = getDeriverMap(variable: .wind_speed_10m),
-                let temp = Reader.variableFromString("temperature_2m"),
+                let temp = reader.resolve(.surface(.temperature_2m)),
                 let dew = getDeriverMap(variable: .dew_point_2m),
                 let radiation = getDeriverMap(variable: .shortwave_radiation)
             else {
@@ -1645,8 +1698,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         case .shortwave_radiation_spread:
             // DWD ICON models store direct_radiation and diffuse_radiation
             guard
-                let direct = Reader.variableFromString("direct_radiation_spread"),
-                let diffuse = Reader.variableFromString("diffuse_radiation_spread")
+                let direct = reader.resolve(.surface(.direct_radiation_spread)),
+                let diffuse = reader.resolve(.surface(.diffuse_radiation_spread))
             else {
                 return nil
             }
@@ -1658,7 +1711,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             guard let swrad = shortwaveRadiationInput() else {
                 return nil
             }
-            if let direct = Reader.variableFromString("direct_radiation") {
+            if let direct = reader.resolve(.surface(.direct_radiation)) {
                 return .two(swrad, .raw(direct)) { swrad, direct, _ in
                     return DataAndUnit(zip(swrad.data, direct.data).map(Zensun.radiationResidual), swrad.unit)
                 }
@@ -1671,7 +1724,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             guard let swrad = shortwaveRadiationInput() else {
                 return nil
             }
-            if let diffuse = Reader.variableFromString("diffuse_radiation") {
+            if let diffuse = reader.resolve(.surface(.diffuse_radiation)) {
                 return .two(swrad, .raw(diffuse)) { swrad, diffuse, _ in
                     return DataAndUnit(zip(swrad.data, diffuse.data).map(Zensun.radiationResidual), swrad.unit)
                 }
@@ -1691,8 +1744,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
         case .surface_pressure:
             guard
-                let temperature = Reader.variableFromString("temperature_2m"),
-                let pressure = Reader.variableFromString("pressure_msl")
+                let temperature = reader.resolve(.surface(.temperature_2m)),
+                let pressure = reader.resolve(.surface(.pressure_msl))
             else {
                 return nil
             }
@@ -1702,9 +1755,9 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         case .cloudcover:
             return getDeriverMap(variable: .cloud_cover)
         case .cloud_cover:
-            guard let low = Reader.variableFromString("cloud_cover_low"),
-                  let mid = Reader.variableFromString("cloud_cover_mid"),
-                  let high = Reader.variableFromString("cloud_cover_high") else { return nil }
+            guard let low = reader.resolve(.surface(.cloud_cover_low)),
+                  let mid = reader.resolve(.surface(.cloud_cover_mid)),
+                  let high = reader.resolve(.surface(.cloud_cover_high)) else { return nil }
             return .three(.raw(low), .raw(mid), .raw(high)) { low, mid, high, _ in
                 DataAndUnit(Meteorology.cloudCoverTotal(low: low.data, mid: mid.data, high: high.data), .percentage)
             }
@@ -1756,8 +1809,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 return DataAndUnit(dni, .wattPerSquareMetre)
             }
         case .snowfall_water_equivalent:
-            if let snowline = Reader.variableFromString("snowfall_height"),
-               let precip = Reader.variableFromString("precipitation") {
+            if let snowline = reader.resolve(.surface(.snowfall_height)),
+               let precip = reader.resolve(.surface(.precipitation)) {
                 return .two(.raw(snowline), .raw(precip)) { snowline, precip, _ in
                     let snowWater = zip(snowline.data, precip.data).map {
                         guard $0.isFinite, $1.isFinite else {
@@ -1769,8 +1822,8 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 }
             }
             // If no snowfall water is available, use precipitation and temperature below 0°C
-            if let t2m = Reader.variableFromString("temperature_2m"),
-               let precip = Reader.variableFromString("precipitation") {
+            if let t2m = reader.resolve(.surface(.temperature_2m)),
+               let precip = reader.resolve(.surface(.precipitation)) {
                 return .two(.raw(precip), .raw(t2m)) { precip, t2m, _ in
                     let snowWater = zip(t2m.data, precip.data).map({ $1 * ($0 >= 0 ? 0 : 1) })
                     return DataAndUnit(snowWater, precip.unit)
@@ -1780,7 +1833,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
         case .rain:
             guard
                 let snowwater = getDeriverMap(variable: .snowfall_water_equivalent),
-                let precip = Reader.variableFromString("precipitation")
+                let precip = reader.resolve(.surface(.precipitation))
             else {
                 return nil
             }
@@ -1802,7 +1855,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
         case .showers:
             guard
-                let precip = Reader.variableFromString("precipitation"),
+                let precip = reader.resolve(.surface(.precipitation)),
                 let rain = getDeriverMap(variable: .rain),
                 let snowwater = getDeriverMap(variable: .snowfall_water_equivalent)
             else {
@@ -1818,7 +1871,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             guard
                 let cloudCover = getDeriverMap(variable: .cloud_cover),
                 let snowfall = getDeriverMap(variable: .snowfall),
-                let precipitation = Reader.variableFromString("precipitation")
+                let precipitation = reader.resolve(.surface(.precipitation))
             else {
                 return nil
             }
@@ -1827,13 +1880,13 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 precipitation: precipitation,
                 convectivePrecipitation: weatherCodeConvectivePrecipitationInput(),
                 snowfallCentimeters: .mapped(snowfall),
-                gusts: Reader.variableFromString("wind_gusts_10m"),
-                cape: Reader.variableFromString("cape"),
-                liftedIndex: Reader.variableFromString("lifted_index"),
-                convectiveInhibition: Reader.variableFromString("convective_inhibition"),
-                boundaryLayerHeight: Reader.variableFromString("boundary_layer_height"),
-                visibilityMeters: Reader.variableFromString("visibility"),
-                categoricalFreezingRain: Reader.variableFromString("categorical_freezing_rain")
+                gusts: reader.resolve(.surface(.wind_gusts_10m)),
+                cape: reader.resolve(.surface(.cape)),
+                liftedIndex: reader.resolve(.surface(.lifted_index)),
+                convectiveInhibition: reader.resolve(.surface(.convective_inhibition)),
+                boundaryLayerHeight: reader.resolve(.surface(.boundary_layer_height)),
+                visibilityMeters: reader.resolve(.surface(.visibility)),
+                categoricalFreezingRain: reader.resolve(.surface(.categorical_freezing_rain))
             )
         case .shortwave_radiation_instant, .shortwave_radiation_clear_sky_instant:
             let input: ForecastSurfaceVariable = variable == .shortwave_radiation_instant ? .shortwave_radiation : .shortwave_radiation_clear_sky
@@ -1868,7 +1921,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
         case .wet_bulb_temperature_2m:
             guard
-                let temperature = Reader.variableFromString("temperature_2m"),
+                let temperature = reader.resolve(.surface(.temperature_2m)),
                 let rh = self.getDeriverMap(variable: .relativehumidity_2m)
             else {
                 return nil
@@ -1878,14 +1931,14 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
 
             }
         case .temperature_80m:
-            return .direct(Reader.variableFromString("temperature_100m"))
+            return .direct(reader.resolve(.surface(.temperature_100m)))
         case .temperature_120m:
             return
-                .direct(Reader.variableFromString("temperature_150m")) ??
-                .direct(Reader.variableFromString("temperature_100m"))
+                .direct(reader.resolve(.surface(.temperature_150m))) ??
+                .direct(reader.resolve(.surface(.temperature_100m)))
         case .temperature_180m:
-            return .direct(Reader.variableFromString("temperature_200m")) ??
-                .direct(Reader.variableFromString("temperature_150m"))
+            return .direct(reader.resolve(.surface(.temperature_200m))) ??
+                .direct(reader.resolve(.surface(.temperature_150m)))
         case .global_tilted_irradiance, .global_tilted_irradiance_instant:
             let instant = variable == .global_tilted_irradiance_instant
             // A horizontal panel receives the shortwave total even if a component is missing.
@@ -1908,13 +1961,13 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             return getDeriverMap(variable: .freezing_level_height)
             
         case .ocean_current_velocity:
-            return .windSpeed(u: Reader.variableFromString("ocean_u_current"), v: Reader.variableFromString("ocean_v_current"))
+            return .windSpeed(u: reader.resolve(.surface(.ocean_u_current)), v: reader.resolve(.surface(.ocean_v_current)))
         case .ocean_current_direction:
-            return .oceanCurrentDirection(u: Reader.variableFromString("ocean_u_current"), v: Reader.variableFromString("ocean_v_current"))
+            return .oceanCurrentDirection(u: reader.resolve(.surface(.ocean_u_current)), v: reader.resolve(.surface(.ocean_v_current)))
             
         case .soil_temperature_0_to_10cm:
             if compatibility.aliasesSoilTemperature0To10cmTo0To7cm {
-                return .direct(Reader.variableFromString("soil_temperature_0_to_7cm"))
+                return .direct(reader.resolve(.surface(.soil_temperature_0_to_7cm)))
             }
             return soilLayerAverage([.soil_temperature_0cm, .soil_temperature_1cm, .soil_temperature_4cm, .soil_temperature_10cm], weights: [0.05, 0.2, 0.45, 0.3])
         case .soil_temperature_10_to_40cm:
@@ -1933,35 +1986,35 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             return soilLayerAverage([.soil_moisture_100cm, .soil_moisture_160cm, .soil_moisture_300cm], weights: [0.3, 9.0 / 14, 2.0 / 35])
 
         case .skin_temperature:
-            return .direct(Reader.variableFromString("surface_temperature")) ?? .direct(Reader.variableFromString("soil_temperature_0cm"))
+            return .direct(reader.resolve(.surface(.surface_temperature))) ?? .direct(reader.resolve(.surface(.soil_temperature_0cm)))
         case .soil_temperature_0cm:
             guard compatibility.allowsSoilDepthCompatibilityAliases else { return nil }
-            return .direct(Reader.variableFromString(ForecastSurfaceVariable.skin_temperature.rawValue)) ?? .direct(Reader.variableFromString(ForecastSurfaceVariable.surface_temperature.rawValue))
+            return .direct(reader.resolve(.surface(.skin_temperature))) ?? .direct(reader.resolve(.surface(.surface_temperature)))
         case .soil_temperature_6cm:
             guard compatibility.allowsSoilDepthCompatibilityAliases else { return nil }
-            return .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_temperature_0_to_7cm.rawValue)) ?? .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_temperature_0_to_10cm.rawValue))
+            return .direct(reader.resolve(.surface(.soil_temperature_0_to_7cm))) ?? .direct(reader.resolve(.surface(.soil_temperature_0_to_10cm)))
         case .soil_temperature_18cm:
             guard compatibility.allowsSoilDepthCompatibilityAliases else { return nil }
-            return .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_temperature_7_to_28cm.rawValue)) ?? .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_temperature_10_to_40cm.rawValue))
+            return .direct(reader.resolve(.surface(.soil_temperature_7_to_28cm))) ?? .direct(reader.resolve(.surface(.soil_temperature_10_to_40cm)))
         case .soil_temperature_54cm:
             guard compatibility.allowsSoilDepthCompatibilityAliases else { return nil }
-            return .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_temperature_28_to_100cm.rawValue)) ?? .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_temperature_40_to_100cm.rawValue))
+            return .direct(reader.resolve(.surface(.soil_temperature_28_to_100cm))) ?? .direct(reader.resolve(.surface(.soil_temperature_40_to_100cm)))
             
         case .soil_moisture_0_to_1cm:
             guard compatibility.allowsSoilDepthCompatibilityAliases else { return nil }
-            return .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_moisture_0_to_7cm.rawValue)) ?? .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_moisture_0_to_10cm.rawValue))
+            return .direct(reader.resolve(.surface(.soil_moisture_0_to_7cm))) ?? .direct(reader.resolve(.surface(.soil_moisture_0_to_10cm)))
         case .soil_moisture_1_to_3cm:
             guard compatibility.allowsSoilDepthCompatibilityAliases else { return nil }
-            return .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_moisture_0_to_7cm.rawValue)) ?? .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_moisture_0_to_10cm.rawValue))
+            return .direct(reader.resolve(.surface(.soil_moisture_0_to_7cm))) ?? .direct(reader.resolve(.surface(.soil_moisture_0_to_10cm)))
         case .soil_moisture_3_to_9cm:
             guard compatibility.allowsSoilDepthCompatibilityAliases else { return nil }
-            return .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_moisture_0_to_7cm.rawValue)) ?? .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_moisture_0_to_10cm.rawValue))
+            return .direct(reader.resolve(.surface(.soil_moisture_0_to_7cm))) ?? .direct(reader.resolve(.surface(.soil_moisture_0_to_10cm)))
         case .soil_moisture_9_to_27cm:
             guard compatibility.allowsSoilDepthCompatibilityAliases else { return nil }
-            return .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_moisture_7_to_28cm.rawValue)) ?? .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_moisture_10_to_40cm.rawValue))
+            return .direct(reader.resolve(.surface(.soil_moisture_7_to_28cm))) ?? .direct(reader.resolve(.surface(.soil_moisture_10_to_40cm)))
         case .soil_moisture_27_to_81cm:
             guard compatibility.allowsSoilDepthCompatibilityAliases else { return nil }
-            return .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_moisture_28_to_100cm.rawValue)) ?? .direct(Reader.variableFromString(ForecastSurfaceVariable.soil_moisture_40_to_100cm.rawValue))
+            return .direct(reader.resolve(.surface(.soil_moisture_28_to_100cm))) ?? .direct(reader.resolve(.surface(.soil_moisture_40_to_100cm)))
             
         case .soil_moisture_0_to_100cm:
             guard
@@ -1993,9 +2046,9 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
             }
         case .leaf_wetness_probability:
             guard
-                let temperature = Reader.variableFromString("temperature_2m"),
+                let temperature = reader.resolve(.surface(.temperature_2m)),
                 let dewpoint = self.getDeriverMap(variable: .dewpoint_2m),
-                let precipitation = Reader.variableFromString("precipitation")
+                let precipitation = reader.resolve(.surface(.precipitation))
             else {
                 return nil
             }
@@ -2006,7 +2059,7 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
                 }), .percentage)
             }
         case .growing_degree_days_base_0_limit_50:
-            guard let temperature = Reader.variableFromString("temperature_2m") else { return nil }
+            guard let temperature = reader.resolve(.surface(.temperature_2m)) else { return nil }
             return .one(.raw(temperature)) { temperature, time in
                 let fractionOfDay = Float(time.dtSeconds) / 86400
                 return DataAndUnit(temperature.data.map { max(min($0, 50), 0) * fractionOfDay }, .gddCelsius)
@@ -2015,16 +2068,23 @@ struct VariableHourlyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProto
              .soil_moisture_index_28_to_100cm, .soil_moisture_index_100_to_255cm,
              .soil_moisture_index_0_to_100cm:
             guard compatibility.supportsEra5SoilMoistureIndices else { return nil }
-            let moistureName = variable.rawValue.replacingOccurrences(of: "soil_moisture_index_", with: "soil_moisture_")
-            guard let moistureVariable = ForecastSurfaceVariable(rawValue: moistureName),
-                  let moisture = getDeriverMap(variable: moistureVariable) else { return nil }
+            let moistureVariable: ForecastSurfaceVariable
+            switch variable {
+            case .soil_moisture_index_0_to_7cm: moistureVariable = .soil_moisture_0_to_7cm
+            case .soil_moisture_index_7_to_28cm: moistureVariable = .soil_moisture_7_to_28cm
+            case .soil_moisture_index_28_to_100cm: moistureVariable = .soil_moisture_28_to_100cm
+            case .soil_moisture_index_100_to_255cm: moistureVariable = .soil_moisture_100_to_255cm
+            case .soil_moisture_index_0_to_100cm: moistureVariable = .soil_moisture_0_to_100cm
+            default: return nil
+            }
+            guard let moisture = getDeriverMap(variable: moistureVariable) else { return nil }
             return .soilMoistureIndex(.mapped(moisture))
         case .snow_depth_water_equivalent:
             // snow depth in metre
             // water equivalent in millimetre, density in kg/m3
             guard
-                let depth = Reader.variableFromString("snow_depth"),
-                let density = Reader.variableFromString("snow_density")
+                let depth = reader.resolve(.surface(.snow_depth)),
+                let density = reader.resolve(.surface(.snow_density))
             else {
                 return nil
             }

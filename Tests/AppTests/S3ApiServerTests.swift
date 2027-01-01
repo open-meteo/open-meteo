@@ -447,7 +447,7 @@ struct LocalFileFallbackTests {
         #expect(latest?.variables == ["temperature_2m"])
         let meta = try await fs.get(file: FullRunMetaFile.run(.dwd_icon_d2_native, timestamp))
         #expect(meta?.temporal_resolution_seconds == 3600)
-        let values = try await fs.withRun(domain: .dwd_icon_d2_native, run: timestamp.toIsoDateTime(), variable: "temperature_2m") {
+        let values = try await fs.withRun(domain: .dwd_icon_d2_native, run: timestamp.toIsoDateTime(), variable: .surface(.temperature_2m)) {
             try await $0.reader.read()
         }
         #expect(values == [1, 2, 3, 4])
@@ -504,14 +504,14 @@ struct LocalFileFallbackTests {
             }
             let latest = try await fs.get(file: FullRunMetaFile.latest(.dwd_icon))
             #expect(latest?.variables == ["temperature_2m"])
-            let runValues = try await fs.withRun(domain: .dwd_icon, run: Timestamp(2026, 8, 30, 12).toIsoDateTime(), variable: "temperature_2m") {
+            let runValues = try await fs.withRun(domain: .dwd_icon, run: Timestamp(2026, 8, 30, 12).toIsoDateTime(), variable: .surface(.temperature_2m)) {
                 try await $0.reader.read()
             }
             #expect(runValues == [1, 2, 3, 4])
             let splitter = OmFileSplitter(domain: .dwd_icon, nMembers: 1, nx: 1, ny: 1, nTimePerFile: 4, masterTimeRange: nil)
             let time = TimerangeDt(start: Timestamp(7200), nTime: 6, dtSeconds: 3600).toSettings()
             let temperature = IconSurfaceVariable.temperature_2m
-            try await splitter.willNeed(variable: "temperature_2m", location: 0..<1, level: 0, time: time, fileSystem: fs)
+            try await splitter.willNeed(variable: .surface(.temperature_2m), location: 0..<1, level: 0, time: time, fileSystem: fs)
             let values = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: time, fileSystem: fs)
             #expect(values == [3, 4, 1, 2, 3, 4])
             let beforeEpoch = TimerangeDt(start: Timestamp(-7200), nTime: 4, dtSeconds: 3600).toSettings()
@@ -572,12 +572,12 @@ struct LocalFileFallbackTests {
         let splitter = OmFileSplitter(domain: .dwd_icon, nMembers: 1, nx: 1, ny: 1, nTimePerFile: 4, masterTimeRange: nil)
         let time = TimerangeDt(start: Timestamp(3600), nTime: 3, dtSeconds: 3600).toSettings()
         let temperature = IconSurfaceVariable.temperature_2m
-        try await splitter.willNeed(variable: "temperature_2m", location: 0..<1, level: 0, time: time, fileSystem: fs)
+        try await splitter.willNeed(variable: .surface(.temperature_2m), location: 0..<1, level: 0, time: time, fileSystem: fs)
         let values = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: time, fileSystem: fs)
         #expect(values == [2, 3, 4])
         // S3 is unavailable, but the local forecast ends at timestep 12.
         let tail = TimerangeDt(start: Timestamp(10 * 3600), nTime: 4, dtSeconds: 3600).toSettings()
-        try await splitter.willNeed(variable: "temperature_2m", location: 0..<1, level: 0, time: tail, fileSystem: fs)
+        try await splitter.willNeed(variable: .surface(.temperature_2m), location: 0..<1, level: 0, time: tail, fileSystem: fs)
         let forecast = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: tail, fileSystem: fs)
         #expect(forecast.prefix(2) == [3, 4])
         #expect(forecast.suffix(2).allSatisfy { $0.isNaN })
@@ -587,7 +587,7 @@ struct LocalFileFallbackTests {
         // A hole inside the known range also needs a successful listing.
         let gap = TimerangeDt(start: Timestamp(0), nTime: 12, dtSeconds: 3600).toSettings()
         await #expect(throws: S3ServerHealthError.allEndpointsUnavailable) {
-            try await splitter.willNeed(variable: "temperature_2m", location: 0..<1, level: 0, time: gap, fileSystem: fs)
+            try await splitter.willNeed(variable: .surface(.temperature_2m), location: 0..<1, level: 0, time: gap, fileSystem: fs)
         }
         let missing = TimerangeDt(start: Timestamp(-3600 * 4), nTime: 8, dtSeconds: 3600).toSettings()
         await #expect(throws: S3ServerHealthError.allEndpointsUnavailable) {
@@ -612,7 +612,7 @@ struct LocalFileFallbackTests {
         let time = TimerangeDt(start: Timestamp(0), nTime: 5, dtSeconds: 3600).toSettings(ensembleMember: 2, previousDay: 1)
         let temperature = IconSurfaceVariable.temperature_2m
 
-        try await splitter.willNeed(variable: "temperature_2m", location: 0..<1, level: 0, time: time, fileSystem: fs)
+        try await splitter.willNeed(variable: .surface(.temperature_2m), location: 0..<1, level: 0, time: time, fileSystem: fs)
         let initial = try await splitter.read(variable: temperature, location: 0..<1, level: 0, time: time, fileSystem: fs)
         #expect(initial.prefix(4) == [1, 2, 3, 4])
         #expect(initial[4].isNaN)

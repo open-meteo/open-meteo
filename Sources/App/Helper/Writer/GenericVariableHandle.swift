@@ -9,13 +9,13 @@ import OmFileIO
 /// Downloaders return FileHandles to keep files open while downloading
 /// If another download starts and would overlap, this still keeps the old file open
 struct GenericVariableHandle: Sendable {
-    let variable: any GenericVariable
+    let variable: WeatherField
     let time: TimerangeDt
     let member: Int
     let reader: OmFileReaderArray<MmapFile, Float>
     let domain: any GenericDomain
 
-    public init(variable: any GenericVariable, time: Timestamp, member: Int, fn: FileHandle, domain: any GenericDomain) async throws {
+    public init(variable: some WeatherFieldProviding, time: Timestamp, member: Int, fn: FileHandle, domain: any GenericDomain) async throws {
         self.reader = try await OmFileReader(fn: try MmapFile(fn: fn)).expectArray(of: Float.self)
         let dimensions = reader.getDimensions()
         let nt = dimensions.count == 3 ? Int(dimensions[2]) : 1
@@ -23,13 +23,13 @@ struct GenericVariableHandle: Sendable {
             fatalError("Dimensions do not match \(dimensions). Ny \(domain.grid.ny), Nx \(domain.grid.nx)")
         }
         self.time = TimerangeDt(start: time, nTime: nt, dtSeconds: domain.dtSeconds)
-        self.variable = variable
+        self.variable = variable.weatherField
         self.member = member
         self.domain = domain
     }
     
-    public init(variable: any GenericVariable, time: TimerangeDt, member: Int, reader: OmFileReaderArray<MmapFile, Float>, domain: any GenericDomain) {
-        self.variable = variable
+    public init(variable: some WeatherFieldProviding, time: TimerangeDt, member: Int, reader: OmFileReaderArray<MmapFile, Float>, domain: any GenericDomain) {
+        self.variable = variable.weatherField
         self.time = time
         self.member = member
         self.reader = reader
@@ -168,14 +168,15 @@ struct GenericVariableHandle: Sendable {
 
         let multipartUploadQueues = uploadQueues.map { $0.startMultiPartUploads() }
         do {
-            try await fullRunHandles.groupedPreservedOrder(by: \.variable.omFileName.file).foreachConcurrent(nConcurrent: concurrent) { (_, handles) in
+            try await fullRunHandles.groupedPreservedOrder(by: \.variable.storageKey).foreachConcurrent(nConcurrent: concurrent) { (_, handles) in
                 let variable = handles[0].variable
+                let metadata = variable.metadata(for: domain.domainRegistry)
                 let nMembers = (handles.max(by: { $0.member < $1.member })?.member ?? 0) + 1
                 let nMembersStr = nMembers > 1 ? " (\(nMembers) nMembers)" : ""
                 let time: [Timestamp] = handles.flatMap({Array($0.time)}).uniqued().sorted()
                 let nTime = time.count
 
-                let progress = TransferAmountTracker(logger: logger, totalSize: nx * ny * nTime * nMembers * MemoryLayout<Float>.size, name: "Convert \(variable.rawValue)\(nMembersStr) \(nTime) timesteps")
+                let progress = TransferAmountTracker(logger: logger, totalSize: nx * ny * nTime * nMembers * MemoryLayout<Float>.size, name: "Convert \(variable.omFileName.file)\(nMembersStr) \(nTime) timesteps")
 
                 let file = OmFileType.run(domain: domain.domainRegistry, variable: variable.omFileName.file, run: run.toIsoDateTime())
                 try file.createDirectory()
@@ -199,8 +200,8 @@ struct GenericVariableHandle: Sendable {
                     type: Float.self,
                     dimensions: dimensions.map(UInt64.init),
                     chunkDimensions: chunks.map(UInt64.init),
-                    compression: compression ?? variable.omCompression,
-                    scale_factor: variable.scalefactor,
+                    compression: compression ?? metadata.omCompression,
+                    scale_factor: metadata.scalefactor,
                     add_offset: 0
                 )
 
@@ -245,7 +246,7 @@ struct GenericVariableHandle: Sendable {
                 let coordinates = try writeFile.write(value: coordinatesString, name: "coordinates", children: [])
                 let runTime: OmOffsetSize? = try writeFile.write(value: run.timeIntervalSince1970, name: "forecast_reference_time", children: [])
                 let crs = try writeFile.write(value: domain.grid.crsWkt2, name: "crs_wkt", children: [])
-                let unit = try writeFile.write(value: variable.unit.abbreviation, name: "unit", children: [])
+                let unit = try writeFile.write(value: metadata.unit.abbreviation, name: "unit", children: [])
 
                 let validTimeArray = try writeFile.writeArray(
                     data: time.map { $0.timeIntervalSince1970 },
@@ -287,7 +288,7 @@ struct GenericVariableHandle: Sendable {
         var statisticsHandles = [Self]()
         let groups = handles
             .filter { !onlyGeneratePreviousDays || $0.variable.storePreviousForecast }
-            .groupedPreservedOrder(by: { $0.variable.omFileName.file })
+            .groupedPreservedOrder(by: \.variable.storageKey)
         for try await outputs in groups.mapStream(nConcurrent: concurrent, body: { group in
             try await convertSerial3D(logger: logger, domain: domain, createNetcdf: createNetcdf, run: run, handles: group.values, spatialConcurrent: spatialConcurrent, onlyGeneratePreviousDays: onlyGeneratePreviousDays, compression: compression, multipartUploadQueues: multipartUploadQueues, ensembleMeanDomain: ensembleMeanDomain, precipitationProbability: precipitationProbability)
         }) {
@@ -310,9 +311,9 @@ struct GenericVariableHandle: Sendable {
         let domain = first.domain
         let grid = domain.grid
         let variable = first.variable
-        let scalefactor = variable.scalefactor
+        let scalefactor = variable.metadata(for: domain.domainRegistry).scalefactor
         let ncFile = try NetCDF.create(path: path, overwriteExisting: true)
-        try ncFile.setAttribute("TITLE", "\(domain) \(variable)")
+        try ncFile.setAttribute("TITLE", "\(domain) \(variable.omFileName.file)")
         var ncVariable = try ncFile.createVariable(name: "data", type: type, dimensions: [
             try ncFile.createDimension(name: "time", length: time.count),
             try ncFile.createDimension(name: "member", length: nMembers),
@@ -349,7 +350,7 @@ struct GenericVariableHandle: Sendable {
         // let nLocations = grid.count
         let dtSeconds = domain.dtSeconds
 
-        for (_, handles) in handles.groupedPreservedOrder(by: { "\($0.variable.omFileName.file)" }) {
+        for (_, handles) in handles.groupedPreservedOrder(by: \.variable.storageKey) {
             guard let timeMin = handles.min(by: { $0.time.range.lowerBound < $1.time.range.lowerBound })?.time.range.lowerBound else {
                 logger.warning("No data to convert")
                 return statisticsHandles
@@ -365,13 +366,14 @@ struct GenericVariableHandle: Sendable {
             let time = TimerangeDt(range: startTime..<timeMax, dtSeconds: dtSeconds)
 
             let variable = handles[0].variable
+            let metadata = variable.metadata(for: domain.domainRegistry)
             /// Number of members in the current download. Might be lower than the actual domain member count. E.g. MeteoSwiss sometimes includes fewer members
             let nMembersInVariables = (handles.max(by: { $0.member < $1.member })?.member ?? 0) + 1
             /// nMembers might be set to 1 for variables like precipitation probability. Otherwise use `countEnsembleMember`
             let nMembers = nMembersInVariables == 1 ? 1 : domain.countEnsembleMember
             let nMembersStr = nMembers > 1 ? " (\(nMembers) nMembers)" : ""
 
-            let storePreviousForecast = variable.storePreviousForecast && nMembers <= 1
+            let storePreviousForecast = metadata.storePreviousForecast && nMembers <= 1
             if onlyGeneratePreviousDays && !storePreviousForecast {
                 // No need to generate previous day forecast
                 continue
@@ -387,31 +389,31 @@ struct GenericVariableHandle: Sendable {
             )
             // let nLocationsPerChunk = om.nLocationsPerChunk
 
-            let effectiveCompression = compression ?? variable.omCompression
+            let effectiveCompression = compression ?? metadata.omCompression
 
             // Create netcdf file for debugging
             if createNetcdf && !onlyGeneratePreviousDays {
-                logger.info("Generating NetCDF file for \(variable)")
+                logger.info("Generating NetCDF file for \(variable.omFileName.file)")
                 try FileManager.default.createDirectory(atPath: domain.downloadDirectory, withIntermediateDirectories: true)
                 let path = "\(domain.downloadDirectory)\(variable.omFileName.file).nc"
                 try await writeNetcdf(path: path, handles: handles, time: time, nMembers: nMembers, compression: effectiveCompression)
             }
 
-            let progress = TransferAmountTracker(logger: logger, totalSize: nx * ny * time.count * nMembers * MemoryLayout<Float>.size, name: "Convert \(variable.rawValue)\(nMembersStr) \(time.prettyString())")
+            let progress = TransferAmountTracker(logger: logger, totalSize: nx * ny * time.count * nMembers * MemoryLayout<Float>.size, name: "Convert \(variable.omFileName.file)\(nMembersStr) \(time.prettyString())")
 
             let variableUploadQueues = multipartUploadQueues.filter {
-                !$0.onlyProbabilityTimeSeries || variable.omFileName.file == ProbabilityVariable.precipitation_probability.omFileName.file
+                !$0.onlyProbabilityTimeSeries || variable.storageKey == ProbabilityVariable.precipitation_probability.weatherField.storageKey
             }
 
             let statisticsWriter: OmEnsembleStatisticsWriter?
-            let probabilityDomain: (any GenericDomain)? = precipitationProbability && variable.omFileName.file == "precipitation" ? domain : nil
+            let probabilityDomain: (any GenericDomain)? = precipitationProbability && variable.storageKey == .init(variable: .surface(.precipitation), isSpread: false) ? domain : nil
             if nMembers > 1, !onlyGeneratePreviousDays, ensembleMeanDomain != nil || probabilityDomain != nil {
                 statisticsWriter = try OmEnsembleStatisticsWriter(domain: ensembleMeanDomain, variable: variable, time: time, chunkLocations: om.chunknLocations, probabilityDomain: probabilityDomain)
             } else {
                 statisticsWriter = nil
             }
 
-            try await om.updateFromTimeOrientedStreaming3D(variable: variable.omFileName.file, run: run ?? time.range.lowerBound, time: time, scalefactor: variable.scalefactor, compression: effectiveCompression, onlyGeneratePreviousDays: onlyGeneratePreviousDays, multipartUploadQueues: variableUploadQueues, concurrent: spatialConcurrent, statisticsWriter: statisticsWriter) { yRange, xRange, memberRange in
+            try await om.updateFromTimeOrientedStreaming3D(variable: variable.omFileName.file, run: run ?? time.range.lowerBound, time: time, scalefactor: metadata.scalefactor, compression: effectiveCompression, onlyGeneratePreviousDays: onlyGeneratePreviousDays, multipartUploadQueues: variableUploadQueues, concurrent: spatialConcurrent, statisticsWriter: statisticsWriter) { yRange, xRange, memberRange in
                 let nLoc = yRange.count * xRange.count
                 var data3d = Array3DFastTime(nLocations: nLoc, nLevel: memberRange.count, nTime: time.count)
                 var readTemp = [Float]()
@@ -449,7 +451,7 @@ struct GenericVariableHandle: Sendable {
 
                 // Interpolate all missing values
                 data3d.interpolateInplace(
-                    type: variable.interpolation,
+                    type: metadata.interpolation,
                     time: time,
                     grid: domain.grid,
                     locationRange: locationRange1D

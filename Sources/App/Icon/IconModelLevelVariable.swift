@@ -2,8 +2,16 @@
 struct IconModelLevelVariable: GenericVariable {
     let variable: IconSurfaceVariable
 
+    static func fromWeather(_ key: WeatherVariable) -> Self? {
+        Self(variable: IconSurfaceVariable.fromWeather(key))
+    }
+
     init?(rawValue: String) {
-        guard let variable = IconSurfaceVariable(rawValue: rawValue),
+        self.init(variable: IconSurfaceVariable(rawValue: rawValue))
+    }
+
+    private init?(variable: IconSurfaceVariable?) {
+        guard let variable,
               IconDownloadDomains.icon.getVarAndLevel(variable)?.cat == "model-level" else {
             return nil
         }
@@ -11,10 +19,5 @@ struct IconModelLevelVariable: GenericVariable {
     }
 
     var rawValue: String { variable.rawValue }
-    var omFileName: (file: String, level: Int) { variable.omFileName }
-    var scalefactor: Float { variable.scalefactor }
-    var interpolation: ReaderInterpolation { variable.interpolation }
-    var unit: SiUnit { variable.unit }
-    var isElevationCorrectable: Bool { variable.isElevationCorrectable }
-    var storePreviousForecast: Bool { variable.storePreviousForecast }
+    var weatherField: WeatherField { variable.weatherField }
 }

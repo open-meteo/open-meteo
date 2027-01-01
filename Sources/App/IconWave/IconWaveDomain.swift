@@ -88,22 +88,6 @@ enum IconWaveVariable: String, StringEnumHashable, CaseIterable, GenericVariable
     case swell_wave_peak_period
     case swell_wave_direction
 
-    var storePreviousForecast: Bool {
-        switch self {
-        case .wave_height, .wave_period, .wave_direction:
-            return true
-        default:
-            return false
-        }
-    }
-
-    var isElevationCorrectable: Bool {
-        return false
-    }
-
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
     
     func availableFor(domain: IconWaveDomain) -> Bool {
         // All parameters for GWAM available again since December 2025
@@ -148,103 +132,6 @@ enum IconWaveVariable: String, StringEnumHashable, CaseIterable, GenericVariable
             return "ppts"
         case .swell_wave_direction:
             return "mdts"
-        }
-    }
-
-    /// Si unit
-    var unit: SiUnit {
-        switch self {
-        /*case .windspeed_10m:
-            return .metrePerSecond
-        case .winddirection_10m:
-            return .degreeDirection*/
-        case .wave_height:
-            return .metre
-        case .wave_period:
-            return .seconds
-        case .wave_direction:
-            return .degreeDirection
-        case .wind_wave_height:
-            return .metre
-        case .wind_wave_period:
-            return .seconds
-        case .wind_wave_peak_period:
-            return .seconds
-        case .wind_wave_direction:
-            return .degreeDirection
-        case .swell_wave_height:
-            return .metre
-        case .swell_wave_period:
-            return .seconds
-        case .swell_wave_peak_period:
-            return .seconds
-        case .swell_wave_direction:
-            return .degreeDirection
-        }
-    }
-
-    var scalefactor: Float {
-        let period: Float = 20 // 0.05s resolution
-        let height: Float = 50 // 0.02m resolution
-        let direction: Float = 1
-        switch self {
-        /*case .windspeed_10m:
-            return 36 // 0.1 kmh resolution
-        case .winddirection_10m:
-            return direction*/
-        case .wave_height:
-            return height
-        case .wave_period:
-            return period
-        case .wave_direction:
-            return direction
-        case .wind_wave_height:
-            return height
-        case .wind_wave_period:
-            return period
-        case .wind_wave_peak_period:
-            return period
-        case .wind_wave_direction:
-            return direction
-        case .swell_wave_height:
-            return height
-        case .swell_wave_period:
-            return period
-        case .swell_wave_peak_period:
-            return period
-        case .swell_wave_direction:
-            return direction
-        }
-    }
-
-    var interpolation: ReaderInterpolation {
-        switch self {
-        /*case .windspeed_10m:
-            return .hermite
-        case .winddirection_10m:
-            return .linear*/
-        case .wave_height:
-            return .linear
-        case .wave_period:
-            return .hermite(bounds: 0...Float.infinity)
-        case .wave_direction:
-            return .linearDegrees
-        case .wind_wave_height:
-            return .linear
-        case .wind_wave_period:
-            return .hermite(bounds: 0...Float.infinity)
-        case .wind_wave_peak_period:
-            return .hermite(bounds: 0...Float.infinity)
-        case .wind_wave_direction:
-            return .linearDegrees
-        case .swell_wave_height:
-            return .linear
-        case .swell_wave_period:
-            return .hermite(bounds: 0...Float.infinity)
-        case .swell_wave_peak_period:
-            return .hermite(bounds: 0...Float.infinity)
-        case .swell_wave_direction:
-            return .linearDegrees
         }
     }
 }

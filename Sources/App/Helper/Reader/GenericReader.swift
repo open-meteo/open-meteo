@@ -21,6 +21,8 @@ extension GenericReaderBaseProtocol {
 protocol GenericReaderProtocol: GenericReaderBaseProtocol {
     associatedtype MixingVar: GenericVariableMixable
 
+    func resolve(_ variable: WeatherVariable) -> MixingVar?
+
     func get(variable: MixingVar, time: TimerangeDtAndSettings) async throws -> DataAndUnit
     func prefetchData(variable: MixingVar, time: TimerangeDtAndSettings) async throws
 
@@ -42,16 +44,14 @@ extension GenericReaderOptionalProtocol {
     func releaseCache() {}
 }
 
+extension GenericReaderProtocol where MixingVar: GenericVariable {
+    func resolve(_ variable: WeatherVariable) -> MixingVar? {
+        MixingVar.fromWeather(variable)
+    }
+}
+
 extension GenericReaderProtocol {
     func releaseCache() {}
-
-    /// Try to initialise a given variable from a string
-    static func variableFromString(_ string: String) -> MixingVar? {
-        guard let variable = MixingVar(rawValue: string) else {
-            return nil
-        }
-        return variable
-    }
 }
 
 /**
@@ -118,9 +118,16 @@ enum ReaderStaticVariable {
  Generic reader implementation that resolves a grid point and interpolates data.
  Corrects elevation
  */
-struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericReaderProtocol {
-    /// Reference to the domain object
-    let domain: Domain
+struct GenericReader: GenericReaderProtocol {
+    private let schema: ReaderSchema
+    private let staticDomain: DomainRegistry?
+    let modelDtSeconds: Int
+    var domainRegistry: DomainRegistry { omFileSplitter.domain }
+
+    func resolve(_ variable: WeatherVariable) -> WeatherVariable? {
+        let key = variable.surfaceKey
+        return schema.field(key) != nil ? key : nil
+    }
 
     /// Grid index in data files
     let position: Int
@@ -143,16 +150,14 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     /// Selected and validated at initialization; shared by every read from this reader.
     let run: IsoDateTime?
 
-    var modelDtSeconds: Int {
-        return domain.dtSeconds
-    }
-
     /// Initialise reader to read a single grid-point
     // TODO: Use decoded cached elevations for icon native domains in both initializers 
     // and getStatic(.elevation) to avoid redundant filesystem-cache access and OM reads.
-    public init(domain: Domain, position: Int, modelCoordinates: (latitude: Float, longitude: Float)? = nil, elevation: Float = .nan, options: GenericReaderOptions) async throws {
+    public init<Domain: GenericDomain>(domain: Domain, schema: ReaderSchema, position: Int, modelCoordinates: (latitude: Float, longitude: Float)? = nil, elevation: Float = .nan, options: GenericReaderOptions) async throws {
         try await options.validateRun(domain: domain)
-        self.domain = domain
+        self.schema = schema
+        self.staticDomain = domain.domainRegistryStatic
+        self.modelDtSeconds = domain.dtSeconds
         self.position = position
         if let elevationFile = await domain.getStaticFile(type: .elevation) {
             self.modelElevation = try await domain.grid.readElevation(gridpoint: position, elevationFile: elevationFile)
@@ -169,14 +174,16 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     }
 
     /// Return nil outside the grid. A missing requested run throws during initialization.
-    public init?(domain: Domain, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws {
+    public init?<Domain: GenericDomain>(domain: Domain, schema: ReaderSchema, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws {
         try await options.validateRun(domain: domain)
         // check if coordinates are in domain, otherwise return nil
         let elevationFile = await domain.getStaticFile(type: .elevation)
         guard let gridpoint = try await domain.grid.findPoint(lat: lat, lon: lon, elevation: elevation, elevationFile: elevationFile, mode: mode) else {
             return nil
         }
-        self.domain = domain
+        self.schema = schema
+        self.staticDomain = domain.domainRegistryStatic
+        self.modelDtSeconds = domain.dtSeconds
         self.position = gridpoint.gridpoint
         self.modelElevation = gridpoint.gridElevation
         self.targetElevation = elevation.isNaN ? gridpoint.gridElevation.numeric : elevation
@@ -191,7 +198,7 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     /// earlier on the stored time axis so that e.g. 12:00 lies between the 11:00 and 12:00 means.
     func marineInterpolationTimes(_ time: TimerangeDt) -> (source: TimerangeDt, target: TimerangeDt)? {
         guard omFileSplitter.domain == .meteofrance_currents, !time.range.isEmpty else { return nil }
-        let step = domain.dtSeconds
+        let step = modelDtSeconds
         let target = time.add(-step / 2)
         // Hermite needs one sample before and two after the left bracketing sample.
         let start = target.range.lowerBound.floor(toNearest: step).add(-step)
@@ -202,82 +209,69 @@ struct GenericReader<Domain: GenericDomain, Variable: GenericVariable>: GenericR
     }
 
     /// Prefetch data asynchronously. At the time `read` is called, it might already by in the kernel page cache.
-    func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {
-        guard variable.supportsTimeRange(time.time) else { return }
+    func prefetchData(variable key: WeatherVariable, time: TimerangeDtAndSettings) async throws {
+        guard let field = schema.field(key.surfaceKey) else { return }
+        let interpolation = field.metadata(for: domainRegistry).interpolation
+        guard field.supportsTimeRange(time.time, interpolation: interpolation) else { return }
         let timeRead: TimerangeDt
         if let marine = marineInterpolationTimes(time.time) {
             timeRead = marine.source
-        } else if time.dtSeconds == domain.dtSeconds {
+        } else if time.dtSeconds == modelDtSeconds {
             timeRead = time.time
-        } else if time.dtSeconds > domain.dtSeconds {
-            timeRead = time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: variable.interpolation)
+        } else if time.dtSeconds > modelDtSeconds {
+            timeRead = time.time.forAggregationTo(modelDt: modelDtSeconds, interpolation: interpolation)
         } else {
-            timeRead = time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: variable.interpolation)
+            timeRead = time.time.forInterpolationTo(modelDt: modelDtSeconds, interpolation: interpolation)
         }
 
-        try await omFileSplitter.willNeed(variable: variable.omFileName.file, location: position..<position + 1, level: time.ensembleMemberLevel, time: time.with(time: timeRead), run: run)
+        try await omFileSplitter.willNeed(variable: key.storageKey, location: position..<position + 1, level: time.ensembleMemberLevel, time: time.with(time: timeRead), run: run)
     }
 
-    /// Read
-    private func readRaw(variable: Variable, time: TimerangeDtAndSettings) async throws -> [Float] {
-        return try await omFileSplitter.read(variable: variable, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
+    private func readRaw(key: WeatherVariable, variable: WeatherVariableMetadata, time: TimerangeDtAndSettings) async throws -> [Float] {
+        return try await omFileSplitter.read(variable: key.storageKey, interpolation: variable.interpolation, location: position..<position + 1, level: time.ensembleMemberLevel, time: time, run: run)
     }
     
-    /// Scale and apply elevation correction. Must be done after temporal interpolation to preserve scaling
-    private func scale(data: consuming [Float], isElevationCorrectable: Bool, unit: SiUnit) -> DataAndUnit {
-        if unit == .pascal {
-            return DataAndUnit(data.map({ $0 / 100 }), .hectopascal)
-        }
-
-        if isElevationCorrectable && unit == .celsius && !modelElevation.numeric.isNaN && !targetElevation.isNaN && targetElevation != modelElevation.numeric {
-            for i in data.indices {
-                // correct temperature by 0.65° per 100 m elevation
-                data[i] += (modelElevation.numeric - targetElevation) * 0.0065
-            }
-        }
-        return DataAndUnit(data, unit)
-    }
-
     /// Read data and interpolate if required
-    func readAndInterpolate(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        guard variable.supportsTimeRange(time.time) else {
+    func get(variable key: WeatherVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+        guard let field = schema.field(key.surfaceKey) else {
+            throw ForecastApiError.generic(message: "Unsupported field \(key.rawValue) for \(domainRegistry)")
+        }
+        let variable = field.metadata(for: domainRegistry)
+        guard field.supportsTimeRange(time.time, interpolation: variable.interpolation) else {
             return DataAndUnit(Array(repeating: .nan, count: time.time.count), variable.unit)
         }
         if let marine = marineInterpolationTimes(time.time) {
-            let data = try await readRaw(variable: variable, time: time.with(time: marine.source))
+            let data = try await readRaw(key: key, variable: variable, time: time.with(time: marine.source))
             let instantaneous = data.interpolateHermite(timeOld: marine.source, timeNew: marine.target, scalefactor: variable.scalefactor, bounds: nil)
             return DataAndUnit(instantaneous, variable.unit)
         }
-        if time.dtSeconds == domain.dtSeconds {
-            let data = try await readRaw(variable: variable, time: time)
-            return scale(data: data, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
+        if time.dtSeconds == modelDtSeconds {
+            let data = try await readRaw(key: key, variable: variable, time: time)
+            return variable.scale(data: data, modelElevation: modelElevation.numeric, targetElevation: targetElevation)
         }
         let interpolationType = variable.interpolation
 
-        if time.dtSeconds > domain.dtSeconds {
+        if time.dtSeconds > modelDtSeconds {
             // Aggregate data
-            let timeRead = time.time.forAggregationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
-            let data = try await readRaw(variable: variable, time: time.with(time: timeRead))
+            let timeRead = time.time.forAggregationTo(modelDt: modelDtSeconds, interpolation: interpolationType)
+            let data = try await readRaw(key: key, variable: variable, time: time.with(time: timeRead))
             let aggregated = data.aggregate(type: interpolationType, timeOld: timeRead, timeNew: time.time)
-            return scale(data: aggregated, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
+            return variable.scale(data: aggregated, modelElevation: modelElevation.numeric, targetElevation: targetElevation)
         }
 
         // Interpolate data
-        let timeLow = time.time.forInterpolationTo(modelDt: domain.dtSeconds, interpolation: interpolationType)
-        let data = try await readRaw(variable: variable, time: time.with(time: timeLow))
+        let timeLow = time.time.forInterpolationTo(modelDt: modelDtSeconds, interpolation: interpolationType)
+        let data = try await readRaw(key: key, variable: variable, time: time.with(time: timeLow))
         let interpolated = data.interpolate(type: interpolationType, timeOld: timeLow, timeNew: time.time, latitude: modelLat, longitude: modelLon, scalefactor: variable.scalefactor)
-        return scale(data: interpolated, isElevationCorrectable: variable.isElevationCorrectable, unit: variable.unit)
-    }
-
-    func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
-        return try await readAndInterpolate(variable: variable, time: time)
+        return variable.scale(data: interpolated, modelElevation: modelElevation.numeric, targetElevation: targetElevation)
     }
 
     func getStatic(type: ReaderStaticVariable) async throws -> Float? {
-        guard let file = await domain.getStaticFile(type: type) else {
+        guard let staticDomain,
+              let file = try await OmFileSystemManager.instance.getStaticFile(domain: staticDomain, variable: type) else {
             return nil
         }
-        return try await domain.grid.readFromStaticFile(gridpoint: position, file: file)
+        return try await readStaticValue(position: position, nx: omFileSplitter.nx, file: file.reader)
     }
 }
 

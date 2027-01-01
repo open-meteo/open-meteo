@@ -95,7 +95,7 @@ import OpenMeteoSdk
                 variable.convertUnits(data: &values)
                 var array = Array2D(data: values, nx: 2, ny: 1)
                 let interval = variable.gribStep.interval(minute: hour * 60)
-                let keep = await deaverager.deaccumulateIfRequired(variable: variable.rawValue, member: 0, stepType: interval.type, stepRange: "\(interval.start)-\(hour * 60)", array2d: &array)
+                let keep = await deaverager.deaccumulateIfRequired(variable: variable, member: 0, stepType: interval.type, stepRange: "\(interval.start)-\(hour * 60)", array2d: &array)
                 #expect(keep)
                 #expect(abs(array.data[0] - Float(hour) * 10) < 0.00001)
                 #expect(array.data[1].isNaN)
@@ -156,7 +156,8 @@ import OpenMeteoSdk
     @Test func massDensitySelectsOrganicAerosol() throws {
         let variable = NcepRrfsSurfaceVariable.pm2_5_total_organic_matter
         #expect(variable.unit == .microgramsPerCubicMetre)
-        #expect(variable.scalefactor == HrrrSurfaceVariable.mass_density_8m.scalefactor)
+        #expect(variable.scalefactor == 10)
+        #expect(variable.scalefactor == CamsVariable.pm2_5_total_organic_matter.scalefactor)
         #expect(!variable.skipHour0)
         #expect(ForecastSurfaceVariable(rawValue: variable.rawValue) != nil)
         var values: [Float] = [0, 1e-9, 25e-9, .nan]
@@ -210,20 +211,20 @@ import OpenMeteoSdk
         let model = try #require(MultiDomains(rawValue: "ncep_rrfs_seamless"))
         for include15Min in [false, true] {
             let mapping = try #require(try await model.getDomainAndVariable(include15Min: include15Min))
-            let expected: [(DomainRegistry, any GenericVariable.Type)] = [
-                (.ncep_gefs05, Gefs05Variable.self), (.ncep_gfs025, Gfs025Variable.self),
-                (.ncep_rrfs_conus, NcepRrfsVariable.self),
+            let expected: [(DomainRegistry, ReaderSchema)] = [
+                (.ncep_gefs05, .gefs05), (.ncep_gfs025, .gfs025),
+                (.ncep_rrfs_conus, .ncepRrfs),
                 // Always included for its hourly updates, even without 15-minute output.
-                (.ncep_rrfs_conus_15min, NcepRrfs15MinVariable.self)
+                (.ncep_rrfs_conus_15min, .ncepRrfs15Min)
             ]
             #expect(mapping.primary.count == expected.count)
-            for (source, (domain, variableType)) in zip(mapping.primary, expected) {
+            for (source, (domain, schema)) in zip(mapping.primary, expected) {
                 guard case .domain(let actualDomain, let actualVariable) = source else {
                     Issue.record("Expected a domain source in RRFS seamless mapping")
                     continue
                 }
                 #expect(actualDomain.domainRegistry == domain)
-                #expect(ObjectIdentifier(actualVariable) == ObjectIdentifier(variableType))
+                #expect(actualVariable == schema)
             }
             #expect(mapping.secondary.count == 1)
             guard case .domain(let probability, let probabilityVariable) = try #require(mapping.secondary.first) else {
@@ -231,7 +232,7 @@ import OpenMeteoSdk
                 return
             }
             #expect(probability.domainRegistry == .ncep_rrfs_conus_ensemble)
-            #expect(ObjectIdentifier(probabilityVariable) == ObjectIdentifier(ProbabilityVariable.self))
+            #expect(probabilityVariable == .probability)
             #expect(mapping.gridForBoundingBoxRequests == nil)
         }
         #expect(try await model.genericDomain() == nil)
@@ -240,12 +241,12 @@ import OpenMeteoSdk
     }
 
     @Test func individualForecastMappings() async throws {
-        let expected: [(NcepRrfsDomain, any GenericVariable.Type)] = [
-            (.ncep_rrfs_conus, NcepRrfsVariable.self),
-            (.ncep_rrfs_conus_15min, NcepRrfs15MinVariable.self),
-            (.ncep_rrfs_conus_ensemble, NcepRrfsEnsembleVariable.self)
+        let expected: [(NcepRrfsDomain, ReaderSchema)] = [
+            (.ncep_rrfs_conus, .ncepRrfs),
+            (.ncep_rrfs_conus_15min, .ncepRrfs15Min),
+            (.ncep_rrfs_conus_ensemble, .ncepRrfsEnsemble)
         ]
-        for (domain, variableType) in expected {
+        for (domain, schema) in expected {
             let model = try #require(MultiDomains(rawValue: domain.rawValue))
             for include15Min in [false, true] {
                 let mapping = try #require(try await model.getDomainAndVariable(include15Min: include15Min))
@@ -255,12 +256,12 @@ import OpenMeteoSdk
                     Issue.record("Expected an individual RRFS reader and probability source")
                     return
                 }
-                #expect(ObjectIdentifier(probabilityVariable) == ObjectIdentifier(ProbabilityVariable.self))
+                #expect(probabilityVariable == .probability)
                 #expect(mapping.gridForBoundingBoxRequests?.domainRegistry == domain.domainRegistry)
                 #expect(mapping.requirePrimaryCoverage)
                 #expect(source.domainRegistry == domain.domainRegistry)
                 #expect(probability.domainRegistry == .ncep_rrfs_conus_ensemble)
-                #expect(ObjectIdentifier(variables) == ObjectIdentifier(variableType))
+                #expect(variables == schema)
             }
             #expect(try await model.genericDomain()?.domainRegistry == domain.domainRegistry)
             #expect(model.countEnsembleMember == domain.countEnsembleMember)
@@ -291,7 +292,7 @@ import OpenMeteoSdk
         let handles = try await writer.finalise()
         #expect(handles.count == 1)
         let handle = try #require(handles.first)
-        #expect(handle.variable.rawValue == "precipitation_probability")
+        #expect(handle.variable.variable == .surface(.precipitation_probability))
         #expect(handle.member == 0)
         let probability = try await handle.reader.read(range: [0..<1, 0..<4])
         #expect(probability == [0, 20, 60, 100])
@@ -396,7 +397,7 @@ import OpenMeteoSdk
             return
         }
         #expect(source.domainRegistry == .ncep_rrfs_north_america)
-        #expect(ObjectIdentifier(variables) == ObjectIdentifier(NcepRrfsVariable.self))
+        #expect(variables == .ncepRrfs)
         #expect(try await model.genericDomain()?.domainRegistry == .ncep_rrfs_north_america)
         #expect(model.flatBufferModel == .ncepRrfsNorthAmerica)
     }
@@ -690,7 +691,7 @@ import OpenMeteoSdk
             for hour in [23, 24, 25] {
                 let field = NcepRrfsDownloadVariable(variable: variable, minute: hour * 60)
                 var array = Array2D(data: [Float(hour)], nx: 1, ny: 1)
-                let keep = await deaverager.deaccumulateIfRequired(variable: variable.rawValue, member: 0,
+                let keep = await deaverager.deaccumulateIfRequired(variable: variable, member: 0,
                     stepType: field.interval.type, stepRange: "\(field.interval.start)-\(field.minute)", array2d: &array)
                 #expect(keep)
                 #expect(array.data == [hour == 23 ? 23 : 1])
@@ -710,7 +711,7 @@ import OpenMeteoSdk
                 for member in 0..<2 {
                     let amount = Float(member + 1)
                     var array = Array2D(data: [Float(i + 1) * amount], nx: 1, ny: 1)
-                    let keep = await deaverager.deaccumulateIfRequired(variable: record.variable.rawValue, member: member, stepType: record.interval.type,
+                    let keep = await deaverager.deaccumulateIfRequired(variable: record.variable, member: member, stepType: record.interval.type,
                         stepRange: "\(record.interval.start)-\(record.minute)", array2d: &array)
                     #expect(keep)
                     #expect(array.data == [amount])

@@ -163,58 +163,6 @@ protocol RawRepresentableString {
     var rawValue: String { get }
 }
 
-/// Combines two explicit variable schemas without claiming that either source stores the other's fields.
-enum VariableSchemaUnion<Primary: Sendable, Supplemental: Sendable>: Sendable {
-    case primary(Primary)
-    case supplemental(Supplemental)
-}
-
-extension VariableSchemaUnion: RawRepresentableString
-where Primary: RawRepresentableString, Supplemental: RawRepresentableString {
-    init?(rawValue: String) {
-        if let primary = Primary(rawValue: rawValue) {
-            self = .primary(primary)
-            return
-        }
-        if let supplemental = Supplemental(rawValue: rawValue) {
-            self = .supplemental(supplemental)
-            return
-        }
-        return nil
-    }
-
-    var rawValue: String {
-        switch self {
-        case .primary(let variable): return variable.rawValue
-        case .supplemental(let variable): return variable.rawValue
-        }
-    }
-}
-
-extension VariableSchemaUnion: Hashable, Equatable
-where Primary: Hashable, Supplemental: Hashable {}
-
-extension VariableSchemaUnion: GenericVariable
-where Primary: GenericVariable, Supplemental: GenericVariable {
-    private var variable: any GenericVariable {
-        switch self {
-        case .primary(let variable): return variable
-        case .supplemental(let variable): return variable
-        }
-    }
-
-    var storePreviousForecast: Bool { variable.storePreviousForecast }
-    var omFileName: (file: String, level: Int) { variable.omFileName }
-    var scalefactor: Float { variable.scalefactor }
-    var omCompression: OmCompressionType { variable.omCompression }
-    var interpolation: ReaderInterpolation { variable.interpolation }
-    var unit: SiUnit { variable.unit }
-    var isElevationCorrectable: Bool { variable.isElevationCorrectable }
-}
-
-extension VariableSchemaUnion: GenericVariableMixable
-where Primary: GenericVariableMixable, Supplemental: GenericVariableMixable {}
-
 /// Enum with surface and pressure variable
 enum SurfaceAndPressureVariable<Surface: Sendable, Pressure: Sendable>: Sendable
 {
@@ -248,43 +196,23 @@ extension SurfaceAndPressureVariable: Hashable, Equatable
 where Pressure: Hashable, Surface: Hashable {
 }
 
-extension SurfaceAndPressureVariable: GenericVariable
+extension SurfaceAndPressureVariable: GenericVariable, WeatherFieldProviding
 where Surface: GenericVariable, Pressure: GenericVariable {
-    var asGenericVariable: any GenericVariable {
+    static func fromWeather(_ key: WeatherVariable) -> Self? {
+        switch key {
+        case .pressure, .specificHumidity: return Pressure.fromWeather(key).map(Self.pressure)
+        default: break
+        }
+        return Surface.fromWeather(key.surfaceKey).map(Self.surface)
+    }
+
+    var weatherField: WeatherField {
         switch self {
         case .surface(let surface):
-            return surface
+            return surface.weatherField
         case .pressure(let pressure):
-            return pressure
+            return pressure.weatherField
         }
-    }
-
-    var storePreviousForecast: Bool {
-        asGenericVariable.storePreviousForecast
-    }
-
-    var omFileName: (file: String, level: Int) {
-        asGenericVariable.omFileName
-    }
-
-    var scalefactor: Float {
-        asGenericVariable.scalefactor
-    }
-
-    var omCompression: OmCompressionType {
-        asGenericVariable.omCompression
-    }
-
-    var interpolation: ReaderInterpolation {
-        asGenericVariable.interpolation
-    }
-
-    var unit: SiUnit {
-        asGenericVariable.unit
-    }
-
-    var isElevationCorrectable: Bool {
-        asGenericVariable.isElevationCorrectable
     }
 }
 
@@ -354,47 +282,28 @@ extension SurfacePressureAndHeightVariable: Hashable, Equatable
 where Pressure: Hashable, Surface: Hashable, Height: Hashable {
 }
 
-extension SurfacePressureAndHeightVariable: GenericVariable
+extension SurfacePressureAndHeightVariable: GenericVariable, WeatherFieldProviding
 where
     Surface: GenericVariable, Pressure: GenericVariable, Height: GenericVariable
 {
-    var asGenericVariable: any GenericVariable {
+    static func fromWeather(_ key: WeatherVariable) -> Self? {
+        switch key {
+        case .pressure, .specificHumidity: return Pressure.fromWeather(key).map(Self.pressure)
+        default: break
+        }
+        if let surface = Surface.fromWeather(key.surfaceKey) { return .surface(surface) }
+        return Height.fromWeather(key.heightKey).map(Self.height)
+    }
+
+    var weatherField: WeatherField {
         switch self {
         case .surface(let surface):
-            return surface
+            return surface.weatherField
         case .pressure(let pressure):
-            return pressure
+            return pressure.weatherField
         case .height(let height):
-            return height
+            return height.weatherField
         }
-    }
-
-    var storePreviousForecast: Bool {
-        asGenericVariable.storePreviousForecast
-    }
-
-    var omFileName: (file: String, level: Int) {
-        asGenericVariable.omFileName
-    }
-
-    var scalefactor: Float {
-        asGenericVariable.scalefactor
-    }
-
-    var omCompression: OmCompressionType {
-        asGenericVariable.omCompression
-    }
-
-    var interpolation: ReaderInterpolation {
-        asGenericVariable.interpolation
-    }
-
-    var unit: SiUnit {
-        asGenericVariable.unit
-    }
-
-    var isElevationCorrectable: Bool {
-        asGenericVariable.isElevationCorrectable
     }
 }
 
@@ -480,38 +389,15 @@ struct VariableOrSpread<Variable: RawRepresentableString & Sendable>:
 
 }
 
-extension VariableOrSpread: GenericVariable where Variable: GenericVariable {
-    var omFileName: (file: String, level: Int) {
-        return (
-            isSpread
-                ? "\(variable.omFileName.file)_spread"
-                : variable.omFileName.file, variable.omFileName.level
-        )
+extension VariableOrSpread: GenericVariable, WeatherFieldProviding where Variable: GenericVariable {
+    static func fromWeather(_ key: WeatherVariable) -> Self? {
+        let base = key.spreadBase
+        guard let variable = Variable.fromWeather(base ?? key) else { return nil }
+        return Self(variable: variable, isSpread: base != nil)
     }
 
-    var scalefactor: Float {
-        return variable.scalefactor
-    }
-
-    var omCompression: OmCompressionType {
-        return variable.omCompression
-    }
-
-    var interpolation: ReaderInterpolation {
-        return variable.interpolation
-    }
-
-    var unit: SiUnit {
-        return isSpread && variable.unit == .celsius ? .kelvin : variable.unit
-    }
-
-    var isElevationCorrectable: Bool {
-        return false
-    }
-
-    var storePreviousForecast: Bool {
-        // Also store previous forecast for spread variables
-        return variable.storePreviousForecast
+    var weatherField: WeatherField {
+        variable.weatherField.ensemble(isSpread: isSpread)
     }
 }
 
@@ -536,16 +422,6 @@ where Variable: FlatBuffersVariable {
 extension VariableOrSpread: GenericVariableMixable
 where Variable: GenericVariableMixable {
 
-}
-
-extension GenericVariable {
-    var asSpreadVariable: VariableOrSpread<Self> {
-        return VariableOrSpread(variable: self, isSpread: true)
-    }
-
-    var asSpreadVariableGeneric: some GenericVariable {
-        return VariableOrSpread(variable: self, isSpread: true)
-    }
 }
 
 extension VariableOrSpread: Hashable, Equatable where Variable: Hashable {

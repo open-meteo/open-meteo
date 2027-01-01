@@ -1,13 +1,14 @@
 import Foundation
 
 /// A generic reader that caches all file system reads
-final class GenericReaderCached<Domain: GenericDomain, Variable: GenericVariable>: GenericReaderProtocol where Variable: Hashable {
+final class GenericReaderCached: GenericReaderProtocol {
     private var cache: [VariableAndTime: DataAndUnit]
-    let reader: GenericReader<Domain, Variable>
+    var cachedSeriesCount: Int { cache.count }
+    let reader: GenericReader
 
     /// Used as key for cache
     struct VariableAndTime: Hashable {
-        let variable: Variable
+        let variable: WeatherVariable
         let time: TimerangeDtAndSettings
     }
 
@@ -31,21 +32,20 @@ final class GenericReaderCached<Domain: GenericDomain, Variable: GenericVariable
         return reader.modelLon
     }
 
-    /// Domain used by the underlying reader
-    var domain: Domain {
-        return reader.domain
+    func resolve(_ variable: WeatherVariable) -> WeatherVariable? {
+        reader.resolve(variable)
     }
 
     var modelDtSeconds: Int {
         return reader.modelDtSeconds
     }
 
-    public init(reader: GenericReader<Domain, Variable>) {
+    public init(reader: GenericReader) {
         self.reader = reader
         self.cache = .init()
     }
 
-    func get(variable: Variable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
+    func get(variable: WeatherVariable, time: TimerangeDtAndSettings) async throws -> DataAndUnit {
         let key = VariableAndTime(variable: variable, time: time)
         if cache.isEmpty {
             // Requests read tens of raw variables per reader. Avoid growing the table in many small steps.
@@ -70,7 +70,7 @@ final class GenericReaderCached<Domain: GenericDomain, Variable: GenericVariable
         return try await reader.getStatic(type: type)
     }
 
-    func prefetchData(variable: Variable, time: TimerangeDtAndSettings) async throws {
+    func prefetchData(variable: WeatherVariable, time: TimerangeDtAndSettings) async throws {
         try await reader.prefetchData(variable: variable, time: time)
     }
 }

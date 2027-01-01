@@ -62,70 +62,6 @@ enum WeatherNextSurfaceVariable: String, StringEnumHashable, CaseIterable, Gener
             return .windComponent
         }
     }
-
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
-
-    var scalefactor: Float {
-        switch metadataGroup {
-        case .temperature:
-            return 20
-        case .pressureMsl:
-            return 10
-        case .precipitation:
-            return 10
-        case .cloudCover:
-            return 1
-        case .windComponent:
-            return 10
-        }
-    }
-
-    var interpolation: ReaderInterpolation {
-        switch metadataGroup {
-        case .temperature, .pressureMsl, .windComponent:
-            return .hermite(bounds: nil)
-        case .precipitation:
-            return .backwards_sum
-        case .cloudCover:
-            return .hermite(bounds: 0...100)
-        }
-    }
-
-    var unit: SiUnit {
-        switch metadataGroup {
-        case .temperature:
-            return .celsius
-        case .pressureMsl:
-            return .hectopascal
-        case .precipitation:
-            return .millimetre
-        case .cloudCover:
-            return .percentage
-        case .windComponent:
-            return .metrePerSecond
-        }
-    }
-
-    var isElevationCorrectable: Bool {
-        self == .temperature_2m
-    }
-
-    var storePreviousForecast: Bool {
-        switch self {
-        case .temperature_2m,
-             .pressure_msl,
-             .precipitation,
-             .cloud_cover,
-             .cloud_cover_low,
-             .cloud_cover_mid,
-             .cloud_cover_high:
-            return true
-        default:
-            return false
-        }
-    }
 }
 
 enum WeatherNextPressureVariableType: String, StringEnumHashable, CaseIterable, Sendable {
@@ -161,65 +97,6 @@ struct WeatherNextPressureVariable: PressureVariableRespresentable, Hashable, Ge
 
     var pressureLevel: WeatherNextPressureLevel? {
         WeatherNextPressureLevel(rawValue: level)
-    }
-
-    var omFileName: (file: String, level: Int) {
-        (rawValue, 0)
-    }
-
-    var scalefactor: Float {
-        switch variable {
-        case .temperature:
-            return 20
-        case .relative_humidity:
-            return 1
-        case .specific_humidity:
-            return 1000
-        case .geopotential_height:
-            return 1
-        case .wind_u_component, .wind_v_component:
-            return 10
-        case .vertical_velocity:
-            return 100
-        }
-    }
-
-    var interpolation: ReaderInterpolation {
-        switch variable {
-        case .temperature,
-             .geopotential_height,
-             .wind_u_component,
-             .wind_v_component,
-             .vertical_velocity:
-            return .hermite(bounds: nil)
-        case .relative_humidity, .specific_humidity:
-            return .hermite(bounds: 0...100)
-        }
-    }
-
-    var unit: SiUnit {
-        switch variable {
-        case .temperature:
-            return .celsius
-        case .relative_humidity:
-            return .percentage
-        case .specific_humidity:
-            return .gramPerKilogram
-        case .geopotential_height:
-            return .metre
-        case .wind_u_component, .wind_v_component:
-            return .metrePerSecond
-        case .vertical_velocity:
-            return .metrePerSecondNotUnitConverted
-        }
-    }
-
-    var isElevationCorrectable: Bool {
-        false
-    }
-
-    var storePreviousForecast: Bool {
-        false
     }
 }
 

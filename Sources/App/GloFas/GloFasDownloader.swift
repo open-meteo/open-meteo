@@ -375,63 +375,22 @@ enum GloFasDomain: String, StringEnumHashable, GenericDomain, CaseIterable {
 
 enum GloFasVariable: String, SingleCaseStringEnumHashable, GenericVariable {
     case river_discharge
-
-    var storePreviousForecast: Bool {
-        return false
-    }
-
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
-
-    var scalefactor: Float {
-        return 1
-    }
-
-    var interpolation: ReaderInterpolation {
-        return .hermite(bounds: 0...10_000_000)
-    }
-
-    var unit: SiUnit {
-        return .cubicMetrePerSecond
-    }
-
-    var isElevationCorrectable: Bool {
-        return false
-    }
 }
 
 /// Variable to store each member in its own file
 fileprivate struct GloFasVariableAndMember: GenericVariable {
+    static func fromWeather(_ variable: WeatherVariable) -> Self? {
+        switch variable {
+        case .daily(.river_discharge): return Self(member: 0)
+        case .riverDischarge(let member) where member >= 0: return Self(member: member)
+        default: return nil
+        }
+    }
+
     let member: Int
 
     init(member: Int) {
         self.member = member
-    }
-
-    var omFileName: (file: String, level: Int) {
-        let name = member == 0 ? "river_discharge" : "river_discharge_member\(member.zeroPadded(len: 2))"
-        return (name, 0)
-    }
-
-    var scalefactor: Float {
-        return 1000
-    }
-
-    var interpolation: ReaderInterpolation {
-        return .linear
-    }
-
-    var unit: SiUnit {
-        return .cubicMetrePerSecond
-    }
-
-    var isElevationCorrectable: Bool {
-        return false
-    }
-
-    var storePreviousForecast: Bool {
-        return false
     }
 
     init?(rawValue: String) {
@@ -440,5 +399,9 @@ fileprivate struct GloFasVariableAndMember: GenericVariable {
 
     var rawValue: String {
         return omFileName.file
+    }
+
+    var weatherField: WeatherField {
+        WeatherField(variable: .riverDischarge(member: member))
     }
 }

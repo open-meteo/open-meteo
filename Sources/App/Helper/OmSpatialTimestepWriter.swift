@@ -22,18 +22,8 @@ import OmFileIO
 /// Write multiple spatial oriented variables into one file per time-step
 actor OmSpatialTimestepWriter {
     private(set) var variables: [VariableWithOffset] = .init()
-    private var writtenVariables = Set<VariableMemberKey>()
+    private var writtenVariables = Set<WeatherField.MemberKey>()
 
-    /// Preserve the name-based identity used by duplicate detection.
-    private struct VariableMemberKey: Hashable {
-        let name: String
-        let member: Int
-
-        init(variable: any GenericVariable, member: Int) {
-            self.name = String(describing: variable)
-            self.member = member
-        }
-    }
     var filename: String?
     var writer: OmFileWriter<FileHandle>?
     let domain: GenericDomain
@@ -49,7 +39,8 @@ actor OmSpatialTimestepWriter {
     let ensembleMean: (writer: OmSpatialTimestepWriter, calculator: EnsembleMeanCalculator)?
     
     struct VariableWithOffset {
-        let variable: any GenericVariable
+        let variable: WeatherField
+        let unit: SiUnit
         let member: Int
         let writer: OmFileWriterArray<Float, FileHandle>
         
@@ -79,11 +70,6 @@ actor OmSpatialTimestepWriter {
     }
     
     
-    /// Check if a given variable and member is present
-    func contains<V: GenericVariable & Equatable>(variable: V, member: Int) -> Bool {
-        return self.variables.contains { $0.variable as? V == variable && $0.member == member }
-    }
-    
     /// Get existing writer or init new instance
     func getWriter() throws -> OmFileWriter<FileHandle> {
         if let writer = writer {
@@ -109,13 +95,14 @@ actor OmSpatialTimestepWriter {
         return writer
     }
     
-    func contains(member: Int, variable: any GenericVariable) -> Bool {
-        return writtenVariables.contains(VariableMemberKey(variable: variable, member: member))
+    func contains(member: Int, variable: some WeatherFieldProviding) -> Bool {
+        return writtenVariables.contains(WeatherField.MemberKey(field: variable.weatherField.storageKey, member: member))
     }
     
     /// Write a single variable to the file
-    func write(member: Int, variable: any GenericVariable, data: [Float], compressionType: OmCompressionType? = nil) async throws {
-        let key = VariableMemberKey(variable: variable, member: member)
+    func write(member: Int, variable: some WeatherFieldProviding, data: [Float], compressionType: OmCompressionType? = nil) async throws {
+        let variable = variable.weatherField
+        let key = WeatherField.MemberKey(field: variable.storageKey, member: member)
         if writtenVariables.contains(key) {
             return
         }
@@ -128,19 +115,20 @@ actor OmSpatialTimestepWriter {
         guard dimensions.reduce(1, *) == data.count else {
             fatalError(#function + ": Array size \(data.count) does not match dimensions \(dimensions)")
         }
+        let metadata = variable.metadata(for: domain.domainRegistry)
         let arrayWriter = try writer.prepareArray(
             type: Float.self,
             dimensions: dimensions.map(UInt64.init),
             chunkDimensions: chunks.map(UInt64.init),
-            compression: compressionType ?? variable.omCompression,
-            scale_factor: variable.scalefactor,
+            compression: compressionType ?? metadata.omCompression,
+            scale_factor: metadata.scalefactor,
             add_offset: 0
         )
         try arrayWriter.writeData(array: data)
-        self.variables.append(VariableWithOffset(variable: variable, member: member, writer: arrayWriter))
+        self.variables.append(VariableWithOffset(variable: variable, unit: metadata.unit, member: member, writer: arrayWriter))
         writtenVariables.insert(key)
         
-        await ensembleMean?.calculator.ingest(variable: variable, spreadVariable: variable.asSpreadVariableGeneric, data: data)
+        await ensembleMean?.calculator.ingest(variable: variable, data: data)
     }
     
     /// Finalize and upload
@@ -271,7 +259,7 @@ actor OmSpatialTimestepWriter {
         }
         // Write variable meta data
         let variablesOffset = try zip(variables, writerFinalised).map {
-            let unit = try writer.write(value: $0.0.variable.unit.abbreviation, name: "unit", children: [])
+            let unit = try writer.write(value: $0.0.unit.abbreviation, name: "unit", children: [])
             return try writer.write(array: $0.1, name: $0.0.omFileNameWithMember, children: [unit])
         }
         let root = try writer.writeNone(name: "", children: variablesOffset + [crs, runTime, validTime, coordinates, createdAt])
@@ -284,7 +272,7 @@ actor OmSpatialTimestepWriter {
         let reader = try await OmFileReader(fn: try MmapFile(fn: fn))
         let time = self.time
         let dtSeconds = domain.dtSeconds
-        let variablesAndMember: [(variable: any GenericVariable, member: Int)] = variables.map { ($0.variable, $0.member) }
+        let variablesAndMember: [(variable: WeatherField, member: Int)] = variables.map { ($0.variable, $0.member) }
         let domain = domain
         let handles = try await variablesAndMember.enumerated().asyncMap { (i, variable) in
             guard let arrayReader = try await reader.getChild(UInt32(i))?.asArray(of: Float.self) else {
@@ -326,7 +314,7 @@ actor OmSpatialMultistepWriter {
     }
     
     /// Write a single variable to the file
-    func write(time: Timestamp, member: Int, variable: any GenericVariable, data: [Float], compressionType: OmCompressionType? = nil) async throws {
+    func write(time: Timestamp, member: Int, variable: some WeatherFieldProviding, data: [Float], compressionType: OmCompressionType? = nil) async throws {
         try await getWriter(time: time).write(member: member, variable: variable, data: data, compressionType: compressionType)
     }
     

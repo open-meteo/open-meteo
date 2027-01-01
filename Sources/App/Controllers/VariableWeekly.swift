@@ -226,19 +226,19 @@ struct SeasonalForecastDeriverWeekly<Reader: GenericReaderProtocol>: GenericDeri
     let options: GenericReaderOptions
     
     func getDeriverMap(variable: ForecastVariableWeekly) -> DerivedMapping<Reader.MixingVar>? {
-        if let variable = Reader.variableFromString(variable.rawValue) {
+        if let variable = reader.resolve(.weekly(variable)) {
             return .direct(variable)
         }
         switch variable {
         case .snowfall_mean:
-            guard let v = Reader.variableFromString("snowfall_water_equivalent_mean") else {
+            guard let v = reader.resolve(.weekly(.snowfall_water_equivalent_mean)) else {
                 return nil
             }
             return .one(.raw(v)) { snow, time in
                 return DataAndUnit(snow.data.map{$0 * 0.7}, .centimetre)
             }
         case .snowfall_anomaly:
-            guard let v = Reader.variableFromString("snowfall_water_equivalent_anomaly") else {
+            guard let v = reader.resolve(.weekly(.snowfall_water_equivalent_anomaly)) else {
                 return nil
             }
             return .one(.raw(v)) { snow, time in
@@ -247,8 +247,8 @@ struct SeasonalForecastDeriverWeekly<Reader: GenericReaderProtocol>: GenericDeri
         case .snow_depth_mean:
             // water equivalent in millimetre, density in kg/m3
             guard
-                let water = Reader.variableFromString("snow_depth_water_equivalent_mean"),
-                let density = Reader.variableFromString("snow_density_mean")
+                let water = reader.resolve(.weekly(.snow_depth_water_equivalent_mean)),
+                let density = reader.resolve(.weekly(.snow_density_mean))
             else {
                 return nil
             }
@@ -257,8 +257,8 @@ struct SeasonalForecastDeriverWeekly<Reader: GenericReaderProtocol>: GenericDeri
             }
         case .snow_depth_anomaly:
             guard
-                let water = Reader.variableFromString("snow_depth_water_equivalent_anomaly"),
-                let density = Reader.variableFromString("snow_density_mean")
+                let water = reader.resolve(.weekly(.snow_depth_water_equivalent_anomaly)),
+                let density = reader.resolve(.weekly(.snow_density_mean))
             else {
                 return nil
             }
@@ -266,21 +266,21 @@ struct SeasonalForecastDeriverWeekly<Reader: GenericReaderProtocol>: GenericDeri
                 return DataAndUnit(zip(water.data, density.data).map({$0/$1}), .metre)
             }
         case .wind_speed_10m_mean:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_10m_mean"), v: Reader.variableFromString("wind_v_component_10m_mean"))
+            return .windSpeed(u: reader.resolve(.weekly(.wind_u_component_10m_mean)), v: reader.resolve(.weekly(.wind_v_component_10m_mean)))
         case .wind_speed_100m_mean:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_100m_mean"), v: Reader.variableFromString("wind_v_component_100m_mean"))
+            return .windSpeed(u: reader.resolve(.weekly(.wind_u_component_100m_mean)), v: reader.resolve(.weekly(.wind_v_component_100m_mean)))
         case .wind_direction_10m_mean:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_10m_mean"), v: Reader.variableFromString("wind_v_component_10m_mean"))
+            return .windDirection(u: reader.resolve(.weekly(.wind_u_component_10m_mean)), v: reader.resolve(.weekly(.wind_v_component_10m_mean)))
         case .wind_direction_100m_mean:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_100m_mean"), v: Reader.variableFromString("wind_v_component_100m_mean"))
+            return .windDirection(u: reader.resolve(.weekly(.wind_u_component_100m_mean)), v: reader.resolve(.weekly(.wind_v_component_100m_mean)))
         case .wind_speed_10m_anomaly:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_10m_anomaly"), v: Reader.variableFromString("wind_v_component_10m_anomaly"))
+            return .windSpeed(u: reader.resolve(.weekly(.wind_u_component_10m_anomaly)), v: reader.resolve(.weekly(.wind_v_component_10m_anomaly)))
         case .wind_speed_100m_anomaly:
-            return .windSpeed(u: Reader.variableFromString("wind_u_component_100m_anomaly"), v: Reader.variableFromString("wind_v_component_100m_anomaly"))
+            return .windSpeed(u: reader.resolve(.weekly(.wind_u_component_100m_anomaly)), v: reader.resolve(.weekly(.wind_v_component_100m_anomaly)))
         case .wind_direction_10m_anomaly:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_10m_anomaly"), v: Reader.variableFromString("wind_v_component_10m_anomaly"))
+            return .windDirection(u: reader.resolve(.weekly(.wind_u_component_10m_anomaly)), v: reader.resolve(.weekly(.wind_v_component_10m_anomaly)))
         case .wind_direction_100m_anomaly:
-            return .windDirection(u: Reader.variableFromString("wind_u_component_100m_anomaly"), v: Reader.variableFromString("wind_v_component_100m_anomaly"))
+            return .windDirection(u: reader.resolve(.weekly(.wind_u_component_100m_anomaly)), v: reader.resolve(.weekly(.wind_v_component_100m_anomaly)))
         default:
             return nil
         }

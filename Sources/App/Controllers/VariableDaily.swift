@@ -366,8 +366,8 @@ enum ForecastVariableDaily: String, StringEnumHashable, DailyVariableCalculatabl
 
 extension GenericDomain {
     /// Derive from native daily data without aggregating an hourly reader.
-    func makeDerivedDaily<Variable: GenericVariable>(variableType: Variable.Type, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (some GenericReaderOptionalProtocol<ForecastVariableDaily>)? {
-        let reader = try await GenericReader<Self, Variable>(domain: self, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
+    func makeDerivedDaily(schema: ReaderSchema, lat: Float, lon: Float, elevation: Float, mode: GridSelectionMode, options: GenericReaderOptions) async throws -> (some GenericReaderOptionalProtocol<ForecastVariableDaily>)? {
+        let reader = try await GenericReader(domain: self, schema: schema, lat: lat, lon: lon, elevation: elevation, mode: mode, options: options)
         return reader.map {
             VariableDailyDeriver(reader: GenericReaderCached(reader: $0), countEnsembleMember: countEnsembleMember)
         }
@@ -381,7 +381,7 @@ struct VariableDailyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProtoc
     let countEnsembleMember: Int
 
     func getDeriverMap(variable: VariableOpt) -> DerivedMapping<Reader.MixingVar>? {
-        if let variable = Reader.variableFromString(variable.rawValue) {
+        if let variable = reader.resolve(.daily(variable)) {
             return .direct(variable)
         }
         let statistic: EnsembleReduction.Statistic
@@ -401,7 +401,7 @@ struct VariableDailyDeriver<Reader: GenericReaderProtocol>: GenericDeriverProtoc
         default:
             return nil
         }
-        guard let discharge = Reader.variableFromString("river_discharge") else { return nil }
+        guard let discharge = reader.resolve(.daily(.river_discharge)) else { return nil }
         return .ensemble(discharge, EnsembleReduction(members: 0..<countEnsembleMember, statistic: statistic))
     }
 }

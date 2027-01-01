@@ -152,7 +152,7 @@ struct ItaliaMeteoArpaeDownload: AsyncCommand {
                     break
                 }
                 // Deaccumulate precipitation
-                guard await deaverager.deaccumulateIfRequired(variable: v, member: member, stepType: attributes.stepType.rawValue, stepRange: attributes.stepRange, grib2d: &array2d) else {
+                guard await deaverager.deaccumulateSingleSeries(stepType: attributes.stepType.rawValue, stepRange: attributes.stepRange, grib2d: &array2d) else {
                     continue
                 }
                 if v.variable.keepInMemory {

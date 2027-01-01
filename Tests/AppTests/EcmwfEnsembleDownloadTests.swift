@@ -43,8 +43,8 @@ struct EcmwfEnsembleDownloadTests {
         let deaverager = GribDeaverager()
         var first = Array2D(data: [5.5, 5.5, 5.5], nx: 3, ny: 1)
         var second = Array2D(data: [5.4, 7.5, .nan], nx: 3, ny: 1)
-        _ = await deaverager.deaccumulateIfRequired(variable: "tp", member: 0, stepType: "accum", startStep: 0, currentStep: 3, array2d: &first)
-        _ = await deaverager.deaccumulateIfRequired(variable: "tp", member: 0, stepType: "accum", startStep: 0, currentStep: 6, array2d: &second)
+        _ = await deaverager.deaccumulateIfRequired(variable: EcmwfVariable.precipitation, member: 0, stepType: "accum", startStep: 0, currentStep: 3, array2d: &first)
+        _ = await deaverager.deaccumulateIfRequired(variable: EcmwfVariable.precipitation, member: 0, stepType: "accum", startStep: 0, currentStep: 6, array2d: &second)
         for variable in [EcmwfVariable.precipitation, .showers, .snowfall_water_equivalent] {
             var data = second.data
             variable.clampNegativeAmounts(&data)

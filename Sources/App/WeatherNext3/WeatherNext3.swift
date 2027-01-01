@@ -77,10 +77,11 @@ enum WeatherNext3Statistic: String, StringEnumHashable, CaseIterable {
 
 protocol WeatherNext3Field: RawRepresentable, CaseIterable, Hashable, Sendable where RawValue == String {
     var source: String { get }
-    var unit: SiUnit { get }
+    func weatherVariable(statistic: WeatherNext3Statistic) -> WeatherVariable
     var sourceUnit: String { get }
     var multiplyAdd: (multiply: Float, add: Float)? { get }
     var statistics: [WeatherNext3Statistic] { get }
+    static func resolve(_ key: WeatherVariable) -> (Self, WeatherNext3Statistic)?
 }
 
 enum WeatherNext3StationField: String, StringEnumHashable, WeatherNext3Field {
@@ -94,7 +95,6 @@ enum WeatherNext3StationField: String, StringEnumHashable, WeatherNext3Field {
         }
     }
 
-    var unit: SiUnit { .celsius }
     var sourceUnit: String { "K" }
     var multiplyAdd: (multiply: Float, add: Float)? { (1, -273.15) }
     var statistics: [WeatherNext3Statistic] { WeatherNext3Statistic.allCases }
@@ -132,24 +132,6 @@ enum WeatherNext3SurfaceField: String, StringEnumHashable, WeatherNext3Field {
         case .cloud_cover_low: "low_cloud_cover"
         case .cloud_cover_mid: "medium_cloud_cover"
         case .cloud_cover_high: "high_cloud_cover"
-        }
-    }
-
-    var unit: SiUnit {
-        switch self {
-        case .sea_surface_temperature:
-            .celsius
-        case .pressure_msl:
-            .hectopascal
-        case .precipitation:
-            .millimetre
-        case .shortwave_radiation, .direct_radiation:
-            .wattPerSquareMetre
-        case .wind_u_component_10m, .wind_v_component_10m, .wind_speed_10m,
-            .wind_u_component_100m, .wind_v_component_100m, .wind_speed_100m:
-            .metrePerSecond
-        case .cloud_cover, .cloud_cover_low, .cloud_cover_mid, .cloud_cover_high:
-            .percentage
         }
     }
 
@@ -198,12 +180,16 @@ enum WeatherNext3SurfaceField: String, StringEnumHashable, WeatherNext3Field {
             return WeatherNext3Statistic.allCases
         }
     }
-
 }
 
 struct WeatherNext3Variable<Field: WeatherNext3Field>: GenericVariable {
     let statistic: WeatherNext3Statistic
     let field: Field
+
+    static func fromWeather(_ key: WeatherVariable) -> Self? {
+        guard let (field, statistic) = Field.resolve(key), field.statistics.contains(statistic) else { return nil }
+        return Self(field: field, statistic: statistic)
+    }
 
     var rawValue: String {
         statistic == .mean ? field.rawValue : field.rawValue + "_" + statistic.rawValue
@@ -223,60 +209,24 @@ struct WeatherNext3Variable<Field: WeatherNext3Field>: GenericVariable {
         self.init(field: field, statistic: statistic)
     }
 
-    var omFileName: (file: String, level: Int) { (rawValue, 0) }
-
-    var scalefactor: Float {
-        if statistic != .mean {
-            switch field.unit {
-            case .hectopascal, .wattPerSquareMetre, .millimetre: return 10
-            default: return 100
-            }
-        }
-        switch field.unit {
-        case .celsius: return 20
-        case .percentage, .wattPerSquareMetre: return 1
-        default: return 10
-        }
+    var weatherField: WeatherField {
+        WeatherField(variable: field.weatherVariable(statistic: statistic), isPercentile: statistic != .mean)
     }
-
-    var unit: SiUnit { field.unit }
-
-    func supportsTimeRange(_ time: TimerangeDt) -> Bool {
-        guard statistic != .mean else { return true }
-        let nativeStep = WeatherNext3Domain.nativeStepSeconds
-        guard time.range.lowerBound.timeIntervalSince1970.isMultiple(of: nativeStep) else { return false }
-        switch interpolation {
-        case .backwards_sum, .solar_backwards_averaged, .solar_direct_backwards_averaged:
-            // Interval percentiles require member-level data to calculate at a different resolution.
-            return time.dtSeconds == nativeStep
-        default:
-            // Coarser requests can select instantaneous percentiles at native timestamps.
-            return time.dtSeconds.isMultiple(of: nativeStep)
-        }
-    }
-
-    var interpolation: ReaderInterpolation {
-        if field.unit == .millimetre { return .backwards_sum }
-        if field.rawValue == "direct_radiation" { return .solar_direct_backwards_averaged }
-        if field.unit == .wattPerSquareMetre { return .solar_backwards_averaged }
-        return .linear
-    }
-
-    var isElevationCorrectable: Bool { false }
-
-    var storePreviousForecast: Bool { false }
 }
 
 extension VariableHourlyDeriver {
-    func weatherNext3SpreadMapping(for name: String) -> DerivedMapping<Reader.MixingVar>? {
-        switch ForecastSurfaceVariable(rawValue: name) {
-        case .temperature_2m, .dew_point_2m, .pressure_msl, .wind_speed_10m, .wind_speed_100m:
-            break
-        default:
-            return nil
+    func weatherNext3SpreadMapping(for name: ForecastSurfaceVariable) -> DerivedMapping<Reader.MixingVar>? {
+        let percentiles: (ForecastSurfaceVariable, ForecastSurfaceVariable)
+        switch name {
+        case .temperature_2m_spread: percentiles = (.temperature_2m_p10, .temperature_2m_p90)
+        case .dew_point_2m_spread: percentiles = (.dew_point_2m_p10, .dew_point_2m_p90)
+        case .pressure_msl_spread: percentiles = (.pressure_msl_p10, .pressure_msl_p90)
+        case .wind_speed_10m_spread: percentiles = (.wind_speed_10m_p10, .wind_speed_10m_p90)
+        case .wind_speed_100m_spread: percentiles = (.wind_speed_100m_p10, .wind_speed_100m_p90)
+        default: return nil
         }
-        guard let low = Reader.variableFromString(name + "_p10"),
-            let high = Reader.variableFromString(name + "_p90")
+        guard let low = reader.resolve(.surface(percentiles.0)),
+              let high = reader.resolve(.surface(percentiles.1))
         else {
             return nil
         }

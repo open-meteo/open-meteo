@@ -88,7 +88,7 @@ extension OmFileType: OmFileManagable {
     func getRelativeFilePathWithData() -> String {
         switch self {
         case .domainChunk(let domain, let variable, let type, let chunk, let ensembleMember, let previousDay):
-            let directory = OmFileSystemManager.Variable(name: variable, ensembleMember: ensembleMember, previousDay: previousDay).directoryName
+            let directory = WeatherVariable.directoryName(name: variable, ensembleMember: ensembleMember, previousDay: previousDay)
             if type == .master {
                 return "data/\(domain.rawValue)/\(directory)/master_0.om"
             }

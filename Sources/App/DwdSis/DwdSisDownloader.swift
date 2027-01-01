@@ -265,39 +265,4 @@ enum DwdSisVariable: String, StringEnumHashable, GenericVariable {
     case shortwave_radiation
     case direct_radiation
     case shortwave_radiation_clear_sky
-    
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
-    
-    var scalefactor: Float {
-        switch self {
-        case .shortwave_radiation, .direct_radiation, .shortwave_radiation_clear_sky:
-            return 1
-        }
-    }
-    
-    var interpolation: ReaderInterpolation {
-        switch self {
-        case .shortwave_radiation, .shortwave_radiation_clear_sky:
-            return .solar_backwards_missing_not_averaged
-        case .direct_radiation:
-            return .solar_direct_backwards_missing_not_averaged
-        }
-    }
-    
-    var unit: SiUnit {
-        switch self {
-        case .shortwave_radiation, .direct_radiation, .shortwave_radiation_clear_sky:
-            return .wattPerSquareMetre
-        }
-    }
-
-    var isElevationCorrectable: Bool {
-        return false
-    }
-
-    var storePreviousForecast: Bool {
-        return false
-    }
 }

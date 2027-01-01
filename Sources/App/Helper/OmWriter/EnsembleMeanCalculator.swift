@@ -4,50 +4,30 @@ import OmFileIO
 
 /** Actor isolation to calculate ensemble mean and spread for a single timestep */
 actor EnsembleMeanCalculator {
-    fileprivate var variablesAndStats: [(any GenericVariable, (any GenericVariable)?, ArrayMeanStdDevSampler)] = []
-    
-    func ingest(variable: any GenericVariable, spreadVariable: (any GenericVariable)?, data: [Float]) async {
-        guard let stats = variablesAndStats.first(where: {$0.0.omFileName == variable.omFileName}) else {
-            let stats = ArrayMeanStdDevSampler()
-            await stats.ingest(data)
-            variablesAndStats.append((variable, spreadVariable, stats))
+    private var samplers: [WeatherField.StorageKey: ArrayMeanStdDevSampler] = [:]
+    private var variables: [WeatherField] = []
+
+    func ingest(variable: WeatherField, data: [Float]) async {
+        let key = variable.storageKey
+        if let sampler = samplers[key] {
+            await sampler.ingest(data)
             return
         }
-        await stats.2.ingest(data)
+        let sampler = ArrayMeanStdDevSampler()
+        // Register before suspension so concurrent members share the same sampler.
+        samplers[key] = sampler
+        variables.append(variable)
+        await sampler.ingest(data)
     }
-    
+
     func calculateAndWrite(to writer: OmSpatialTimestepWriter) async throws {
-        for (variable, spreadVariable, sampler) in variablesAndStats {
+        for variable in variables {
+            guard let sampler = samplers[variable.storageKey] else { continue }
             try await writer.write(member: 0, variable: variable, data: sampler.means)
-            if let spreadVariable = spreadVariable {
-                try await writer.write(member: 0, variable: spreadVariable, data: sampler.standardDeviation)
-            }
+            try await writer.write(member: 0, variable: variable.ensemble(isSpread: true), data: sampler.standardDeviation)
         }
     }
 }
-
-/** Actor isolation to calculate ensemble mean and spread for multiple timesteps */
-actor EnsembleMeanCalculatorMultistep {
-    var calculators: [(Timestamp, EnsembleMeanCalculator)] = []
-    
-    func ingest(time: Timestamp, variable: any GenericVariable, spreadVariable: (any GenericVariable)?, data: [Float]) async {
-        guard let calculator = calculators.first(where: {$0.0 == time}) else {
-            let calculator = EnsembleMeanCalculator()
-            await calculator.ingest(variable: variable, spreadVariable: spreadVariable, data: data)
-            calculators.append((time, calculator))
-            return
-        }
-        await calculator.1.ingest(variable: variable, spreadVariable: spreadVariable, data: data)
-    }
-    
-    func calculateAndWrite(to writer: OmSpatialMultistepWriter) async throws {
-        for calculator in calculators {
-            try await calculator.1.calculateAndWrite(to: writer.getWriter(time: calculator.0))
-        }
-    }
-}
-
-
 
 /// Calculate mean and std dev for individual indices of multiple arrays
 /// Streams data from 20-50 ensemble members

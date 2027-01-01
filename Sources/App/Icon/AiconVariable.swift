@@ -8,60 +8,6 @@ enum AiconSurfaceVariable: String, StringEnumHashable, CaseIterable, IconVariabl
     case wind_u_component_10m
     case wind_v_component_10m
 
-    var storePreviousForecast: Bool {
-        switch self {
-        case .temperature_2m, .relative_humidity_2m, .pressure_msl, .precipitation:
-            return true
-        default:
-            return false
-        }
-    }
-
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
-
-    var scalefactor: Float {
-        switch self {
-        case .temperature_2m:
-            return 20
-        case .relative_humidity_2m:
-            return 1
-        case .pressure_msl, .surface_pressure, .precipitation, .wind_u_component_10m, .wind_v_component_10m:
-            return 10
-        }
-    }
-
-    var interpolation: ReaderInterpolation {
-        switch self {
-        case .relative_humidity_2m:
-            return .hermite(bounds: 0...100)
-        case .precipitation:
-            return .backwards_sum
-        case .temperature_2m, .pressure_msl, .surface_pressure, .wind_u_component_10m, .wind_v_component_10m:
-            return .hermite(bounds: nil)
-        }
-    }
-
-    var unit: SiUnit {
-        switch self {
-        case .temperature_2m:
-            return .celsius
-        case .relative_humidity_2m:
-            return .percentage
-        case .pressure_msl, .surface_pressure:
-            return .hectopascal
-        case .precipitation:
-            return .millimetre
-        case .wind_u_component_10m, .wind_v_component_10m:
-            return .metrePerSecond
-        }
-    }
-
-    var isElevationCorrectable: Bool {
-        return self == .temperature_2m
-    }
-
     /// Name of the variable directory on the AICON open-data server
     var gribVariableName: String {
         switch self {

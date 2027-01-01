@@ -85,7 +85,7 @@ let benchmarks: @Sendable () -> Void = {
     for pass in Pass.allCases {
         for workload in ForecastBenchmarkQuery.Workload.allCases {
             // The smallest Swift Benchmark batch above one is 1,000 operations.
-            let batch = workload == .cachedLookup || workload == .remoteCachedLookup || workload == .splitter
+            let batch = workload == .resolveFields || workload == .typedLookup || workload == .cachedLookup || workload == .remoteCachedLookup || workload == .splitter
             Benchmark(workload.rawValue + pass.suffix, configuration: pass.configuration(batch: batch)) { (benchmark: Benchmark, query: ForecastBenchmarkQuery) in
                 // Unbatched samples reopen one reader. Exclude eviction from both passes.
                 if workload == .uncachedLookup || workload == .remoteUncachedLookup {
@@ -103,7 +103,9 @@ let benchmarks: @Sendable () -> Void = {
                     case .concurrent: blackHole(try await query.readConcurrent())
                     case .daily: blackHole(try await query.readDaily())
                     case .sameChunk: blackHole(try await query.readConcurrentSameChunk())
+                    case .resolveFields: blackHole(query.resolveFields())
                     case .splitter: blackHole(try await query.readChunks())
+                    case .typedLookup: try await query.typedLookup()
                     case .cachedLookup, .uncachedLookup: try await query.localLookup()
                     case .remoteCachedLookup, .remoteUncachedLookup: try await query.remoteLookup()
                     case .concurrentLookup: try await query.concurrentLookup()

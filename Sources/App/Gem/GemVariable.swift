@@ -50,21 +50,6 @@ enum GemSurfaceVariable: String, StringEnumHashable, CaseIterable, GemVariableDo
 
     case cape
 
-    var storePreviousForecast: Bool {
-        switch self {
-        case .temperature_2m, .relative_humidity_2m: return true
-        case .showers, .precipitation, .snowfall_water_equivalent: return true
-        case .pressure_msl: return true
-        case .cloud_cover: return true
-        case .shortwave_radiation: return true
-        case .wind_gusts_10m, .wind_speed_10m, .wind_direction_10m: return true
-        case .wind_speed_80m, .wind_direction_80m: return true
-        case .wind_speed_120m, .wind_direction_120m: return true
-        case .cape: return true
-        default: return false
-        }
-    }
-
     // case cin
 
     // case lifted_index
@@ -363,51 +348,6 @@ enum GemSurfaceVariable: String, StringEnumHashable, CaseIterable, GemVariableDo
         return true
     }
 
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
-
-    var scalefactor: Float {
-        switch self {
-        case .temperature_2m:
-            return 20
-        case .cloud_cover:
-            return 1
-        case .precipitation:
-            return 10
-        case .pressure_msl:
-            return 10
-        case .wind_speed_10m, .wind_speed_40m, .wind_speed_80m, .wind_speed_120m:
-            return 10
-        case .wind_direction_10m, .wind_direction_40m, .wind_direction_80m, .wind_direction_120m:
-            return 1
-        case .soil_temperature_0_to_10cm:
-            return 20
-        case .soil_moisture_0_to_10cm:
-            return 1000
-        case .shortwave_radiation:
-            return 1
-        case .temperature_40m:
-            return 20
-        case .temperature_80m:
-            return 20
-        case .temperature_120m:
-            return 20
-        case .relative_humidity_2m:
-            return 1
-        case .wind_gusts_10m:
-            return 10
-        case .showers:
-            return 10
-        case .snowfall_water_equivalent:
-            return 10
-        case .cape:
-            return 0.1
-        case .snow_depth:
-            return 100 // 1cm res
-        }
-    }
-
     func multiplyAdd(dtSeconds: Int) -> (multiply: Float, add: Float)? {
         switch self {
         case .temperature_2m, .temperature_40m, .temperature_80m, .temperature_120m, .soil_temperature_0_to_10cm:
@@ -418,95 +358,6 @@ enum GemSurfaceVariable: String, StringEnumHashable, CaseIterable, GemVariableDo
             return (1 / Float(dtSeconds), 0) // joules to watt
         default:
             return nil
-        }
-    }
-
-    var interpolation: ReaderInterpolation {
-        switch self {
-        case .temperature_2m:
-            return .hermite(bounds: nil)
-        case .cloud_cover:
-            return .hermite(bounds: 0...100)
-        case .pressure_msl:
-            return .hermite(bounds: nil)
-        case .precipitation:
-            return .backwards_sum
-        case .shortwave_radiation:
-            return .solar_backwards_averaged
-        case .temperature_40m:
-            return .hermite(bounds: nil)
-        case .temperature_80m:
-            return .hermite(bounds: nil)
-        case .temperature_120m:
-            return .hermite(bounds: nil)
-        case .relative_humidity_2m:
-            return .hermite(bounds: 0...100)
-        case .wind_speed_10m, .wind_speed_40m, .wind_speed_80m, .wind_speed_120m:
-            return .hermite(bounds: 0...10e9)
-        case .wind_direction_10m, .wind_direction_40m, .wind_direction_80m, .wind_direction_120m:
-            return .linearDegrees
-        case .wind_gusts_10m:
-            return .hermite(bounds: 0...10e9)
-        case .showers:
-            return .backwards_sum
-        case .snowfall_water_equivalent:
-            return .backwards_sum
-        case .soil_temperature_0_to_10cm:
-            return .hermite(bounds: nil)
-        case .soil_moisture_0_to_10cm:
-            return .hermite(bounds: nil)
-        case .cape:
-            return .hermite(bounds: 0...10e9)
-        case .snow_depth:
-            return .linear
-        }
-    }
-
-    var unit: SiUnit {
-        switch self {
-        case .temperature_2m:
-            return .celsius
-        case .cloud_cover:
-            return .percentage
-        case .precipitation:
-            return .millimetre
-        case .pressure_msl:
-            return .hectopascal
-        case .shortwave_radiation:
-            return .wattPerSquareMetre
-        case .temperature_40m:
-            return .celsius
-        case .temperature_80m:
-            return .celsius
-        case .temperature_120m:
-            return .celsius
-        case .relative_humidity_2m:
-            return .percentage
-        case .wind_speed_10m, .wind_speed_40m, .wind_speed_80m, .wind_speed_120m, .wind_gusts_10m:
-            return .metrePerSecond
-        case .wind_direction_10m, .wind_direction_40m, .wind_direction_80m, .wind_direction_120m:
-            return .degreeDirection
-        case .showers:
-            return .millimetre
-        case .snowfall_water_equivalent:
-            return .millimetre
-        case .soil_temperature_0_to_10cm:
-            return .celsius
-        case .soil_moisture_0_to_10cm:
-            return .cubicMetrePerCubicMetre
-        case .cape:
-            return .joulePerKilogram
-        case .snow_depth:
-            return .metre
-        }
-    }
-
-    var isElevationCorrectable: Bool {
-        switch self {
-        case .soil_temperature_0_to_10cm, .temperature_2m, .temperature_40m, .temperature_80m, .temperature_120m:
-            return true
-        default:
-            return false
         }
     }
 
@@ -539,13 +390,6 @@ struct GemPressureVariable: PressureVariableRespresentable, GemVariableDownloada
     let variable: GemPressureVariableType
     let level: Int
 
-    var storePreviousForecast: Bool {
-        return false
-    }
-
-    var omFileName: (file: String, level: Int) {
-        return (rawValue, 0)
-    }
     func gribName(domain: GemDomain) -> String? {
         switch domain {
         case .gem_gdps_15km:
@@ -604,39 +448,6 @@ struct GemPressureVariable: PressureVariableRespresentable, GemVariableDownloada
         return true
     }
 
-    var scalefactor: Float {
-        // Upper level data are more dynamic and that is bad for compression. Use lower scalefactors
-        switch variable {
-        case .temperature:
-            // Use scalefactor of 2 for everything higher than 300 hPa
-            return (2..<10).interpolated(atFraction: (300..<1000).fraction(of: Float(level)))
-        case .relative_humidity:
-            return (0.2..<1).interpolated(atFraction: (0..<800).fraction(of: Float(level)))
-        case .wind_speed:
-            // Use scalefactor 3 for levels higher than 500 hPa.
-            return (3..<10).interpolated(atFraction: (500..<1000).fraction(of: Float(level)))
-        case .wind_direction:
-            return (0.2..<0.5).interpolated(atFraction: (500..<1000).fraction(of: Float(level)))
-        case .geopotential_height:
-            return (0.05..<1).interpolated(atFraction: (0..<500).fraction(of: Float(level)))
-        }
-    }
-
-    var interpolation: ReaderInterpolation {
-        switch variable {
-        case .temperature:
-            return .hermite(bounds: nil)
-        case .relative_humidity:
-            return .hermite(bounds: 0...100)
-        case .wind_speed:
-            return .hermite(bounds: 0...10e9)
-        case .wind_direction:
-            return .linearDegrees
-        case .geopotential_height:
-            return .hermite(bounds: nil)
-        }
-    }
-
     func multiplyAdd(dtSeconds: Int) -> (multiply: Float, add: Float)? {
         switch variable {
         case .temperature:
@@ -644,25 +455,6 @@ struct GemPressureVariable: PressureVariableRespresentable, GemVariableDownloada
         default:
             return nil
         }
-    }
-
-    var unit: SiUnit {
-        switch variable {
-        case .temperature:
-            return .celsius
-        case .wind_speed:
-            return .metrePerSecond
-        case .wind_direction:
-            return .degreeDirection
-        case .geopotential_height:
-            return .metre
-        case .relative_humidity:
-            return .percentage
-        }
-    }
-
-    var isElevationCorrectable: Bool {
-        return false
     }
 
     var skipHour0: Bool {

@@ -552,12 +552,6 @@ extension SurfaceAndPressureVariable: NcepRrfsVariableDownloadable where Surface
 enum NcepRrfsAuxiliaryVariable: String, SingleCaseStringEnumHashable, NcepRrfsVariableDownloadable {
     case shortwave_radiation_instant
 
-    var omFileName: (file: String, level: Int) { (rawValue, 0) }
-    var scalefactor: Float { 1 }
-    var interpolation: ReaderInterpolation { .solar_backwards_averaged }
-    var unit: SiUnit { .wattPerSquareMetre }
-    var isElevationCorrectable: Bool { false }
-    var storePreviousForecast: Bool { false }
     var gribInput: (parameter: String, level: String) { ("DSWRF", "surface") }
     var gribStep: NcepRrfsGribStep { .instant }
     var skipHour0: Bool { false }

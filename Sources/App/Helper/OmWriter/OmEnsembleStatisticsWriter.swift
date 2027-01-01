@@ -8,30 +8,32 @@ struct OmEnsembleStatisticsWriter {
     let calculateMeanAndSpread: Bool
     let calculateProbability: Bool
     let time: TimerangeDt
-    let outputs: [(variable: any GenericVariable, domain: any GenericDomain, handle: FileHandle, file: OmFileWriter<FileHandle>, array: OmFileWriterArray<Float, FileHandle>)]
+    let outputs: [(variable: WeatherField, domain: any GenericDomain, handle: FileHandle, file: OmFileWriter<FileHandle>, array: OmFileWriterArray<Float, FileHandle>)]
 
-    init(domain: (any GenericDomain)?, variable: any GenericVariable, time: TimerangeDt, chunkLocations: Int, probabilityDomain: (any GenericDomain)? = nil) throws {
+    init(domain: (any GenericDomain)?, variable: some WeatherFieldProviding, time: TimerangeDt, chunkLocations: Int, probabilityDomain: (any GenericDomain)? = nil) throws {
+        let variable = variable.weatherField
         self.calculateMeanAndSpread = domain != nil
         self.calculateProbability = probabilityDomain != nil
         self.time = time
         try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
-        var variables = [(variable: any GenericVariable, domain: any GenericDomain)]()
+        var variables = [(variable: WeatherField, domain: any GenericDomain)]()
         if let domain {
-            variables += [(variable, domain), (variable.asSpreadVariableGeneric, domain)]
+            variables += [(variable, domain), (variable.ensemble(isSpread: true), domain)]
         }
         if let probabilityDomain {
-            variables.append((ProbabilityVariable.precipitation_probability, probabilityDomain))
+            variables.append((ProbabilityVariable.precipitation_probability.weatherField, probabilityDomain))
         }
         outputs = try variables.map { variable, domain in
             let path = "\(OpenMeteo.tempDirectory)\(UUID().uuidString).om"
             let handle = try FileHandle.createNewFile(file: path, overwrite: true, temporary: true)
             let file = OmFileWriter(fn: handle, initialCapacity: 1024 * 1024)
+            let metadata = variable.metadata(for: domain.domainRegistry)
             let array = try file.prepareArray(
                 type: Float.self,
                 dimensions: [UInt64(domain.grid.ny), UInt64(domain.grid.nx), UInt64(time.count)],
                 chunkDimensions: [1, UInt64(chunkLocations), UInt64(time.count)],
-                compression: variable.omCompression,
-                scale_factor: variable.scalefactor,
+                compression: metadata.omCompression,
+                scale_factor: metadata.scalefactor,
                 add_offset: 0
             )
             return (variable, domain, handle, file, array)

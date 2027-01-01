@@ -75,7 +75,7 @@ struct OmFileSplitter {
     }
 
     /// Prefetch all required data into memory
-    func willNeed(variable: String, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil, fileSystem: OmFileSystemManager = .instance) async throws {
+    func willNeed(variable: WeatherVariable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil, fileSystem: OmFileSystemManager = .instance) async throws {
         // TODO: maybe we can keep the file handles better in scope
         let indexTime = time.time.toIndexTime()
         let nTime = indexTime.count
@@ -101,7 +101,7 @@ struct OmFileSplitter {
             return
         }
 
-        let key = OmFileSystemManager.Variable(name: variable, ensembleMember: time.ensembleMember, previousDay: time.previousDay)
+        let key = variable.directory(ensembleMember: time.ensembleMember, previousDay: time.previousDay)
         try await fileSystem.withChunks(domain: domain, variable: key, time: time.time, chunkLength: nTimePerFile,
                                         masterTimeRange: masterTimeRange, rolling: nMembers > 1) { omFile, offsets in
             try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
@@ -114,6 +114,15 @@ struct OmFileSplitter {
     }
 
     func read<Variable: GenericVariable>(variable: Variable, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil, fileSystem: OmFileSystemManager = .instance) async throws -> [Float] {
+        let field = variable.weatherField
+        let base = field.variable.storageKey
+        // A downloader may store a spread with no public API case.
+        let key = field.isSpread ? (base.spreadKey ?? .other(field.omFileName.file)) : base
+        return try await read(variable: key, interpolation: field.metadata(for: domain).interpolation,
+                              location: location, level: level, time: time, run: run, fileSystem: fileSystem)
+    }
+
+    func read(variable: WeatherVariable, interpolation: ReaderInterpolation, location: Range<Int>, level: Int, time: TimerangeDtAndSettings, run: IsoDateTime? = nil, fileSystem: OmFileSystemManager = .instance) async throws -> [Float] {
         let indexTime = time.time.toIndexTime()
         let nTime = indexTime.count
         OmMetrics.memoryReadAllocated.wrappingAdd(nTime * location.count * MemoryLayout<Float>.stride, ordering: .relaxed)
@@ -122,7 +131,7 @@ struct OmFileSplitter {
         
         /// Read individual runs from dedicated database
         if let run {
-            try await fileSystem.withRun(domain: domain, run: run, variable: variable.omFileName.file) { omFile in
+            try await fileSystem.withRun(domain: domain, run: run, variable: variable) { omFile in
                 guard let timestamps = omFile.timestamps else {
                     return
                 }
@@ -158,7 +167,7 @@ struct OmFileSplitter {
                 }
                 
                 /// Interpolate missing time steps
-                runData.interpolateInplace(type: variable.interpolation, time: fullRunTime, grid: grid, locationRange: location)
+                runData.interpolateInplace(type: interpolation, time: fullRunTime, grid: grid, locationRange: location)
                 
                 /// Map timestamps into correct position
                 for (array, file) in zip(offsets.array, offsets.file) {
@@ -170,7 +179,7 @@ struct OmFileSplitter {
             return out
         }
 
-        let key = OmFileSystemManager.Variable(name: variable.omFileName.file, ensembleMember: time.ensembleMember, previousDay: time.previousDay)
+        let key = variable.directory(ensembleMember: time.ensembleMember, previousDay: time.previousDay)
         try await fileSystem.withChunks(domain: domain, variable: key, time: time.time, chunkLength: nTimePerFile,
                                         masterTimeRange: masterTimeRange, rolling: nMembers > 1) { omFile, offsets in
             try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)

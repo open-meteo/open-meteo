@@ -1,17 +1,4 @@
-/// Reader schemas describe stored fields, while `EcmwfVariable` remains the download union.
-/// Share storage metadata so reader and downloader filenames, units and interpolation agree.
 protocol EcmwfReaderVariable: GenericVariable, CaseIterable {}
-
-extension EcmwfReaderVariable {
-    private var storageVariable: EcmwfVariable { EcmwfVariable(rawValue: rawValue)! }
-
-    var omFileName: (file: String, level: Int) { storageVariable.omFileName }
-    var scalefactor: Float { storageVariable.scalefactor }
-    var interpolation: ReaderInterpolation { storageVariable.interpolation }
-    var unit: SiUnit { storageVariable.unit }
-    var isElevationCorrectable: Bool { storageVariable.isElevationCorrectable }
-    var storePreviousForecast: Bool { storageVariable.storePreviousForecast }
-}
 
 /// Stored fields for IFS 0.25° deterministic, ensemble and mean/spread products.
 enum EcmwfIfsVariable: String, StringEnumHashable, EcmwfReaderVariable {

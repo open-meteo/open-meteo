@@ -5,6 +5,39 @@ import Testing
 @testable import App
 
 struct OmSpatialTimestepWriterTests {
+    @Test func era5PressureSurvivesPacking() async throws {
+        try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
+        let domain = MultistepTestDomain(domainRegistry: .copernicus_era5)
+        let run = Timestamp(2026, 11, 17)
+        let writer = OmSpatialTimestepWriter(domain: domain, run: run, time: run, storeOnDisk: false, realm: nil, logger: Logger(label: "pressure-test"))
+        try await writer.write(member: 0, variable: Era5Variable.pressure_msl, data: Array(repeating: 101320, count: domain.grid.count))
+        let handles = try await writer.finalise()
+        let handle = try #require(handles.first)
+        let values = try await handle.reader.read()
+        #expect(values.first == 101320)
+        let field = try #require(ReaderSchema.era5.field(.surface(.pressure_msl)))
+        let pressure = field.metadata(for: domain.domainRegistry).scale(data: values, modelElevation: 0, targetElevation: 0)
+        #expect(pressure.unit == .hectopascal)
+        #expect(pressure.data.first == 1013.2)
+    }
+
+    @Test func duplicateFieldsShareStorageAcrossSchemas() async throws {
+        try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
+        let domain = MultistepTestDomain()
+        let run = Timestamp(2026, 11, 17)
+        let writer = OmSpatialTimestepWriter(domain: domain, run: run, time: run, storeOnDisk: false, realm: nil, logger: Logger(label: "field-test"))
+        let field = EcmwfVariable.temperature_2m.weatherField
+        let data = Array(repeating: Float(4), count: domain.grid.count)
+        try await writer.write(member: 0, variable: field, data: data)
+        #expect(await writer.contains(member: 0, variable: EcmwfIfsVariable.temperature_2m))
+        #expect(await !writer.contains(member: 1, variable: field))
+        try await writer.write(member: 0, variable: EcmwfIfsVariable.temperature_2m, data: data)
+        try await writer.write(member: 0, variable: field.ensemble(isSpread: true), data: data)
+        let handles = try await writer.finalise()
+        #expect(handles.map { $0.variable.omFileName.file } == ["temperature_2m", "temperature_2m_spread"])
+        #expect(handles.map { $0.variable.unit } == [.celsius, .kelvin])
+    }
+
     @Test func waveDragRetainsPrecisionThroughStorageAndFormatting() async throws {
         try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)
         let domain = MultistepTestDomain()
@@ -49,7 +82,7 @@ struct OmSpatialTimestepWriterTests {
 private struct MultistepTestDomain: GenericDomain {
     var countEnsembleMember: Int { 51 }
     var grid: any Gridable { RegularGrid(nx: 800, ny: 3, latMin: 0, lonMin: 0, dx: 0.1, dy: 0.1) }
-    var domainRegistry: DomainRegistry { .ecmwf_ifs01_ensemble }
+    var domainRegistry: DomainRegistry = .ecmwf_ifs01_ensemble
     var domainRegistryStatic: DomainRegistry? { nil }
     var dtSeconds: Int { 10800 }
     var updateIntervalSeconds: Int { 21600 }

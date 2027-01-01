@@ -10,9 +10,9 @@ struct GribDeaveragerTests {
                 for (start, end, cumulative, difference, average) in steps {
                     let input = (0..<length).map { $0 == 3 ? Float.nan : Float(($0 % 17 + 1) * cumulative) }
                     var array = Array2D(data: input, nx: length, ny: 1)
-                    let keep = await deaverager.deaccumulateIfRequired(variable: "test", member: 0, stepType: stepType, startStep: start, currentStep: end, array2d: &array)
+                    let keep = await deaverager.deaccumulateIfRequired(variable: EcmwfVariable.precipitation, member: 0, stepType: stepType, startStep: start, currentStep: end, array2d: &array)
                     #expect(keep)
-                    #expect(await deaverager.lastStep("test", 0) == end)
+                    #expect(await deaverager.lastStep(EcmwfVariable.precipitation, 0) == end)
                     let factor = stepType == "accum" ? difference : average
                     #expect(array.data.enumerated().allSatisfy { index, value in
                         index == 3 ? value.isNaN : value == Float((index % 17 + 1) * factor)
