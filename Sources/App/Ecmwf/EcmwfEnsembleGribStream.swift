@@ -432,6 +432,16 @@ extension DownloadEcmwfCommand {
             }
             return url
         }
+        // Free the previous cycle's storage before downloading this source.
+        try Task.checkCancellation()
+        let previous = GribRunFilenames(run: run.subtract(hours: 6))
+        for variable in variables {
+            let filename = previous.forecast(variable: variable.rawValue, control: control)
+            try manager.removeItemIfExists(at: root.appendingPathComponent(filename).path)
+        }
+        if canSaveElevation && !hasElevation {
+            try manager.removeItemIfExists(at: root.appendingPathComponent(previous.elevation).path)
+        }
         try await curl.downloadChunked(files: filesToDownload, nConcurrent: downloadConcurrent, deadLineHours: 5.5) { chunk in
             try writer.consume(chunk.bytes, hour: hours[chunk.fileIndex])
             if let length = chunk.finalLength { try writer.finishObject(expectedBytes: length) }
