@@ -136,14 +136,10 @@ extension GribMessage {
 }
 
 struct GribArray2D {
-    var bitmap: [Int]
-    var double: [Double]
     var array: Array2D
 
     public init(nx: Int, ny: Int) {
         array = Array2D(data: [Float](repeating: .nan, count: nx * ny), nx: nx, ny: ny)
-        bitmap = .init(repeating: 0, count: nx * ny)
-        double = .init(repeating: .nan, count: nx * ny)
     }
 
     /// Read data as 2D grid assuming given `nx` and `ny`. Error is dimensions to not agree
@@ -170,16 +166,9 @@ struct GribArray2D {
                 fatalError("GRIB dimensions (nx=\(nx), ny=\(ny)) do not match domain grid dimensions (nx=\(array.nx), ny=\(array.ny))")
             }
         }
-        try message.loadDoubleNotNaNChecked(into: &double)
-        for i in double.indices {
-            array.data[i] = Float(double[i])
-        }
-        if try message.loadBitmap(into: &bitmap) {
-            for i in bitmap.indices {
-                if bitmap[i] == 0 {
-                    array.data[i] = .nan
-                }
-            }
+        try message.loadFloat(into: &array.data)
+        guard array.data.count == array.count else {
+            throw EccodesError.cannotGetData
         }
 
         /// Some global grids start at latitude 90 and longitude 0. As a convention we always use -90 and -180.

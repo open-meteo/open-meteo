@@ -1,9 +1,25 @@
 import Foundation
 import NIOCore
+import SwiftEccodes
 import Testing
 @testable import App
 
 @Suite struct GribStreamTests {
+    @Test func maskedGridPreservesMissingCells() throws {
+        // A 2 × 2 GRIB2 field with 3 m/s on the diagonal and two missing cells.
+        let packed = try #require(Data(base64Encoded:
+            "R1JJQv//AAIAAAAAAAAAtAAAABUBAGIAAAQAAQfXAxcMAAAAAgAAAEgDAAAAAAQAAAAABv///////////////////wAAAAIAAAACAAAAAP////8Dk4cAAAAAADAAAAAAAcnDgAAehIAAHoSAAAAAACIEAAAAAAICAP+AAAAAAQAAAAAB//////////////8AAAAVBQAAAAIAAEBAAAAAAAAAAAAAAAAHBgCQAAAABQc3Nzc3"
+        ))
+        let grid = try packed.withUnsafeBytes { bytes in
+            let message = try SwiftEccodes.getMessage(memory: bytes)
+            return try message.to2D(nx: 2, ny: 2, shift180LongitudeAndFlipLatitudeIfRequired: false)
+        }
+        #expect(grid.array.data[0] == 3)
+        #expect(grid.array.data[1].isNaN)
+        #expect(grid.array.data[2].isNaN)
+        #expect(grid.array.data[3] == 3)
+    }
+
     @Test func concurrentWindSubmessagesStayInTheirStreams() async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             for index in 0..<64 {
@@ -32,10 +48,10 @@ import Testing
             continuation.finish()
         }
         var parameters = [Int]()
-        var values = [[Double]]()
+        var values = [[Float]]()
         for try await message in stream.decodeGrib() {
             parameters.append(try #require(message.get(attribute: "parameterNumber").flatMap(Int.init)))
-            values.append(try message.getDouble())
+            values.append(try message.getFloat())
         }
         #expect(parameters == [2, 3, 2, 3])
         #expect(values == [[3, 3, 3, 3], [4, 4, 4, 4], [3, 3, 3, 3], [4, 4, 4, 4]])

@@ -28,7 +28,7 @@ enum IconNativeGribDecoder {
         }
         // ecCodes expands a GRIB bitmap to the complete data-point sequence. Verifying the final
         // length protects the invariant that array offset equals the native cell index.
-        let values = try message.getFloats()
+        let values = try message.getFloat()
         guard values.count == identity.cellCount else {
             throw IconNativeGribError.invalidValueCount(expected: identity.cellCount, actual: values.count)
         }
