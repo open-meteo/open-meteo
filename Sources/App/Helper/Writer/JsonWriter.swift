@@ -149,28 +149,23 @@ extension ForecastapiResult.PerLocation {
             }
             b.buffer.writeString("]")
 
-            /// Write data
+            // Reuse storage across variables and ensemble members.
+            var numberBytes = [UInt8]()
             for e in section.columns {
                 b.buffer.writeString(",")
                 b.buffer.writeString("\"\(e.variable)\":")
                 b.buffer.writeString("[")
-                var firstValue = true
                 switch e.data {
                 case .float(let floats):
-                    for v in floats {
-                        if firstValue {
-                            firstValue = false
-                        } else {
-                            b.buffer.writeString(",")
-                        }
-                        if v.isFinite {
-                            b.buffer.writeString(v.formatted(decimals: e.unit.significantDigits))
-                        } else {
-                            b.buffer.writeString("null")
-                        }
+                    let size = ForecastJSONNumbers.blockSize
+                    for start in stride(from: 0, to: floats.count, by: size) {
+                        let block = floats[start..<min(start + size, floats.count)]
+                        ForecastJSONNumbers.encode(block, decimals: e.unit.significantDigits, leadingComma: start != 0, into: &numberBytes)
+                        b.buffer.writeBytes(numberBytes)
                         try await b.flushIfRequired()
                     }
                 case .timestamp(let timestamps):
+                    var firstValue = true
                     for time in timestamps.iterate(format: timeformat, utc_offset_seconds: utc_offset_seconds, quotedString: true, onlyDate: false) {
                         if firstValue {
                             firstValue = false
