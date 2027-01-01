@@ -113,6 +113,7 @@ Apps:
 - [Typhoon](https://archisman-panigrahi.github.io/typhoon) A stylish weather app for GNU/Linux that acts as a desktop widget
 - [Ullr Says](https://ullrsays.com/) Free "ski today, call in sick, or stay home?" verdicts for 90 ski areas in the western US and Canada, from Open-Meteo summit and base forecasts.
 - [UVI Today](https://uvi.today) UV index forecasts with WHO sun protection guidelines, using CAMS air quality data via Open-Meteo.
+- [Vacation Weather Map](https://vacationweathermap.com/en/) Free world map for choosing where to travel in a given month, built on 1991 to 2020 climate data from Open-Meteo, corrected with official weather station normals.
 - [Weather Please](https://github.com/ggaidelevicius/weather-please/) Clean and minimal new tab replacement for browsers
 - - [Deniz Hava Pro](https://havadeniz.com) Free marine weather and workability planning for ports, breakwaters and offshore operations (TR/EN/AR)
 - [Weather](https://github.com/GustavLindberg99/AndroidWeather) Free, open source, simple and complete weather app for Android
