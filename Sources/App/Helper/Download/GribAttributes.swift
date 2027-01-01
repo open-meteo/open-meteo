@@ -98,8 +98,4 @@ extension GribMessage {
         let validityDate = try getOrThrow(attribute: "validityDate")
         return try Timestamp.from(yyyymmdd: "\(validityDate)\(Int(validityTime)!.zeroPadded(len: 4))")
     }
-    
-    func getFloats() throws -> [Float] {
-        return try getDouble().map(Float.init)
-    }
 }
