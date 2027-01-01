@@ -23,7 +23,7 @@ struct EcmwfLocalGribFileTests {
                     #expect(file.fields.map(\.range) == [0..<data.count, 0..<data.count, data.count..<2 * data.count, data.count..<2 * data.count])
                     // These small, unaligned messages share pages; repeated reads must remain valid.
                     for index in [3, 0, 2, 1, 3, 0] {
-                        let values = try file.withMessage(field: file.fields[index]) { try $0.getDouble() }
+                        let values = try file.withMessage(field: file.fields[index]) { try $0.getFloat() }
                         #expect(values == Array(repeating: index.isMultiple(of: 2) ? 3 : 4, count: 4))
                     }
                 }

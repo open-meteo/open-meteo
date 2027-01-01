@@ -1,5 +1,5 @@
 {
-  "originHash" : "11707fe9587fe472b686bf7b5b17a565b3364dd7317171d4a9ebf8f33db25b83",
+  "originHash" : "299390f5c6edcac3b4174def783674a7e22fd5ae82939cd2a1d6c774abff0c99",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -311,8 +311,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/patrick-zippenfenig/SwiftEccodes.git",
       "state" : {
-        "revision" : "98b77f84a2f5a890eb9a7d0c584174decfd66ce7",
-        "version" : "1.1.1"
+        "revision" : "885112691a7c764ac3debc6214311ac539500842",
+        "version" : "1.2.0"
       }
     },
     {

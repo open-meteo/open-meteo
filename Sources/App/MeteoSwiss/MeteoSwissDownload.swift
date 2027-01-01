@@ -143,7 +143,7 @@ struct MeteoSwissDownload: AsyncCommand {
                     for message in try await curl.downloadGrib(url: url, bzip2Decode: false) {
                         let stepRange = try message.getOrThrow(attribute: "stepRange")
                         let stepType = try message.getOrThrow(attribute: "stepType")
-                        let rawData = try message.getFloats()
+                        let rawData = try message.getFloat()
                         let member = message.getLong(attribute: "perturbationNumber") ?? 0
                         var array2d = Array2D(data: mapping.map { rawData[$0] }, nx: nx, ny: ny)
                         if let fma = variable.multiplyAdd {
@@ -240,13 +240,13 @@ struct MeteoSwissDownload: AsyncCommand {
             let name = try message.getOrThrow(attribute: "shortName")
             switch name {
             case "tlon":
-                longitudes = try message.getFloats()
+                longitudes = try message.getFloat()
             case "tlat":
-                latitudes = try message.getFloats()
+                latitudes = try message.getFloat()
             case "lsm":
-                landmask = try message.getFloats()
+                landmask = try message.getFloat()
             case "h":
-                height = try message.getFloats()
+                height = try message.getFloat()
             default:
                 break
             }
