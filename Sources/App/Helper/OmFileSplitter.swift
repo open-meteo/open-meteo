@@ -346,7 +346,7 @@ struct OmFileSplitter {
                 [UInt64(block.y.count), UInt64(block.x.count), UInt64(nTimePerFile)] :
                 [UInt64(block.y.count), UInt64(block.x.count), UInt64(nMembers), UInt64(nTimePerFile)]
             for (writer, data) in zip(writers, block.data) {
-                try await writer.write.writeDataConcurrent(array: data, arrayDimensions: dimensions, nConcurrent: concurrent)
+                try await writer.write.writeSpatialBlock(array: data, arrayDimensions: dimensions, nConcurrent: concurrent)
             }
         }
 
@@ -486,7 +486,7 @@ struct OmFileSplitter {
         })
         for try await block in prepared {
             try statisticsWriter?.write(arrays: block.statistics, yCount: block.y.count, xCount: block.x.count)
-            try await writer.writeDataConcurrent(
+            try await writer.writeSpatialBlock(
                 array: block.data,
                 arrayDimensions: nMembers <= 1 ?
                     [UInt64(block.y.count), UInt64(block.x.count), UInt64(fileTime.count)] :

@@ -23,6 +23,45 @@ struct ParallelSpatialConversionTests {
         #expect(payload.timeRangeDt == nil)
     }
 
+    private func compressedBlocks(workers: Int, reference: Bool) async throws -> Data {
+        let buffer = DataAsClass(data: Data())
+        let writer = OmFileWriter(fn: buffer, initialCapacity: 1024)
+        let array = try writer.prepareArray(type: Float.self, dimensions: [2, 17, 3, 7],
+                                           chunkDimensions: [1, 5, 1, 7], compression: .pfor_delta2d_int16,
+                                           scale_factor: 10, add_offset: 0)
+        // The final chunk covers two columns. In the second row it is entirely missing.
+        for y in 0..<2 {
+            let values: [Float] = (0..<(17 * 3 * 7)).map { i in
+                (i + y).isMultiple(of: 13) || (y == 1 && i >= 15 * 3 * 7) ? .nan : Float(i - 42 + y) / 8
+            }
+            if reference {
+                try await array.writeDataConcurrent(array: values, arrayDimensions: [1, 17, 3, 7], nConcurrent: workers)
+            } else {
+                try await array.writeSpatialBlock(array: values, arrayDimensions: [1, 17, 3, 7], nConcurrent: workers)
+            }
+        }
+        let root = try writer.write(array: array.finalise(), name: "", children: [])
+        try writer.writeTrailer(rootVariable: root)
+        return buffer.data
+    }
+
+    @Test(arguments: [1, 3])
+    func spatialCompressionPreservesBytes(workers: Int) async throws {
+        let expected = try await compressedBlocks(workers: 1, reference: true)
+        let actual = try await compressedBlocks(workers: workers, reference: false)
+        #expect(!actual.isEmpty)
+        #expect(expected == actual)
+    }
+
+    @Test func serialCompressionChecksCancellation() async {
+        await #expect(throws: CancellationError.self) {
+            _ = try await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await compressedBlocks(workers: 1, reference: false)
+            }.value
+        }
+    }
+
     @Test
     func collectedTimestepsProduceInterpolatedTimeSeriesHandle() async throws {
         try FileManager.default.createDirectory(atPath: OpenMeteo.tempDirectory, withIntermediateDirectories: true)

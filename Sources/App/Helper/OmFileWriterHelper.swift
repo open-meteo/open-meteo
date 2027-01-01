@@ -4,6 +4,22 @@ import SwiftNetCDF
 import Vapor
 import OmFileIO
 
+extension OmFileWriterArray where OmType == Float {
+    /// Each variable can already be running in its own task. With a single
+    /// spatial worker the concurrent encoder would still create a child task
+    /// and copy its output for every compressed chunk, with no parallelism.
+    func writeSpatialBlock(array: [Float], arrayDimensions: [UInt64], nConcurrent: Int) async throws {
+        guard nConcurrent > 0 else { throw Abort(.badRequest, reason: "Invalid spatial concurrency") }
+        if nConcurrent == 1 {
+            try Task.checkCancellation()
+            try writeData(array: array, arrayDimensions: arrayDimensions)
+            try Task.checkCancellation()
+            return
+        }
+        try await writeDataConcurrent(array: array, arrayDimensions: arrayDimensions, nConcurrent: nConcurrent)
+    }
+}
+
 /// Small helper class to generate compressed files
 public final class OmFileWriterHelper: Sendable {
     public let dimensions: [Int]
@@ -93,7 +109,7 @@ public final class OmFileWriterHelper: Sendable {
             transposeTime += block.transpose
             interpolationTime += block.interpolation
             let writeStart = DispatchTime.now()
-            try await array.writeDataConcurrent(array: block.data, arrayDimensions: [UInt64(block.rows), UInt64(grid.nx), UInt64(time.count)], nConcurrent: nConcurrent)
+            try await array.writeSpatialBlock(array: block.data, arrayDimensions: [UInt64(block.rows), UInt64(grid.nx), UInt64(time.count)], nConcurrent: nConcurrent)
             writeTime += writeStart.timeElapsedSeconds()
         }
         let finaliseStart = DispatchTime.now()
