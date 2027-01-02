@@ -11,18 +11,26 @@ import OmFileIO
 struct GenericVariableHandle: Sendable {
     let variable: any GenericVariable
     let time: TimerangeDt
+    /// Physical columns of a compact rolling forecast. Other handles have a regular axis.
+    let timestamps: [Timestamp]?
     let member: Int
     let reader: OmFileReaderArray<MmapFile, Float>
     let domain: any GenericDomain
 
-    public init(variable: any GenericVariable, time: Timestamp, member: Int, fn: FileHandle, domain: any GenericDomain) async throws {
+    public init(variable: any GenericVariable, time: Timestamp, member: Int, fn: FileHandle, domain: any GenericDomain, timestamps: [Timestamp]? = nil) async throws {
         self.reader = try await OmFileReader(fn: try MmapFile(fn: fn)).expectArray(of: Float.self)
         let dimensions = reader.getDimensions()
         let nt = dimensions.count == 3 ? Int(dimensions[2]) : 1
         guard dimensions[0] == domain.grid.ny && dimensions[1] == domain.grid.nx else {
             fatalError("Dimensions do not match \(dimensions). Ny \(domain.grid.ny), Nx \(domain.grid.nx)")
         }
-        self.time = TimerangeDt(start: time, nTime: nt, dtSeconds: domain.dtSeconds)
+        self.timestamps = timestamps
+        if let timestamps {
+            guard let last = timestamps.last, timestamps.count == nt, last >= time else { throw OmTimeAxisError.invalidTimesteps }
+            self.time = TimerangeDt(start: time, to: last.add(domain.dtSeconds), dtSeconds: domain.dtSeconds)
+        } else {
+            self.time = TimerangeDt(start: time, nTime: nt, dtSeconds: domain.dtSeconds)
+        }
         self.variable = variable
         self.member = member
         self.domain = domain
@@ -31,6 +39,7 @@ struct GenericVariableHandle: Sendable {
     public init(variable: any GenericVariable, time: TimerangeDt, member: Int, reader: OmFileReaderArray<MmapFile, Float>, domain: any GenericDomain) {
         self.variable = variable
         self.time = time
+        self.timestamps = nil
         self.member = member
         self.reader = reader
         self.domain = domain
@@ -325,6 +334,16 @@ struct GenericVariableHandle: Sendable {
         try ncVariable.setAttribute("add_offset", Float(0))
         try ncVariable.setAttribute("_FillValue", T.max)
         for handle in handles {
+            // Debug exports use regular time coordinates. Leave absent steps at the fill value.
+            if let timestamps = handle.timestamps {
+                for (column, timestamp) in timestamps.enumerated() {
+                    guard let offset = time.index(of: timestamp) else { throw OmTimeAxisError.invalidTimesteps }
+                    let values = try await handle.reader.read(range: [0..<UInt64(grid.ny), 0..<UInt64(grid.nx), UInt64(column)..<UInt64(column + 1)])
+                    let packed = values.map { T(exactly: ($0 * scalefactor).rounded(.towardZero)) ?? T.max }
+                    try ncVariable.write(packed, offset: [offset, handle.member, 0, 0], count: [1, 1, grid.ny, grid.nx])
+                }
+                continue
+            }
             let data = try await handle.reader.read()
             let nt = handle.time.count
             let timeArrayIndex = time.index(of: handle.time.range.lowerBound)!
@@ -397,7 +416,38 @@ struct GenericVariableHandle: Sendable {
                 try await writeNetcdf(path: path, handles: handles, time: time, nMembers: nMembers, compression: effectiveCompression)
             }
 
-            let progress = TransferAmountTracker(logger: logger, totalSize: nx * ny * time.count * nMembers * MemoryLayout<Float>.size, name: "Convert \(variable.rawValue)\(nMembersStr) \(time.prettyString())")
+            let timestamps: [Timestamp]?
+            if nMembers > 1, domain.domainRegistry.useRollingDays != nil {
+                // ICON EPS and other spatial writers supply one handle per member
+                // and valid time. Build one shared axis from the actual samples
+                // for this variable, since some fields skip forecast hours.
+                var valid = Set<Timestamp>()
+                for handle in handles {
+                    if let samples = handle.timestamps {
+                        valid.formUnion(samples)
+                    } else if handle.time.count == 1 {
+                        valid.insert(handle.time.range.lowerBound)
+                    } else {
+                        valid.formUnion(handle.time)
+                    }
+                }
+                timestamps = valid.sorted()
+            } else {
+                timestamps = nil
+            }
+            let width = timestamps?.count ?? time.count
+            // Resolve positions once per handle, outside the spatial block loop.
+            let columns = timestamps.map { Dictionary(uniqueKeysWithValues: zip($0, $0.indices)) }
+            let inputs = try handles.map { handle -> (handle: Self, start: Int) in
+                let first = handle.timestamps?.first ?? handle.time.range.lowerBound
+                guard let start = columns?[first] ?? time.index(of: first) else { throw OmTimeAxisError.invalidTimesteps }
+                if let samples = handle.timestamps {
+                    guard let timestamps, timestamps[start...].starts(with: samples) else { throw OmTimeAxisError.invalidTimesteps }
+                }
+                return (handle, start)
+            }
+
+            let progress = TransferAmountTracker(logger: logger, totalSize: nx * ny * width * nMembers * MemoryLayout<Float>.size, name: "Convert \(variable.rawValue)\(nMembersStr) \(time.prettyString())")
 
             let variableUploadQueues = multipartUploadQueues.filter {
                 !$0.onlyProbabilityTimeSeries || variable.omFileName.file == ProbabilityVariable.precipitation_probability.omFileName.file
@@ -411,13 +461,12 @@ struct GenericVariableHandle: Sendable {
                 statisticsWriter = nil
             }
 
-            try await om.updateFromTimeOrientedStreaming3D(variable: variable.omFileName.file, run: run ?? time.range.lowerBound, time: time, scalefactor: variable.scalefactor, compression: effectiveCompression, onlyGeneratePreviousDays: onlyGeneratePreviousDays, multipartUploadQueues: variableUploadQueues, concurrent: spatialConcurrent, statisticsWriter: statisticsWriter) { yRange, xRange, memberRange in
+            try await om.updateFromTimeOrientedStreaming3D(variable: variable.omFileName.file, run: run ?? time.range.lowerBound, time: time, scalefactor: variable.scalefactor, compression: effectiveCompression, onlyGeneratePreviousDays: onlyGeneratePreviousDays, multipartUploadQueues: variableUploadQueues, concurrent: spatialConcurrent, statisticsWriter: statisticsWriter, timestamps: timestamps) { yRange, xRange, memberRange in
                 let nLoc = yRange.count * xRange.count
-                var data3d = Array3DFastTime(nLocations: nLoc, nLevel: memberRange.count, nTime: time.count)
+                var data3d = Array3DFastTime(nLocations: nLoc, nLevel: memberRange.count, nTime: width)
                 var readTemp = [Float]()
-                for reader in handles {
+                for (reader, timeArrayIndex) in inputs {
                     let nDimensions = reader.reader.getDimensionsCount()
-                    let timeArrayIndex = time.index(of: reader.time.range.lowerBound)!
                     guard memberRange.contains(UInt64(reader.member)) else {
                         fatalError("Invalid reader.member \(reader.member) for range \(memberRange)")
                     }
@@ -430,13 +479,13 @@ struct GenericVariableHandle: Sendable {
                         /// Dimensions [y, x, time]
                         /// Number of time steps in this file
                         let nt = reader.reader.withDimensions { $0[2] }
-                        guard nt == reader.time.count else {
+                        guard nt == (reader.timestamps?.count ?? reader.time.count) else {
                             fatalError("invalid timesteps")
                         }
                         // Flatten member/time into the destination's last dimension.
                         try await reader.reader.read(into: &data3d.data, range: [yRange, xRange, 0..<nt],
-                            intoCubeOffset: [0, 0, UInt64(reader.member * time.count + timeArrayIndex)],
-                            intoCubeDimension: [UInt64(yRange.count), UInt64(xRange.count), UInt64(memberRange.count * time.count)])
+                            intoCubeOffset: [0, 0, UInt64(reader.member * width + timeArrayIndex)],
+                            intoCubeDimension: [UInt64(yRange.count), UInt64(xRange.count), UInt64(memberRange.count * width)])
                     } else {
                         // Single time step
                         if readTemp.isEmpty { readTemp = [Float](repeating: .nan, count: nLoc) }
@@ -445,17 +494,12 @@ struct GenericVariableHandle: Sendable {
                     }
                 }
                 
-                let locationRange1D = RegularGridSlice(grid: domain.grid, yRange: Int(yRange.lowerBound) ..< Int(yRange.upperBound), xRange: Int(xRange.lowerBound) ..< Int(xRange.upperBound))
+                if timestamps == nil {
+                    let locations = RegularGridSlice(grid: domain.grid, yRange: Int(yRange.lowerBound)..<Int(yRange.upperBound), xRange: Int(xRange.lowerBound)..<Int(xRange.upperBound))
+                    data3d.interpolateInplace(type: variable.interpolation, time: time, grid: domain.grid, locationRange: locations)
+                }
 
-                // Interpolate all missing values
-                data3d.interpolateInplace(
-                    type: variable.interpolation,
-                    time: time,
-                    grid: domain.grid,
-                    locationRange: locationRange1D
-                )
-
-                await progress.add(nLoc * memberRange.count * time.count * MemoryLayout<Float>.size)
+                await progress.add(nLoc * memberRange.count * width * MemoryLayout<Float>.size)
                 return ArraySlice(data3d.data)
             }
             if let statisticsWriter {

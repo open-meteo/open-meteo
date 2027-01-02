@@ -3,6 +3,19 @@ import Foundation
 import Testing
 
 @Suite struct ArrayTests {
+    @Test func flipLatitudePerTimestep() {
+        var data: [Float] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        data.flipLatitude(nt: 2, ny: 2, nx: 3)
+        #expect(data == [4, 5, 6, 1, 2, 3, 10, 11, 12, 7, 8, 9])
+    }
+
+    @Test func flipLatitudePreservesMiddleRowAndNaN() {
+        var grid = Array2D(data: [1, .nan, 3, 4, 5, 6], nx: 2, ny: 3)
+        grid.flipLatitude()
+        #expect(grid.data.prefix(5) == [5, 6, 3, 4, 1])
+        #expect(grid.data[5].isNaN)
+    }
+
     @Test func solarInterpolationSparseLocationsAndMembers() {
         let grid = RegularGrid(nx: 4, ny: 1, latMin: 40, lonMin: -76, dx: 1, dy: 1)
         let time = TimerangeDt(start: Timestamp(2026, 6, 1, 12), nTime: 8, dtSeconds: 600)

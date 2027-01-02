@@ -3,16 +3,15 @@ import OmFileFormat
 import OmFileIO
 @preconcurrency import SwiftEccodes
 
-/// Scan headers once, retaining only byte ranges and submessage numbers. Grids
-/// are decoded on demand; consumed file-backed pages are released from memory.
+/// The stream writer splits multi-field input into independent GRIB2 messages.
+/// Each range can be decoded without touching the shared ecCodes multi-field reader.
 final class EcmwfLocalGribFile: Sendable {
     struct Field: Sendable {
         let range: Range<Int>
-        let submessage: Int
-        let shortName: String
-        let level: Int
-        let typeOfLevel: String
-        let member: Int
+        let header: GribMeta
+        let hour: Int
+
+        var member: Int { Int(header.perturbationNumber ?? 0) }
     }
 
     enum Failure: Error {
@@ -23,6 +22,14 @@ final class EcmwfLocalGribFile: Sendable {
     let mapping: MmapFile
     let fields: [Field]
 
+    /// The streaming writer already indexed the selected fields before writing.
+    init(handle: FileHandle, fields: [Field]) throws {
+        mapping = try MmapFile(fn: handle)
+        guard fields.last?.range.upperBound == mapping.count else { throw Failure.invalidMetadata }
+        self.fields = fields
+    }
+
+    /// Rebuild the in-memory field offsets and metadata from a cached file.
     init(handle: FileHandle, source: String) throws {
         let mapping = try MmapFile(fn: handle)
         var fields = [Field]()
@@ -30,26 +37,29 @@ final class EcmwfLocalGribFile: Sendable {
         while offset < mapping.count {
             try Task.checkCancellation()
             let remaining = try mapping.getData(offset: offset, count: mapping.count - offset)
-            guard let header = try GribAsyncStreamHelper.seekGrib(memory: remaining), header.offset == 0,
-                  header.length >= 20, header.length <= remaining.count else {
+            guard remaining.count >= 20, remaining.loadUnaligned(as: UInt32.self).bigEndian == 0x47524942,
+                  remaining[7] == 2,
+                  let length = Int(exactly: remaining.loadUnaligned(fromByteOffset: 8, as: UInt64.self).bigEndian),
+                  length >= 20, length <= remaining.count,
+                  remaining.loadUnaligned(fromByteOffset: length - 4, as: UInt32.self) == 0x37373737 else {
                 throw Failure.invalidMessage(source: source, offset: offset)
             }
-            let range = offset..<offset + header.length
-            let bytes = try mapping.getData(offset: range.lowerBound, count: range.count)
-            guard bytes.suffix(4).elementsEqual([55, 55, 55, 55]) else {
-                throw Failure.invalidMessage(source: source, offset: offset)
-            }
-            let messages = try GribAsyncStreamHelper.decodeMessages(memory: bytes)
-            guard !messages.isEmpty else { throw Failure.invalidMessage(source: source, offset: offset) }
-            for (submessage, message) in messages.enumerated() {
-                guard let shortName = message.get(attribute: "shortName"),
-                      let level = message.getLong(attribute: "level"),
-                      let typeOfLevel = message.get(attribute: "typeOfLevel") else {
-                    throw Failure.invalidMessage(source: source, offset: offset)
+            let range = offset..<offset + length
+            // Jump over bitmaps and packed grids without faulting their pages in.
+            var position = 16
+            var product: GribMeta?
+            while position < length - 4 {
+                guard length - 4 - position >= 5 else { throw Failure.invalidMessage(source: source, offset: offset + position) }
+                let size = Int(remaining.loadUnaligned(fromByteOffset: position, as: UInt32.self).bigEndian)
+                guard size >= 5, size <= length - 4 - position else { throw Failure.invalidMessage(source: source, offset: offset + position) }
+                if remaining[position + 4] == 4 {
+                    product = try GribMeta(discipline: remaining[6], section: UnsafeRawBufferPointer(rebasing: remaining[position..<position + size]))
+                    break
                 }
-                fields.append(Field(range: range, submessage: submessage, shortName: shortName, level: level,
-                                    typeOfLevel: typeOfLevel, member: message.getLong(attribute: "perturbationNumber") ?? 0))
+                position += size
             }
+            guard let header = product, let hour = header.endHour else { throw Failure.invalidMetadata }
+            fields.append(Field(range: range, header: header, hour: hour))
             offset = range.upperBound
         }
         self.mapping = mapping
@@ -59,7 +69,6 @@ final class EcmwfLocalGribFile: Sendable {
     func withMessage<T>(field: Field, body: (GribMessage) throws -> T) throws -> T {
         return try withExtendedLifetime(mapping) {
             let bytes = try mapping.getData(offset: field.range.lowerBound, count: field.range.count)
-            let messages = try GribAsyncStreamHelper.decodeMessages(memory: bytes)
             defer {
                 let pageSize = Int(getpagesize())
                 // Round inward so adjacent GRIB messages keep their shared pages.
@@ -69,7 +78,7 @@ final class EcmwfLocalGribFile: Sendable {
                     mapping.adviseData(offset: start, count: end - start, advice: .dontneed)
                 }
             }
-            return try body(messages[field.submessage])
+            return try body(SwiftEccodes.getMessage(memory: bytes))
         }
     }
 }

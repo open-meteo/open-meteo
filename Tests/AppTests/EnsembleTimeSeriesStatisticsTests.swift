@@ -23,6 +23,17 @@ struct EnsembleTimeSeriesStatisticsTests {
         #expect(probability[5] == 25)
     }
 
+    @Test func nativeIntervalStatistics() {
+        let run = Timestamp(2026, 11, 24)
+        let time = TimerangeDt(start: run, nTime: 6, dtSeconds: 3600)
+        let data = Array3DFastTime(data: [0.2, 0.2, 0.4, 0.3], nLocations: 1, nLevel: 2, nTime: 2)
+        let arrays = OmEnsembleStatisticsWriter.calculate(data: data, meanAndSpread: true, probability: true, time: time, intervals: [1..<3, 3..<6])
+        #expect(arrays[0][2] == 0.3 && arrays[0][5] == 0.25)
+        #expect(arrays[0][3].isNaN && arrays[1][3].isNaN)
+        #expect(arrays[2][0].isNaN)
+        #expect(arrays[2].dropFirst() == [100, 100, 50, 50, 50])
+    }
+
     @Test func parallelSamplerPreservesMeanSpreadAndMissingValues() async {
         let sampler = ArrayMeanStdDevSampler()
         await sampler.ingest([1, 2, 3, 4, 5, 6, 7])

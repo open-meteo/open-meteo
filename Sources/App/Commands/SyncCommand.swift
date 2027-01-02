@@ -536,7 +536,7 @@ extension SyncCommand {
         case failed(errno: Int32)
     }
 
-    /// Like Curl.downloadChunked(files:), share one request budget across up to three files
+    /// Share one request budget across up to three files
     /// and write response fragments directly to disjoint offsets. Sync must replace stale
     /// destinations, preserve modification times and protect against changing remote files.
     func downloadFiles(client: HTTPClient, files: [SyncFileDownload], nConcurrent: Int,

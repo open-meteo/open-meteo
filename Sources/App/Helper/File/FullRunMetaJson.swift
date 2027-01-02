@@ -30,6 +30,7 @@ struct FullRunMetaJson: Codable {
         }
         let data = try meta.jsonEncodedData()
         let path = FullRunMetaFile.run(domain.domainRegistry, run)
+        try path.createDirectory()
         try data.writeAtomic(path: path.getFilePath())
         let pathLatest = FullRunMetaFile.latest(domain.domainRegistry)
         try data.writeAtomic(path: pathLatest.getFilePath())

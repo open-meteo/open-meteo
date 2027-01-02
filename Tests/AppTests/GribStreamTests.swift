@@ -5,6 +5,30 @@ import Testing
 @testable import App
 
 @Suite struct GribStreamTests {
+    @Test func metadataPreservesLocalCodesAndFractionalDepths() throws {
+        var bytes = try #require(Data(base64Encoded: "AAAAIgQAAAAAAAAC/6EAAAABAAAAA2QAAADqYP///////w=="))
+        bytes[17] = 0 // minutes
+        bytes[21] = 30
+        bytes[22...27] = Data([106, 2, 0, 0, 0, 7]) // 0.07 metres
+        bytes[28] = 220 // local surface code
+        let meta = try bytes.withUnsafeBytes { try GribMeta(discipline: 200, section: $0) }
+        #expect(meta.discipline == nil)
+        #expect(meta.disciplineCode == 200)
+        #expect(meta.forecastTime.unit == .minute)
+        #expect(meta.forecastTime.seconds == 1800)
+        #expect(meta.endHour == nil)
+        #expect(meta.perturbationNumber == nil)
+        #expect(meta.firstSurface.type == .depthBelowLand)
+        #expect(meta.firstSurface.value.integer() == nil)
+        #expect(meta.firstSurface.value.integer(decimalPlaces: -2) == 7)
+        #expect(meta.secondSurface.type == nil)
+        #expect(meta.secondSurface.code == 220)
+        bytes[8] = 99
+        #expect(throws: GribMeta.Failure.unsupportedTemplate(99)) {
+            try bytes.withUnsafeBytes { try GribMeta(discipline: 200, section: $0) }
+        }
+    }
+  
     @Test func maskedGridPreservesMissingCells() throws {
         // A 2 × 2 GRIB2 field with 3 m/s on the diagonal and two missing cells.
         let packed = try #require(Data(base64Encoded:

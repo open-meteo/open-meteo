@@ -11,13 +11,18 @@ public final actor TransferAmountTracker: Sendable {
     let startTime = Date()
     let lastPrint = Atomic(Date().timeIntervalSince1970)
     let logger: Logger
-    let totalSize: Int?
+    private var totalSize: Int?
     let name: String
 
     public init(logger: Logger, totalSize: Int?, name: String = "Transfer") {
         self.logger = logger
         self.totalSize = totalSize
         self.name = name
+    }
+
+    /// Refine a running estimate as individual object lengths become known.
+    public func updateTotalSize(_ bytes: Int) {
+        totalSize = bytes
     }
 
     /// Print status from time to time

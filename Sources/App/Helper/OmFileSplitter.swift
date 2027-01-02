@@ -3,6 +3,10 @@ import Foundation
 import Vapor
 import OmFileIO
 
+enum OmTimeAxisError: Error {
+    case invalidTimesteps
+}
+
 /// Read any time from multiple files
 struct OmFileSplitter {
     let domain: DomainRegistry
@@ -83,7 +87,7 @@ struct OmFileSplitter {
         /// Read individual runs from dedicated database
         if let run {
             try await fileSystem.withRun(domain: domain, run: run, variable: variable) { omFile in
-                guard let timestamps = omFile.timestamps else {
+                guard let timestamps = omFile.timestamps, !timestamps.isEmpty else {
                     return
                 }
                 let fullRunTime = TimerangeDt(start: timestamps[0], to: timestamps[timestamps.count - 1].add(time.dtSeconds), dtSeconds: time.dtSeconds)
@@ -104,7 +108,12 @@ struct OmFileSplitter {
         let key = OmFileSystemManager.Variable(name: variable, ensembleMember: time.ensembleMember, previousDay: time.previousDay)
         try await fileSystem.withChunks(domain: domain, variable: key, time: time.time, chunkLength: nTimePerFile,
                                         masterTimeRange: masterTimeRange, rolling: nMembers > 1) { omFile, offsets in
-            try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+            if let samples = omFile.timestamps, let range = omFile.timeRangeDt, samples.count != range.count {
+                // Rolling chunks contain the entire physical axis for one member.
+                try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: samples.count, nMembers: nMembers, location: location, level: level, timeOffsets: (samples.indices, samples.indices))
+            } else {
+                try await omFile.reader.willNeed3D(ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+            }
         }
     }
 
@@ -123,7 +132,7 @@ struct OmFileSplitter {
         /// Read individual runs from dedicated database
         if let run {
             try await fileSystem.withRun(domain: domain, run: run, variable: variable.omFileName.file) { omFile in
-                guard let timestamps = omFile.timestamps else {
+                guard let timestamps = omFile.timestamps, !timestamps.isEmpty else {
                     return
                 }
                 // Include hindcast samples and leave room to distribute the first accumulation back toward initialization.
@@ -132,40 +141,8 @@ struct OmFileSplitter {
                     return
                 }
                 
-                /// Fixed time resolution. Can use linear reads into output array
-                if fullRunTime.count == timestamps.count {
-                    try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
-                    return
-                }
-                
-                /// Run is using irregular time spacing. Read entire run and copy timestamps afterwards
-                var runData = [Float](repeating: .nan, count: fullRunTime.count * location.count)
-                // nTime is the destination row width per location, including gaps between stored timestamps.
-                try await omFile.reader.read3D(into: &runData, ny: ny, nx: nx, nTime: fullRunTime.count, nMembers: nMembers, location: location, level: level, timeOffsets: (file: 0..<timestamps.count, array:  0..<timestamps.count))
-                
-                /// Correct the timestep placement... E.g. DDDDD--- to DDDD-D-D-D
-                for t in timestamps.enumerated().reversed() {
-                    guard let pos = fullRunTime.index(of: t.element), pos != t.offset else {
-                        continue
-                    }
-                    for l in 0..<location.count {
-                        runData[l * fullRunTime.count + pos] = runData[l * fullRunTime.count + t.offset]
-                        runData[l * fullRunTime.count + t.offset] = .nan
-                    }
-                }
-                guard let grid = try await domain.getDomain()?.grid else {
-                    fatalError("Did not get domain grid for \(domain)")
-                }
-                
-                /// Interpolate missing time steps
-                runData.interpolateInplace(type: variable.interpolation, time: fullRunTime, grid: grid, locationRange: location)
-                
-                /// Map timestamps into correct position
-                for (array, file) in zip(offsets.array, offsets.file) {
-                    for l in 0..<location.count {
-                        out[l * nTime + array] = runData[l * fullRunTime.count + file]
-                    }
-                }
+                try await readForecast(omFile, timestamps: timestamps, time: fullRunTime, offsets: offsets, interpolation: variable.interpolation,
+                                       location: location, level: level, into: &out, nTime: nTime)
             }
             return out
         }
@@ -173,9 +150,56 @@ struct OmFileSplitter {
         let key = OmFileSystemManager.Variable(name: variable.omFileName.file, ensembleMember: time.ensembleMember, previousDay: time.previousDay)
         try await fileSystem.withChunks(domain: domain, variable: key, time: time.time, chunkLength: nTimePerFile,
                                         masterTimeRange: masterTimeRange, rolling: nMembers > 1) { omFile, offsets in
-            try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+            if let range = omFile.timeRangeDt, let timestamps = omFile.timestamps {
+                try await readForecast(omFile, timestamps: timestamps, time: range, offsets: offsets, interpolation: variable.interpolation,
+                                       location: location, level: level, into: &out, nTime: nTime)
+            } else {
+                try await omFile.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+            }
         }
         return out
+    }
+
+    /// Full runs and rolling forecasts share the same explicit time coordinate.
+    /// Read only the requested member and locations, including samples outside
+    /// the query needed for interpolation and backwards accumulation intervals.
+    private func readForecast(_ file: OmFileLocalRemoteOmReader, timestamps: [Timestamp], time: TimerangeDt,
+                              offsets: (file: Range<Int>, array: Range<Int>), interpolation: ReaderInterpolation,
+                              location: Range<Int>, level: Int, into out: inout [Float], nTime: Int) async throws {
+        if timestamps.count == time.count {
+            try await file.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location, level: level, timeOffsets: offsets)
+            return
+        }
+        // A short query can be regular even if the forecast becomes coarser later.
+        // Include the preceding interval so a multi-step total is never returned as one step.
+        if file.timeRangeDt != nil, !offsets.file.isEmpty,
+           let start = timestamps.firstIndex(of: time.range.lowerBound.add(offsets.file.lowerBound * time.dtSeconds)),
+           (start == 0 ? offsets.file.lowerBound <= 1 : timestamps[start - 1].distance(to: timestamps[start]) == time.dtSeconds),
+           offsets.file.count <= timestamps.count - start,
+           timestamps[start + offsets.file.count - 1] == time.range.lowerBound.add((offsets.file.upperBound - 1) * time.dtSeconds) {
+            try await file.reader.read3D(into: &out, ny: ny, nx: nx, nTime: nTime, nMembers: nMembers, location: location,
+                                         level: level, timeOffsets: (start..<(start + offsets.file.count), offsets.array))
+            return
+        }
+        var runData = [Float](repeating: .nan, count: time.count * location.count)
+        try await file.reader.read3D(into: &runData, ny: ny, nx: nx, nTime: time.count, nMembers: nMembers, location: location, level: level, timeOffsets: (timestamps.indices, timestamps.indices))
+        // Move backwards so expanding gaps never overwrites an unread sample.
+        for column in timestamps.indices.reversed() {
+            guard let position = time.index(of: timestamps[column]), position >= column else { throw OmTimeAxisError.invalidTimesteps }
+            if position == column { continue }
+            for l in 0..<location.count {
+                let base = l * time.count
+                runData[base + position] = runData[base + column]
+                runData[base + column] = .nan
+            }
+        }
+        guard let grid = try await domain.getDomain()?.grid else { throw OmTimeAxisError.invalidTimesteps }
+        runData.interpolateInplace(type: interpolation, time: time, grid: grid, locationRange: location)
+        for l in 0..<location.count {
+            for (destination, source) in zip(offsets.array, offsets.file) {
+                out[l * nTime + destination] = runData[l * time.count + source]
+            }
+        }
     }
 
     /**
@@ -216,12 +240,12 @@ struct OmFileSplitter {
 
     /// Prepare bounded spatial blocks concurrently, then write them in spatial order.
     /// `supplyChunk` runs in workers; statistics and destination files are written serially.
-    func updateFromTimeOrientedStreaming3D(variable: String, run: Timestamp, time: TimerangeDt, scalefactor: Float, compression: OmCompressionType = .pfor_delta2d_int16, onlyGeneratePreviousDays: Bool, multipartUploadQueues: [S3MultiFileUploadQueue] = [], concurrent: Int = 1, statisticsWriter: OmEnsembleStatisticsWriter? = nil, supplyChunk: @Sendable @escaping (_ y: Range<UInt64>, _ x: Range<UInt64>, _ member: Range<UInt64>) async throws -> ArraySlice<Float>) async throws {
+    func updateFromTimeOrientedStreaming3D(variable: String, run: Timestamp, time: TimerangeDt, scalefactor: Float, compression: OmCompressionType = .pfor_delta2d_int16, onlyGeneratePreviousDays: Bool, multipartUploadQueues: [S3MultiFileUploadQueue] = [], concurrent: Int = 1, statisticsWriter: OmEnsembleStatisticsWriter? = nil, timestamps: [Timestamp]? = nil, supplyChunk: @Sendable @escaping (_ y: Range<UInt64>, _ x: Range<UInt64>, _ member: Range<UInt64>) async throws -> ArraySlice<Float>) async throws {
         
         if nMembers > 1, let retainDays = domain.useRollingDays {
             // Single-member fields such as precipitation probability use normal time chunks,
             // even when their main ensemble domain uses rolling files.
-            return try await updateRollingTimeSeries(variable: variable, run: run, time: time, retainDays: retainDays, scalefactor: scalefactor, compression: compression, multipartUploadQueues: multipartUploadQueues, concurrent: concurrent, statisticsWriter: statisticsWriter, supplyChunk: supplyChunk)
+            return try await updateRollingTimeSeries(variable: variable, run: run, time: time, retainDays: retainDays, scalefactor: scalefactor, compression: compression, multipartUploadQueues: multipartUploadQueues, concurrent: concurrent, statisticsWriter: statisticsWriter, timestamps: timestamps, supplyChunk: supplyChunk)
         }
         
         let indexTime = time.toIndexTime()
@@ -287,7 +311,7 @@ struct OmFileSplitter {
                     data: Array3DFastTime(data: Array(data), nLocations: yRange.count * xRange.count, nLevel: memberRange.count, nTime: time.count),
                     meanAndSpread: calculateMeanAndSpread,
                     probability: calculateProbability,
-                    dtSeconds: time.dtSeconds
+                    time: time
                 ) : []
             var merged = [[Float]]()
             for reader in readers {
@@ -381,53 +405,72 @@ struct OmFileSplitter {
      Write new data to archived storage and combine it with existing data.
      `supplyChunk` should provide data for a couple of thousands locations at once. Updates are done as a stream to lower memory usage
      */
-    func updateRollingTimeSeries(variable: String, run: Timestamp, time: TimerangeDt, retainDays: Int, scalefactor: Float, compression: OmCompressionType = .pfor_delta2d_int16, multipartUploadQueues: [S3MultiFileUploadQueue] = [], concurrent: Int = 1, statisticsWriter: OmEnsembleStatisticsWriter? = nil, supplyChunk: @Sendable @escaping (_ y: Range<UInt64>, _ x: Range<UInt64>, _ member: Range<UInt64>) async throws -> ArraySlice<Float>) async throws {
+    func updateRollingTimeSeries(variable: String, run: Timestamp, time: TimerangeDt, retainDays: Int, scalefactor: Float, compression: OmCompressionType = .pfor_delta2d_int16, multipartUploadQueues: [S3MultiFileUploadQueue] = [], concurrent: Int = 1, statisticsWriter: OmEnsembleStatisticsWriter? = nil, timestamps: [Timestamp]? = nil, supplyChunk: @Sendable @escaping (_ y: Range<UInt64>, _ x: Range<UInt64>, _ member: Range<UInt64>) async throws -> ArraySlice<Float>) async throws {
         
         let readFile = OmFileType.domainChunk(domain: domain, variable: variable, type: .rolling, chunk: nil, ensembleMember: 0, previousDay: 0)
         try readFile.createDirectory()
         
-        // May not exist on first download
-        let reader = try? await OmFileReader(mmapFile: readFile.getFilePath())
-        let readTime = try await reader?.getTimeMetadata().range
-        let omRead = reader?.asArray(of: Float.self)
-        
-        /// Total timerange expanded by `retainDays`
-        /// `start`takes the run with hour 0 and subtracts retainDays. This is important to retain the correct time for GFS late runs.
-        /// `to` considers the existing readTime upper limit, because side-runs might be shorter than previous runs
-        let fileTime = TimerangeDt(
-            start: run.with(hour: 0).subtract(days: retainDays),
-            to: max(time.range.upperBound, readTime?.range.upperBound ?? time.range.upperBound),
-            dtSeconds: time.dtSeconds
-        )
-        
-        let readOffsets = readTime.map { readTime in
-            guard readTime.dtSeconds == fileTime.dtSeconds else {
-                fatalError("invalid readDtSeconds: \(readTime.dtSeconds), expected: \(fileTime.dtSeconds)")
-            }
-            return fileTime.toIndexTime().intersect(fileTime: readTime.toIndexTime())
-        } ?? nil
-        
-        // Prepare write
-        try readFile.createDirectory()
         let fileName = readFile.getFilePath()
+        let reader = FileManager.default.fileExists(atPath: fileName) ? try await OmFileReader(mmapFile: fileName) : nil
+        let samples = timestamps ?? Array(time)
+        guard let firstSample = samples.first else { throw OmTimeAxisError.invalidTimesteps }
+        // Only statistics need the same interval widths for every spatial block.
+        let intervals: [Range<Int>]?
+        if statisticsWriter != nil && samples.count != time.count {
+            var start = firstSample == time.range.lowerBound ? 0 : 1
+            intervals = samples.map { sample in
+                let end = time.range.lowerBound.distance(to: sample) / time.dtSeconds + 1
+                defer { start = end }
+                return start..<end
+            }
+        } else {
+            intervals = nil
+        }
+        let omRead = try reader?.expectArray(of: Float.self)
+        let previous: [Timestamp]
+        if let reader, let omRead {
+            let metadata = try await reader.getTimeMetadata()
+            guard let range = metadata.range, range.dtSeconds == time.dtSeconds else { throw OmTimeAxisError.invalidTimesteps }
+            // Legacy rolling files used one column per regular timestep.
+            if let explicit = metadata.time {
+                previous = try await explicit.expectArray(of: Int.self).read().map(Timestamp.init)
+            } else {
+                previous = Array(range)
+            }
+            guard omRead.getDimensions() == [UInt64(ny), UInt64(nx), UInt64(nMembers), UInt64(previous.count)] else {
+                throw OmTimeAxisError.invalidTimesteps
+            }
+        } else {
+            previous = []
+        }
+
+        // Replace the forecast interval as a whole. Keeping superseded intermediate
+        // hours would mix model runs and change the duration of accumulated values.
+        let cutoff = run.with(hour: 0).subtract(days: retainDays)
+        var merged = previous.filter { $0 >= cutoff && $0 <= time.range.lowerBound && $0 < firstSample }
+        let start = merged.first ?? time.range.lowerBound
+        let writeStart = merged.count
+        merged.append(contentsOf: samples)
+        merged.append(contentsOf: previous.lazy.filter { $0 >= time.range.upperBound })
+        let axis = merged
+        let fileTime = TimerangeDt(start: start, to: axis[axis.count - 1].add(time.dtSeconds), dtSeconds: time.dtSeconds)
+        let indices = Dictionary(uniqueKeysWithValues: zip(axis, axis.indices))
+        let retained = previous.enumerated().compactMap { index, timestamp in
+            indices[timestamp].map { (source: index, destination: $0) }
+        }
+        let width = UInt64(axis.count)
         let writeFn = try FileHandle.createNewFile(file: fileName, overwrite: true, temporary: true)
         let writeFile = OmFileWriter(fn: writeFn, initialCapacity: 1024 * 1024)
         let writer = try writeFile.prepareArray(
             type: Float.self,
-            dimensions: nMembers <= 1 ? [UInt64(ny), UInt64(nx), UInt64(fileTime.count)] : [UInt64(ny), UInt64(nx), UInt64(nMembers), UInt64(fileTime.count)],
-            chunkDimensions: nMembers <= 1 ? [1, UInt64(chunknLocations), UInt64(fileTime.count)] : [1, UInt64(chunknLocations), 1, UInt64(fileTime.count)],
+            dimensions: [UInt64(ny), UInt64(nx), UInt64(nMembers), width],
+            chunkDimensions: [1, UInt64(chunknLocations), 1, width],
             compression: compression,
             scale_factor: scalefactor,
             add_offset: 0
         )
         
-        guard let writeOffsets = time.toIndexTime().intersect(fileTime: fileTime.toIndexTime()) else {
-            fatalError("invalid file time")
-        }
-
         let (processChunkY, processChunkX) = spatialReadChunkDimensions
-        // print("Chunks [\(processChunkY),\(processChunkX)] nTimePerFile=\(nTimePerFile) chunknLocations=\(chunknLocations)")
-        
         let blocks = (0..<UInt64(ny)).chunks(ofCount: processChunkY).flatMap { y in
             (0..<UInt64(nx)).chunks(ofCount: processChunkX).map { x in (y: y, x: x) }
         }
@@ -437,48 +480,37 @@ struct OmFileSplitter {
             let (yRange, xRange) = block
             let memberRange = 0..<UInt64(nMembers)
             let data = try await supplyChunk(yRange, xRange, memberRange)
+            let locations = yRange.count * xRange.count
+            let rows = locations * nMembers
+            guard data.count == rows * samples.count else { throw OmTimeAxisError.invalidTimesteps }
             let statistics = calculateMeanAndSpread || calculateProbability
                 ? OmEnsembleStatisticsWriter.calculate(
-                    data: Array3DFastTime(data: Array(data), nLocations: yRange.count * xRange.count, nLevel: memberRange.count, nTime: time.count),
-                    meanAndSpread: calculateMeanAndSpread,
-                    probability: calculateProbability,
-                    dtSeconds: time.dtSeconds
+                    data: Array3DFastTime(data: Array(data), nLocations: locations, nLevel: nMembers, nTime: samples.count),
+                    meanAndSpread: calculateMeanAndSpread, probability: calculateProbability,
+                    time: time, intervals: intervals
                 ) : []
-            // Each worker owns its history/merge buffer, including the NaN regions
-            // outside the old file's time range.
-            var fileData = [Float](repeating: .nan, count: yRange.count * xRange.count * fileTime.count * nMembers)
-            if let omRead, let readOffsets {
-                // Read existing data for a range of locations
-                let nDimensions = omRead.getDimensionsCount()
-                switch nDimensions {
-                case 3:
-                    //let dimensions: InlineArray<3, UInt64> = omRead.getDimensionsInline()
-                    try await omRead.read(
-                        into: &fileData,
-                        range: [yRange, xRange, UInt64(readOffsets.file.lowerBound) ..< UInt64(readOffsets.file.upperBound)],
-                        intoCubeOffset: [0, 0, UInt64(readOffsets.array.lowerBound)],
-                        intoCubeDimension: [UInt64(yRange.count), UInt64(xRange.count), UInt64(fileTime.count)]
-
-                    )
-                case 4: // ensemble files
-                    //let dimensions: InlineArray<4, UInt64> = omRead.getDimensionsInline()
-                    try await omRead.read(
-                        into: &fileData,
-                        range: [yRange, xRange, memberRange, UInt64(readOffsets.file.lowerBound) ..< UInt64(readOffsets.file.upperBound)],
-                        intoCubeOffset: [0, 0, 0, UInt64(readOffsets.array.lowerBound)],
-                        intoCubeDimension: [UInt64(yRange.count), UInt64(xRange.count), UInt64(nMembers), UInt64(fileTime.count)]
-                    )
-                default:
-                    fatalError("Unexpected number of dimensions (\(nDimensions))")
+            if retained.isEmpty && samples.count == axis.count {
+                return (y: yRange, x: xRange, data: Array(data), statistics: statistics)
+            }
+            var fileData = [Float](repeating: .nan, count: rows * axis.count)
+            if let omRead, let first = retained.first, let last = retained.last {
+                let range = first.source..<(last.source + 1)
+                let old = try await omRead.read(range: [yRange, xRange, memberRange, range.toUInt64()])
+                for row in 0..<rows {
+                    let base = row * axis.count
+                    let source = row * range.count - range.lowerBound
+                    for pair in retained {
+                        fileData[base + pair.destination] = old[source + pair.source]
+                    }
                 }
             }
-            // write "new" data into existing data
-            for l in 0 ..< (yRange.count * xRange.count * nMembers) {
-                for (tFile, tArray) in zip(writeOffsets.file, writeOffsets.array) {
-                    if data[data.startIndex + l * time.count + tArray].isNaN {
-                        continue
-                    }
-                    fileData[fileTime.count * l + tFile] = data[data.startIndex + l * time.count + tArray]
+            // A missing new value keeps the old sample at the same timestamp.
+            for row in 0..<rows {
+                let base = row * axis.count + writeStart
+                let source = data.startIndex + row * samples.count
+                for t in samples.indices {
+                    let value = data[source + t]
+                    if !value.isNaN { fileData[base + t] = value }
                 }
             }
 
@@ -488,20 +520,23 @@ struct OmFileSplitter {
             try statisticsWriter?.write(arrays: block.statistics, yCount: block.y.count, xCount: block.x.count)
             try await writer.writeDataConcurrent(
                 array: block.data,
-                arrayDimensions: nMembers <= 1 ?
-                    [UInt64(block.y.count), UInt64(block.x.count), UInt64(fileTime.count)] :
-                    [UInt64(block.y.count), UInt64(block.x.count), UInt64(nMembers), UInt64(fileTime.count)],
+                arrayDimensions: [UInt64(block.y.count), UInt64(block.x.count), UInt64(nMembers), width],
                 nConcurrent: concurrent
             )
         }
 
         // Write end of file and move it in position
         let finalised = try writer.finalise()
+        let validTimes = try writeFile.writeArray(
+            data: axis.map(\.timeIntervalSince1970), dimensions: [width], chunkDimensions: [width],
+            compression: .pfor_delta2d, scale_factor: 1, add_offset: 0
+        )
         let root = try writeFile.write(array: finalised, name: "", children: [
             try writeFile.write(value: run.timeIntervalSince1970, name: "forecast_reference_time", children: []),
             try writeFile.write(value: fileTime.range.lowerBound.timeIntervalSince1970, name: "time_start", children: []),
             try writeFile.write(value: fileTime.range.upperBound.timeIntervalSince1970, name: "time_end", children: []),
-            try writeFile.write(value: fileTime.dtSeconds, name: "dt_seconds", children: [])
+            try writeFile.write(value: fileTime.dtSeconds, name: "dt_seconds", children: []),
+            try writeFile.write(array: validTimes, name: "time", children: [])
         ])
         try writeFile.writeTrailer(rootVariable: root)
         try writeFn.linkTemporary(file: fileName)
@@ -537,6 +572,7 @@ extension OmFileReader {
         }
         guard let first: Int = start?.readScalar(), let last: Int = end?.readScalar(),
               let dt: Int = step?.readScalar() else { return (time, nil) }
+        guard dt > 0, first < last else { throw OmTimeAxisError.invalidTimesteps }
         return (time, TimerangeDt(start: Timestamp(first), to: Timestamp(last), dtSeconds: dt))
     }
 }

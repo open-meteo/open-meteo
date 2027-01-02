@@ -1381,7 +1381,8 @@ extension MultiDomains {
             return .ukmoGlobalEnsemble20km
         case .ukmo_uk_ensemble_2km:
             return .ukmoUkEnsemble2km
-        case .ecmwf_aifs025_ensemble:
+        // The SDK has no dedicated AIFS wave identifiers yet.
+        case .ecmwf_aifs025_ensemble, .ecmwf_aifs025_wave, .ecmwf_aifs025_wave_ensemble:
             return .ecmwfAifs025
         case .meteoswiss_icon_ch1_ensemble:
             return .meteoswissIconCh1Ensemble
@@ -1477,7 +1478,7 @@ extension MultiDomains {
             return .dwdIconD2EpsEnsembleMean
         case .ecmwf_ifs025_ensemble_mean:
             return .ecmwfIfs025EnsembleMean
-        case .ecmwf_aifs025_ensemble_mean:
+        case .ecmwf_aifs025_ensemble_mean, .ecmwf_aifs025_wave_ensemble_mean:
             return .ecmwfAifs025EnsembleMean
         case .ncep_gefs025_ensemble_mean:
             return .ncepGefs025EnsembleMean

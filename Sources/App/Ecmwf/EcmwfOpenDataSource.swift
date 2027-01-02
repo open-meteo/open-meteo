@@ -44,24 +44,6 @@ enum EcmwfOpenDataSource: String, StringEnumHashable, CaseIterable {
             return 64
         }
     }
-
-    static func supportsMultipleRanges(url: String) -> Bool {
-        return URLComponents(string: url)?.host?.lowercased() == "data.ecmwf.int"
-    }
-
-    /// Keep URLs unsigned: Curl signs each HTTP request, including chunk retries.
-    static func prepareDownload(url: String) throws -> (url: String, indexURL: String, allowMultipleRanges: Bool) {
-        return (url, try indexURL(url: url), supportsMultipleRanges(url: url))
-    }
-
-    static func indexURL(url: String) throws -> String {
-        guard var components = URLComponents(string: url), components.path.hasSuffix(".grib2") else {
-            throw CurlError.invalidURL(url)
-        }
-        components.path = String(components.path.dropLast(6)) + ".index"
-        guard let index = components.string else { throw CurlError.invalidURL(url) }
-        return index
-    }
 }
 
 /// Azure's public ECMWF container uses renewable Planetary Computer SAS tokens.

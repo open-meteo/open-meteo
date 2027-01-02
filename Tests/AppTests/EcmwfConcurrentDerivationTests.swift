@@ -42,14 +42,14 @@ struct EcmwfConcurrentDerivationTests {
         let omega = Array2D(data: [1, -2], nx: 2, ny: 1)
         let specificHumidity = Array2D(data: [1, 2], nx: 2, ny: 1)
         for level in [500, 850] {
-            let w = EcmwfVariable.from(shortName: "w", levelhPa: level)!
-            let r = EcmwfVariable.from(shortName: "r", levelhPa: level)!
+            let w = EcmwfVariable.pressureVariable(.omega, level: level)!
+            let r = EcmwfVariable.pressureVariable(.relativeHumidity, level: level)!
             #expect(await velocity.calculate(temperatureFirst ? .temperature(temperature) : .omega(omega), member: 0, timestamp: time, pressureLevel: Float(level), outVariable: w) == nil)
             #expect(await humidity.calculate(temperatureFirst ? .temperature(temperature) : .specificHumidity(specificHumidity), member: 0, timestamp: time, pressureLevel: Float(level), outVariable: r) == nil)
         }
         for level in [850, 500] {
-            let w = EcmwfVariable.from(shortName: "w", levelhPa: level)!
-            let r = EcmwfVariable.from(shortName: "r", levelhPa: level)!
+            let w = EcmwfVariable.pressureVariable(.omega, level: level)!
+            let r = EcmwfVariable.pressureVariable(.relativeHumidity, level: level)!
             let actualVelocity = await velocity.calculate(temperatureFirst ? .omega(omega) : .temperature(temperature), member: 0, timestamp: time, pressureLevel: Float(level), outVariable: w)
             let actualHumidity = await humidity.calculate(temperatureFirst ? .specificHumidity(specificHumidity) : .temperature(temperature), member: 0, timestamp: time, pressureLevel: Float(level), outVariable: r)
             #expect(actualVelocity == Meteorology.verticalVelocityPressureToGeometric(omega: omega.data, temperature: temperature.data, pressureLevel: Float(level)))

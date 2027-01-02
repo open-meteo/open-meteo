@@ -83,75 +83,10 @@ struct DownloadEcmwfEcpdsCommand: AsyncCommand {
         logger.info("Downloading domain ECMWF run '\(run.iso8601_YYYY_MM_dd_HH_mm)'")
         let shortCutOffHours = try signature.shortCutOff.map { try Int.load(commaSeparated: [$0]) } ?? []
 
-        try await downloadEcmwfElevation(application: context.application, domain: domain, run: run)
         let handles = try await downloadEcmwf(application: context.application, domain: domain, server: server, run: run, concurrent: nConcurrent, maxForecastHour: signature.maxForecastHour, uploadQueues: resolvedUploadQueues, shortCutOffHours: shortCutOffHours)
         try await GenericVariableHandle.convert(application: context.application, domain: domain, createNetcdf: signature.createNetcdf, run: run, handles: handles, concurrent: nConcurrent, writeUpdateJson: true, uploadQueues: resolvedUploadQueues, generateTimeSeries: !signature.skipTimeseries)
     }
 
-    /// Download elevation file
-    func downloadEcmwfElevation(application: Application, domain: EcmwfEcpdsDomain, run: Timestamp) async throws {
-        /*Manually generate land mask
-         let path = "/Users/patrick/Downloads/_mars-bol-webmars-private-svc-blue-000-7a527896970b09a4fc90fa37bf98d3ff-_kuWGj.grib"
-        try domain.surfaceElevationFileOm.createDirectory()
-        try DownloadEra5Command.processElevationLsmGrib(domain: domain, files: [path], createNetCdf: false)
-        fatalError("OK")*/
-        
-        /*let logger = application.logger
-        let surfaceElevationFileOm = domain.surfaceElevationFileOm
-        if FileManager.default.fileExists(atPath: surfaceElevationFileOm.getFilePath()) {
-            return
-        }
-        let curl = Curl(logger: logger, client: application.dedicatedHttpClient)
-
-        var generateElevationFileData: (lsm: [Float]?, surfacePressure: [Float]?, sealevelPressure: [Float]?, temperature_2m: [Float]?) = (nil, nil, nil, nil)
-        var grib2d = GribArray2D(nx: domain.grid.nx, ny: domain.grid.ny)
-
-        logger.info("Downloading height and elevation data")
-        let url = domain.getUrl(base: base, run: run, hour: 0)[0]
-        for try await message in try await curl.downloadEcmwfIndexed(url: url, concurrent: 1, isIncluded: { entry in
-            guard entry.number == nil else {
-                // ignore ensemble members, only use control
-                return false
-            }
-            return entry.levtype == .sfc && ["lsm", "2t", "sp", "msl"].contains(entry.param)
-        }) {
-            let shortName = message.get(attribute: "shortName")!
-            try grib2d.load(message: message)
-            grib2d.array.flipLatitude()
-
-            switch shortName {
-            case "lsm":
-                generateElevationFileData.lsm = grib2d.array.data
-            case "2t":
-                grib2d.array.data.multiplyAdd(multiply: 1, add: -273.15)
-                generateElevationFileData.temperature_2m = grib2d.array.data
-            case "sp":
-                grib2d.array.data.multiplyAdd(multiply: 1 / 100, add: 0)
-                generateElevationFileData.surfacePressure = grib2d.array.data
-            case "msl":
-                grib2d.array.data.multiplyAdd(multiply: 1 / 100, add: 0)
-                generateElevationFileData.sealevelPressure = grib2d.array.data
-            default:
-                fatalError("Received too many grib messages \(shortName)")
-            }
-        }
-        logger.info("Generating elevation file")
-        guard let lsm = generateElevationFileData.lsm else {
-            fatalError("Did not get LSM data")
-        }
-        guard let surfacePressure = generateElevationFileData.surfacePressure,
-              let sealevelPressure = generateElevationFileData.sealevelPressure,
-              let temperature_2m = generateElevationFileData.temperature_2m else {
-            fatalError("Did not get pressure data")
-        }
-        let elevation: [Float] = zip(zip(surfacePressure, sealevelPressure), zip(temperature_2m, lsm)).map {
-            let ((surfacePressure, sealevelPressure), (temperature_2m, landmask)) = $0
-            return landmask < 0.5 ? -999 : Meteorology.elevation(sealevelPressure: sealevelPressure, surfacePressure: surfacePressure, temperature_2m: temperature_2m)
-        }
-        try domain.surfaceElevationFileOm.createDirectory()
-        try elevation.writeOmFile2D(file: domain.surfaceElevationFileOm.getFilePath(), grid: domain.grid)*/
-    }
-    
     /// Download multiple runs from ECMWF MARS archives, convert them and upload to S3
     func downloadMars(application: Application, domain: EcmwfEcpdsDomain, runs: [Timestamp], concurrent: Int, key: String, email: String, uploadQueues: [S3UploadQueue], params paramsOverwrite: String?) async throws {
         let logger = application.logger

@@ -22,6 +22,9 @@ final class OmFileLocalRemoteOmReader {
         let metadata = try await readerRaw.getTimeMetadata()
         self.timestamps = try await metadata.time?.asArray(of: Int.self)?.read().map(Timestamp.init)
         self.timeRangeDt = metadata.range
+        if let timestamps {
+            guard reader.withDimensions({ $0.last == UInt64(timestamps.count) }) else { throw OmTimeAxisError.invalidTimesteps }
+        }
     }
 }
 
