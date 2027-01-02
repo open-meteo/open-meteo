@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import Testing
 @testable import App
 
@@ -35,6 +36,80 @@ struct EnsembleTimeSeriesStatisticsTests {
             #expect(i == 2 ? means[i].isNaN : means[i] == Float(i + 3))
             #expect(i == 2 ? spreads[i].isNaN : spreads[i] == 2)
         }
+    }
+
+    /// Each row lists the directions of 3 members followed by the expected mean and spread
+    private static let directions: [(members: [Float], mean: Float, spread: Float)] = [
+        ([350, 0, 10], 0, 10),
+        ([340, 350, 0], 350, 10),
+        ([90, 100, 110], 100, 10),
+        ([200, 200, 200], 200, 0),
+        ([350, .nan, 10], .nan, .nan)
+    ]
+
+    private func expectDirections(means: [Float], spreads: [Float]) {
+        for (i, expected) in Self.directions.enumerated() {
+            guard !expected.mean.isNaN else {
+                #expect(means[i].isNaN)
+                #expect(spreads[i].isNaN)
+                continue
+            }
+            // 0° and 360° are the same direction
+            let difference = abs(means[i] - expected.mean)
+            #expect(min(difference, 360 - difference) < 0.1)
+            #expect((0...360).contains(means[i]))
+            #expect(abs(spreads[i] - expected.spread) < 0.1)
+        }
+    }
+
+    @Test func samplerUsesCircularStatisticsForDirections() async {
+        let sampler = ArrayMeanStdDevSampler(isDirection: true)
+        await sampler.ingest(Self.directions.map { $0.members[0] })
+        #expect(await sampler.standardDeviation.allSatisfy { $0.isNaN })
+        await sampler.ingest(Self.directions.map { $0.members[1] })
+        await sampler.ingest(Self.directions.map { $0.members[2] })
+        expectDirections(means: await sampler.means, spreads: await sampler.standardDeviation)
+    }
+
+    @Test func directionSpreadIsFiniteForOpposingDirections() async {
+        let sampler = ArrayMeanStdDevSampler(isDirection: true)
+        await sampler.ingest([0, 90])
+        await sampler.ingest([180, 270])
+        // Infinite or very large values would be stored as NaN
+        #expect(await sampler.standardDeviation.allSatisfy { $0 > 90 && $0 < 180 })
+    }
+
+    @Test func conversionStatisticsUseCircularStatisticsForDirections() async throws {
+        let domain = StatisticsTestDomain()
+        let time = TimerangeDt(start: Timestamp(2026, 11, 17), nTime: Self.directions.count, dtSeconds: domain.dtSeconds)
+        let writer = try OmEnsembleStatisticsWriter(domain: domain, variable: EcmwfWaveVariable.wave_direction, time: time, chunkLocations: 17)
+        var block = Array3DFastTime(nLocations: 17 * 2, nLevel: 3, nTime: time.count)
+        for location in 0..<block.nLocations {
+            for member in 0..<3 {
+                for t in 0..<time.count {
+                    block[location, member, t] = Self.directions[t].members[member]
+                }
+            }
+        }
+        try writer.write(data: block, yCount: 2, xCount: 17)
+        let outputs = try await writer.finalise()
+        let means = try await outputs[0].reader.read()
+        let spreads = try await outputs[1].reader.read()
+        expectDirections(means: Array(means.suffix(time.count)), spreads: Array(spreads.suffix(time.count)))
+    }
+
+    @Test func spatialWriterUsesCircularStatisticsForDirections() async throws {
+        let domain = StatisticsTestDomain(domainRegistry: .ecmwf_ifs01_ensemble)
+        let time = Timestamp(2026, 11, 17)
+        let writer = OmSpatialTimestepWriter(domain: domain, run: time, time: time, storeOnDisk: false, realm: nil, logger: Logger(label: "test"), ensembleMeanDomain: StatisticsTestDomain())
+        for member in 0..<3 {
+            let data = (0..<17 * 2).map { Self.directions[$0 % Self.directions.count].members[member] }
+            try await writer.write(member: member, variable: EcmwfWaveVariable.wave_direction, data: data)
+        }
+        let outputs = try await writer.finalise().filter { $0.domain.domainRegistry == .ecmwf_ifs01_ensemble_mean }
+        let mean = try #require(outputs.first { $0.variable.omFileName.file == "wave_direction" })
+        let spread = try #require(outputs.first { $0.variable.omFileName.file == "wave_direction_spread" })
+        expectDirections(means: try await mean.reader.read(), spreads: try await spread.reader.read())
     }
 
     @Test(arguments: [false, true])
