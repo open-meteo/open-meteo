@@ -248,7 +248,7 @@ final class Curl: Sendable {
                         buffer.writeImmutableBuffer(fragement)
                     }
                     guard buffer.readableBytes == chunk.count else { throw CurlError.sizeTooSmall }
-                    self.totalBytesTransfered.add(buffer.readableBytes, ordering: .relaxed)
+                    // The consumer counts the reassembled response, including this chunk.
                     if let minSize = minSize, buffer.readableBytes < minSize {
                         throw CurlError.sizeTooSmall
                     }
