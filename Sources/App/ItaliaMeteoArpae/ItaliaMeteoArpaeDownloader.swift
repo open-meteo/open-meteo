@@ -9,7 +9,7 @@ import OmFileIO
  - Deaccumulate precipitation and snow
  - Deaverage radiation
  - Relative humidity 2m from temperature and dew point
- - Sum up snowfall from SNOW_CON + SNOW_GSP
+ - Sum up snowfall from SNOW_CON + SNOW_GSP + GRAU_GSP
  - Correct weather code for temperature, precipitation and snowfall height
  - Correct freezinglevel and snow height based on temperature and elevation
  - Add snow to rain if temperature > 1.5°
@@ -231,11 +231,13 @@ struct ItaliaMeteoArpaeDownload: AsyncCommand {
                           let snowfallHeight = await inMemory.get(.init(variable: .init(variable: .SNOWLMT, level: "isothermZero-0"), timestamp: time, member: member)),
                           let snowCon = await inMemory.get(.init(variable: .init(variable: .SNOW_CON, level: "surface-0"), timestamp: time, member: member)),
                           let rainCon = await inMemory.get(.init(variable: .init(variable: .RAIN_CON, level: "surface-0"), timestamp: time, member: member)),
-                          let rainGsp = await inMemory.get(.init(variable: .init(variable: .RAIN_GSP, level: "surface-0"), timestamp: time, member: member))
+                          let rainGsp = await inMemory.get(.init(variable: .init(variable: .RAIN_GSP, level: "surface-0"), timestamp: time, member: member)),
+                          let graupel = await inMemory.remove(.init(variable: .init(variable: .GRAU_GSP, level: "surface-0"), timestamp: time, member: member))
                     else {
-                        fatalError("T2M, SNOWLMT, SNOW_CON, RAIN_CON and RAIN_GSP must be loaded before \(v.variable)")
+                        fatalError("T2M, SNOWLMT, SNOW_CON, RAIN_CON, RAIN_GSP and GRAU_GSP must be loaded before \(v.variable)")
                      }
-                    let snowGsp = array2d.array
+                    // Graupel is included in TOT_PREC, but not in SNOW_GSP
+                    let snowGsp = Array2D(data: zip(array2d.array.data, graupel.data).map(+), nx: grid.nx, ny: grid.ny)
                     var snow = snowGsp.data
                     var rain = snowGsp.data
                     var showers = snowGsp.data

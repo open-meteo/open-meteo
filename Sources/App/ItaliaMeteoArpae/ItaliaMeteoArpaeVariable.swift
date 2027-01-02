@@ -11,6 +11,7 @@ enum ItaliaMeteoArpaeVariablesDownload: String, StringEnumHashable, CaseIterable
     case CLCL
     case CLCM
     case CLCT
+    case GRAU_GSP
     case HZEROCL
     case H_SNOW
     case LPI
@@ -47,7 +48,7 @@ enum ItaliaMeteoArpaeVariablesDownload: String, StringEnumHashable, CaseIterable
             return ["isobaricLayer-800"]
         case .CLCM:
             return ["isobaricLayer-400"]
-        case .CLCT:
+        case .CLCT, .GRAU_GSP:
             return ["surface-0"]
         case .HZEROCL, .SNOWLMT:
             return ["isothermZero-0"]
@@ -69,6 +70,8 @@ enum ItaliaMeteoArpaeVariablesDownload: String, StringEnumHashable, CaseIterable
     var keepInMemory: Bool {
         switch self {
         case .RAIN_GSP, .RAIN_CON, .SNOW_CON, .SNOWLMT, .T_2M, .U, .U_10M, .T:
+            return true
+        case .GRAU_GSP:
             return true
         default:
             return false
@@ -93,6 +96,8 @@ enum ItaliaMeteoArpaeVariablesDownload: String, StringEnumHashable, CaseIterable
             return ItaliaMeteoArpaeSurfaceVariable.cloud_cover_mid
         case .CLCT:
             return ItaliaMeteoArpaeSurfaceVariable.cloud_cover
+        case .GRAU_GSP:
+            return nil
         case .HZEROCL:
             return ItaliaMeteoArpaeSurfaceVariable.freezing_level_height
         case .H_SNOW:
