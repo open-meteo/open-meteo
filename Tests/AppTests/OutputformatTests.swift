@@ -341,6 +341,58 @@ struct DummyDataProvider: ModelFlatbufferSerialisable {
         }
     }
 
+    @Test func forecastJSONRoundingAndBlockBoundaries() {
+        var bytes = [UInt8]()
+        let values: [Float] = [9, .nan, -.infinity, .infinity, -0.0, -0.04, 1.05, -1.05, 99.96, 1234.5, 9999.96]
+        ForecastJSONNumbers.encode(values.dropFirst(), decimals: 1, leadingComma: false, into: &bytes)
+        #expect(String(decoding: bytes, as: UTF8.self) == "null,null,null,0.0,-0.0,1.1,-1.1,100.0,1234.5,10000.0")
+        ForecastJSONNumbers.encode([-0.49, -0.5, 100, -1000], decimals: 0, leadingComma: true, into: &bytes)
+        #expect(String(decoding: bytes, as: UTF8.self) == ",0,-1,100,-1000")
+        ForecastJSONNumbers.encode([1.125, -1.125, 10.01, 0.07], decimals: 2, leadingComma: false, into: &bytes)
+        #expect(String(decoding: bytes, as: UTF8.self) == "1.13,-1.13,10.01,0.07")
+        ForecastJSONNumbers.encode([], decimals: 1, leadingComma: true, into: &bytes)
+        #expect(bytes.isEmpty)
+    }
+
+    @Test func forecastJSONAcrossBlocks() {
+        let size = ForecastJSONNumbers.blockSize
+        let values = Array(repeating: Float(0.125), count: size) + [-0.0, .nan, -0.0005]
+        var block = [UInt8]()
+        ForecastJSONNumbers.encode(values.prefix(size), decimals: 3, leadingComma: false, into: &block)
+        var encoded = block
+        ForecastJSONNumbers.encode(values.dropFirst(size), decimals: 3, leadingComma: true, into: &block)
+        encoded += block
+        let expected = String(repeating: "0.125,", count: size) + "0.000,null,-0.001"
+        #expect(encoded.elementsEqual(expected.utf8))
+
+        ForecastJSONNumbers.encode([1.25, -2.5, .infinity], decimals: 4, leadingComma: false, into: &block)
+        #expect(String(decoding: block, as: UTF8.self) == "1.2500,-2.5000,null")
+    }
+
+    @Test func forecastJSONMaximumBlock() {
+        let values = Array(repeating: -Float.greatestFiniteMagnitude, count: ForecastJSONNumbers.blockSize)
+        var bytes = [UInt8]()
+        ForecastJSONNumbers.encode(values[...], decimals: 3, leadingComma: true, into: &bytes)
+        let expected = String(repeating: ",-340282346638528859811704183484516925440.000", count: values.count)
+        #expect(bytes.elementsEqual(expected.utf8))
+    }
+
+    @Test(arguments: [0, 1, 2, 3, 7, 8])
+    func forecastJSONMatchesFormatter(decimals: Int) {
+        var values: [Float] = [.nan, -.infinity, .infinity, .greatestFiniteMagnitude, .leastNonzeroMagnitude, Float(Int.min)]
+        values += (-255...255).map { Float($0) / 8 }
+        var result = [UInt8]()
+        var block = [UInt8]()
+        let size = ForecastJSONNumbers.blockSize
+        for start in stride(from: 0, to: values.count, by: size) {
+            let slice = values[start..<min(values.count, start + size)]
+            ForecastJSONNumbers.encode(slice, decimals: decimals, leadingComma: !result.isEmpty, into: &block)
+            result += block
+        }
+        let expected = values.map { $0.isFinite ? $0.formatted(decimals: decimals) : "null" }.joined(separator: ",")
+        #expect(result.elementsEqual(expected.utf8))
+    }
+
     @Test(arguments: [Float.nan, -Float.nan, Float.infinity, -Float.infinity], [1, 2])
     func jsonNonfiniteCoordinates(value: Float, locationCount: Int) async throws {
         let data = DummyDataProvider.makeData(timeformat: .iso8601, locationCount: locationCount, firstLocation: .init(latitude: value, longitude: value))
