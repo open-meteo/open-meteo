@@ -51,6 +51,9 @@ struct KnmiDownload: AsyncCommand {
     enum KnmiVariableTemporary: String, StringEnumHashable {
         case landmask
         case elevation
+        /// Accumulated snow without graupel
+        case snow
+        case graupel
 
         static func getVariable(shortName: String, levelStr: String, parameterName: String, typeOfLevel: String, indicatorOfParameter: Int) -> Self? {
             switch (indicatorOfParameter, typeOfLevel, levelStr) {
@@ -75,7 +78,7 @@ struct KnmiDownload: AsyncCommand {
      TODO:
      - model elevation and land/sea mask for European model configuration
      - support ensemble models
-     - Europe domain does not have total precipitation. Only rain, snow and graupel. Showers are entirely missing!!! NL nest has total precipitation
+     - HARMONIE has no convective showers. Total precipitation is the sum of rain, snow and graupel
      
      Important: Wind U/V components are defined on a Rotated LatLon  projection. They need to be corrected for true north.
      */
@@ -159,8 +162,8 @@ struct KnmiDownload: AsyncCommand {
                     return
                 }
 
-                if [181, 184].contains(indicatorOfParameter) && stepType == "instant" {
-                    // Rain and snow snowfall are twice inside the GRIB file.
+                if [181, 184, 201].contains(indicatorOfParameter) && stepType == "instant" {
+                    // Rain, snow and graupel are twice inside the GRIB file.
                     // One instant and accumulation. Make sure to only use accumulation
                     return
                 }
@@ -283,6 +286,15 @@ struct KnmiDownload: AsyncCommand {
                     break
                 }
                 
+                if [184, 201].contains(indicatorOfParameter) {
+                    // Without graupel, the missing amount would be returned as `showers`
+                    await inMemory.set(variable: indicatorOfParameter == 184 ? .snow : .graupel, timestamp: timestamp, member: member, data: grib2d.array)
+                    guard let snowfall = await inMemory.sumSnowAndGraupelRemovingBoth(timestamp: timestamp, member: member) else {
+                        return // wait for the other field
+                    }
+                    grib2d.array = snowfall
+                }
+
                 if stepType == "accum", let variable: KnmiSurfaceVariable = variable as? KnmiSurfaceVariable {
                     // Collect all accumulated variables and process them as soon as they are in sequential order
                     await inMemoryAccumulated.set(variable: variable, timestamp: timestamp, member: member, data: grib2d.array)
@@ -370,7 +382,7 @@ struct KnmiDownload: AsyncCommand {
             return KnmiSurfaceVariable.rain
         case (61, "0"):
             return KnmiSurfaceVariable.precipitation
-        case (184, "0"):
+        case (184, "0"), (201, "0"): // snow and graupel are summed up
             return KnmiSurfaceVariable.snowfall_water_equivalent
         case (11, "2"):
             return KnmiSurfaceVariable.temperature_2m
@@ -390,5 +402,18 @@ struct KnmiDownload: AsyncCommand {
             return KnmiSurfaceVariable.cloud_cover_high
         default: return nil
         }
+    }
+}
+
+extension VariablePerMemberStorage where V == KnmiDownload.KnmiVariableTemporary {
+    /// Snowfall water equivalent including graupel. Returns nil until both fields are available.
+    func sumSnowAndGraupelRemovingBoth(timestamp: Timestamp, member: Int) -> Array2D? {
+        guard var fields = getAllRemoving(variables: [.snow, .graupel], timestamp: timestamp, member: member) else {
+            return nil
+        }
+        for i in fields[0].data.indices {
+            fields[0].data[i] += fields[1].data[i]
+        }
+        return fields[0]
     }
 }
