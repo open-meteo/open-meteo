@@ -129,15 +129,16 @@ extension DataAndUnit {
         if [.wmoCode, .dimensionless].contains(unit) {
             data.integrateIfNaN(other.data)
         } else {
-            data.integrateIfNaNSmooth(other.data)
+            data.integrateIfNaNSmooth(other.data, isDirection: unit == .degreeDirection)
         }
         return DataAndUnit(data, unit)
     }
 }
 
 extension Array where Element == Float {
-    // Integrate another array if the current array has NaN values and smooth over 3 timesteps
-    mutating func integrateIfNaNSmooth(_ other: [Float]) {
+    /// Integrate another array if the current array has NaN values and smooth over 3 timesteps.
+    /// Directions in degrees are smoothed along the shorter arc, so 350° and 10° blend through 0° instead of 180°.
+    mutating func integrateIfNaNSmooth(_ other: [Float], isDirection: Bool = false) {
         assert(self.count == other.count)
         let width = 3
         var stepsSinceNaN: Int = width
@@ -154,7 +155,17 @@ extension Array where Element == Float {
             if stepsSinceNaN > width {
                 continue
             }
-            self[x] = (other[x] * (Float(width + 1 - stepsSinceNaN)) + self[x] * Float(stepsSinceNaN)) / Float(width+1)
+            var a = other[x]
+            var b = self[x]
+            if isDirection && abs(a - b) > 180 {
+                if a < b {
+                    a += 360
+                } else {
+                    b += 360
+                }
+            }
+            let blended = (a * (Float(width + 1 - stepsSinceNaN)) + b * Float(stepsSinceNaN)) / Float(width+1)
+            self[x] = isDirection ? blended.truncatingRemainder(dividingBy: 360) : blended
         }
     }
     mutating func integrateIfNaN(_ other: [Float]) {

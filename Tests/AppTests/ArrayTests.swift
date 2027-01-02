@@ -410,6 +410,21 @@ import Testing
         a.integrateIfNaNSmooth([3,3,3,3,3,3,3,3,3])
         #expect(a == [0,0,0.75,1.5,2.25,3,3,3,3])
     }
+
+    /// Mixing models must not turn northerly winds into southerly winds
+    @Test func combineDirectionsAlongShorterArc() {
+        let missing = [Float](repeating: .nan, count: 2)
+        func combine(_ high: Float, _ low: Float, _ unit: SiUnit) -> [Float] {
+            let preferred = DataAndUnit([Float](repeating: high, count: 5) + missing, unit)
+            return preferred.combined(withLowerPriority: DataAndUnit([Float](repeating: low, count: 7), unit)).data
+        }
+        #expect(combine(350, 10, .degreeDirection) == [350, 350, 355, 0, 5, 10, 10])
+        #expect(combine(10, 350, .degreeDirection) == [10, 10, 5, 0, 355, 350, 350])
+        // Directions that do not cross north are blended as before
+        #expect(combine(100, 140, .degreeDirection) == [100, 100, 110, 120, 130, 140, 140])
+        // Other units are not wrapped
+        #expect(combine(350, 10, .metre) == [350, 350, 265, 180, 95, 10, 10])
+    }
 }
 
 /// Predicate for comparing two arrays of Float with accuracy, handling NaN.
