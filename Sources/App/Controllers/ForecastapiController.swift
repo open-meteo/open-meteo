@@ -968,6 +968,9 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
     case ecmwf_wam01
     case ecmwf_wam01_ensemble
     case ecmwf_wam01_ensemble_mean
+    case ecmwf_aifs025_wave
+    case ecmwf_aifs025_wave_ensemble
+    case ecmwf_aifs025_wave_ensemble_mean
     case ecmwf_wam025
     case ecmwf_wam025_ensemble
     case ncep_gfswave025
@@ -1823,6 +1826,12 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
             return .single(EcmwfDomain.wam01_ensemble, EcmwfWaveVariable.self)
         case .ecmwf_wam01_ensemble_mean:
             return .single(EcmwfDomain.wam01_ensemble_mean, VariableOrSpread<EcmwfWaveVariable>.self)
+        case .ecmwf_aifs025_wave:
+            return .single(EcmwfDomain.aifs025_wave, EcmwfWaveVariable.self)
+        case .ecmwf_aifs025_wave_ensemble:
+            return .single(EcmwfDomain.aifs025_wave_ensemble, EcmwfWaveVariable.self)
+        case .ecmwf_aifs025_wave_ensemble_mean:
+            return .single(EcmwfDomain.aifs025_wave_ensemble_mean, VariableOrSpread<EcmwfWaveVariable>.self)
         case .ecmwf_wam025:
             return .single(EcmwfDomain.wam025, EcmwfWaveVariable.self)
         case .ecmwf_wam025_ensemble:
@@ -1936,6 +1945,8 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
             return .ecmwf_ifs01_ensemble
         case .ecmwf_ifs025:
             return .ecmwf_ifs025_ensemble
+        case .ecmwf_aifs025_wave:
+            return .ecmwf_aifs025_wave_ensemble
         case .ecmwf_aifs025:
             return .ecmwf_aifs025_ensemble
         case .gem_global:
@@ -2437,6 +2448,8 @@ enum MultiDomains: String, StringEnumHashable, RawRepresentableString, CaseItera
             return EcmwfSeasDomain.seas5.countEnsembleMember
         case .ecmwf_wam01_ensemble:
             return EcmwfDomain.wam01_ensemble.countEnsembleMember
+        case .ecmwf_aifs025_wave_ensemble:
+            return EcmwfDomain.aifs025_wave_ensemble.countEnsembleMember
         case .ecmwf_wam025_ensemble:
             return EcmwfDomain.wam025_ensemble.countEnsembleMember
         case .ncep_gefswave025:

@@ -140,6 +140,9 @@ enum DomainRegistry: String, StringEnumHashable, CaseIterable {
     case ecmwf_wam01
     case ecmwf_wam01_ensemble
     case ecmwf_wam01_ensemble_mean
+    case ecmwf_aifs025_wave
+    case ecmwf_aifs025_wave_ensemble
+    case ecmwf_aifs025_wave_ensemble_mean
     case ecmwf_wam025
     case ecmwf_wam025_ensemble
     case ecmwf_wam025_ensemble_mean
@@ -235,7 +238,7 @@ enum DomainRegistry: String, StringEnumHashable, CaseIterable {
         switch self {
         case .ecmwf_wam01_ensemble, .ecmwf_ifs01_ensemble, .ecmwf_ifs01_ensemble_pressure_levels:
             return 1
-        case .ecmwf_ifs025_ensemble, .ecmwf_aifs025_ensemble, .ecmwf_wam025_ensemble:
+        case .ecmwf_ifs025_ensemble, .ecmwf_aifs025_ensemble, .ecmwf_aifs025_wave_ensemble, .ecmwf_wam025_ensemble:
             return 3
         case .dwd_icon_eps, .dwd_icon_d2_eps, .dwd_icon_eu_eps,
              .dwd_icon_global_eps_native, .dwd_icon_eu_eps_native, .dwd_icon_d2_eps_native:
@@ -546,6 +549,12 @@ enum DomainRegistry: String, StringEnumHashable, CaseIterable {
             return EcmwfDomain.wam01_ensemble
         case .ecmwf_wam01_ensemble_mean:
             return EcmwfDomain.wam01_ensemble_mean
+        case .ecmwf_aifs025_wave:
+            return EcmwfDomain.aifs025_wave
+        case .ecmwf_aifs025_wave_ensemble:
+            return EcmwfDomain.aifs025_wave_ensemble
+        case .ecmwf_aifs025_wave_ensemble_mean:
+            return EcmwfDomain.aifs025_wave_ensemble_mean
         case .ecmwf_wam025:
             return EcmwfDomain.wam025
         case .ecmwf_wam025_ensemble:

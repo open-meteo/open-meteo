@@ -16,7 +16,7 @@ struct EcmwfEnsembleDownloadTests {
         }
     }
 
-    @Test(arguments: ["", "ifs01,", "ifs01,,wam01", "ifs01,unknown", "ifs01,ifs01", "ifs01,wam01_ensemble_mean", "ifs01,ifs04"])
+    @Test(arguments: ["", "ifs01,", "ifs01,,wam01", "ifs01,unknown", "ifs01,ifs01", "ifs01,wam01_ensemble_mean", "aifs025_wave_ensemble_mean", "ifs01,ifs04"])
     func invalidDownloadDomains(domains: String) {
         #expect(throws: (any Error).self) {
             try DownloadEcmwfCommand.downloadDomains(domains: domains, onlyVariables: nil)
@@ -31,6 +31,24 @@ struct EcmwfEnsembleDownloadTests {
         }
         for download in downloads.suffix(2) {
             #expect(download.waveVariables == EcmwfWaveVariable.allCases)
+        }
+    }
+
+    @Test func aifsWaveControlAndEnsemble() throws {
+        let chain = try DownloadEcmwfCommand.downloadDomains(domains: "aifs025_wave,aifs025_wave_ensemble", onlyVariables: "wave_height")
+        let control = EcmwfDomain.aifs025_wave
+        let ensemble = EcmwfDomain.aifs025_wave_ensemble
+        #expect(chain.map(\.domain) == [control, ensemble])
+        #expect(chain.allSatisfy { $0.waveVariables == [.wave_height] && $0.variables.isEmpty })
+        #expect(ensemble.controlDomain == control)
+        #expect(ensemble.countEnsembleMember == 51)
+        #expect(ensemble.ensembleMeanDomain == .aifs025_wave_ensemble_mean)
+        let run = Timestamp(2026, 12, 30, 6)
+        let prefix = "https://example.org/20261230/06z/aifs-ens/0p25/waef/20261230060000-360h-waef"
+        #expect(control.getUrl(base: "https://example.org/", run: run, hour: 360) == [prefix + "-cf.grib2"])
+        #expect(ensemble.getUrl(base: "https://example.org/", run: run, hour: 360) == [prefix + "-cf.grib2", prefix + "-pf.grib2"])
+        for domain in [control, ensemble] {
+            #expect(domain.getDownloadForecastSteps(run: run.hour) == Array(stride(from: 0, through: 360, by: 6)))
         }
     }
 

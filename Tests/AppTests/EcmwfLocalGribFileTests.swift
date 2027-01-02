@@ -158,6 +158,20 @@ struct EcmwfLocalGribFileTests {
         }
     }
 
+    // AIFS ENS wave 2026-12-30 00 UTC, control and perturbed section 4 headers.
+    @Test func aifsWaveProducts() throws {
+        let examples: [(String, Int, EcmwfWaveVariable)] = [
+            ("AAAAJQQAAAABABAEAgL///8BAAAABmYAAAAACv///////wUAMw==", 0, .wave_drag_coefficient),
+            ("AAAAMAQAAABoAAMHAAAAABUAAAAAGQQCAv///wEAAAAAAf//////////////Bg8z", 15, .wave_height_21_to_25s)
+        ]
+        for (encoded, member, variable) in examples {
+            let bytes = try #require(Data(base64Encoded: encoded))
+            let meta = try bytes.withUnsafeBytes { try GribMeta(discipline: 10, section: $0) }
+            #expect(meta.perturbationNumber == UInt8(member))
+            #expect(EcmwfWaveVariable.fromGribMeta(meta) == variable)
+        }
+    }
+
     @Test func waveBandUsesPeriodBoundsAndShiftedMemberOffset() throws {
         var bytes = try #require(Data(base64Encoded: "AAAAMAQAAABoAAMHAAAAAAoAAAAADAT/bQAAAAEAAAADZQAAAAAA/////////xgz"))
         let header = try bytes.withUnsafeBytes { try GribMeta(discipline: 10, section: $0) }

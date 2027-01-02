@@ -273,7 +273,8 @@ extension EcmwfWaveVariable {
         case (3, .groundOrWater): return .wave_height
         case (14, .groundOrWater): return .wave_direction
         case (15, .groundOrWater): return .wave_period
-        case (16, .heightAboveGround) where meta.firstSurface.value.integer() == 10: return .wave_drag_coefficient
+        case (16, .heightAboveGround), (16, .heightAboveMeanSeaLevel):
+            return meta.firstSurface.value.integer() == 10 ? .wave_drag_coefficient : nil
         case (28, .groundOrWater): return .wave_mean_zero_crossing_period
         case (34, .groundOrWater): return .wave_peak_period
         default: return nil
