@@ -36,6 +36,15 @@ paths:
           description: Comma-separated list of longitude values in WGS84.
           schema:
             type: string
+        - name: length_unit
+          in: query
+          description: Set to `imperial` to get the elevation in feet instead of metres, rounded to the nearest whole foot.
+          schema:
+            type: string
+            enum:
+              - metric
+              - imperial
+            default: metric
         - name: apikey
           in: query
           schema:
