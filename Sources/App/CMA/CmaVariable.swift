@@ -83,7 +83,8 @@ enum CmaSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariab
         case .snowfall:
             return (100, 0)
         case .shortwave_radiation, .shortwave_radiation_clear_sky:
-            return (1 / 10000, 0)
+            // J/m² accumulated over 3 hours to W/m²
+            return (1 / (3 * 3600), 0)
         case .pressure_msl:
             return (1 / 100, 0)
         default:
