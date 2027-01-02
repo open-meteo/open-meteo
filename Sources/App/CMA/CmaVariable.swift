@@ -81,7 +81,8 @@ enum CmaSurfaceVariable: String, StringEnumHashable, CaseIterable, GenericVariab
         case .temperature_2m, .surface_temperature, .soil_temperature_0_to_10cm, .soil_temperature_10_to_40cm, .soil_temperature_40_to_100cm, .soil_temperature_100_to_200cm:
             return (1, -273.15)
         case .snowfall:
-            return (100, 0)
+            // CMA provides meters of water equivalent. 1 mm of water is 0.7 cm of snow
+            return (1000 * 0.7, 0)
         case .shortwave_radiation, .shortwave_radiation_clear_sky:
             return (1 / 10000, 0)
         case .pressure_msl:
