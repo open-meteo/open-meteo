@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.10.2](https://github.com/open-meteo/open-meteo/compare/1.10.1...1.10.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* 30 minutes offset in ocean currents and tides in meteofrance ([#2516](https://github.com/open-meteo/open-meteo/issues/2516)) ([c0e0441](https://github.com/open-meteo/open-meteo/commit/c0e0441267bacce9f0dfcb5f18070957cfa6a1c1))
+* blend wind directions along the shorter arc between models ([#2544](https://github.com/open-meteo/open-meteo/issues/2544)) ([e334423](https://github.com/open-meteo/open-meteo/commit/e334423045ff9a03b12dd2eec493cf8f926a380b))
+* bump the github-actions group with 2 updates ([#2546](https://github.com/open-meteo/open-meteo/issues/2546)) ([393264a](https://github.com/open-meteo/open-meteo/commit/393264a1b7ac0a73565c0e0fdbef8a791a64c7ed))
+* clamp negative precipitation from ECMWF ensemble deaccumulation ([#2521](https://github.com/open-meteo/open-meteo/issues/2521)) ([20d877d](https://github.com/open-meteo/open-meteo/commit/20d877d5e406d2b0c0f874959eab2d248bcf70bd))
+* Fix ubuntu dpkg build and enable noble APT repo ([#2488](https://github.com/open-meteo/open-meteo/issues/2488)) ([3a46a03](https://github.com/open-meteo/open-meteo/commit/3a46a0361c4ff583866a9955832ee2f962e798ab))
+* MeteoFrance marine grids are shifted by half a cell ([#2495](https://github.com/open-meteo/open-meteo/issues/2495)) ([3480201](https://github.com/open-meteo/open-meteo/commit/34802017f29d282a4bba93c608fc58a838c37f15))
+* missing historical temperature daily min/max ([#2515](https://github.com/open-meteo/open-meteo/issues/2515)) ([20d2457](https://github.com/open-meteo/open-meteo/commit/20d2457bae30b5276425395fdb354e91ea113481))
+* preserve missing cloud cover when all humidity levels are missing ([#2514](https://github.com/open-meteo/open-meteo/issues/2514)) ([c701920](https://github.com/open-meteo/open-meteo/commit/c701920d7244063032413e84e0b9e4dee145126c))
+* Store CAMS PM10 as 32-bit integers to keep dust storm values ([#2507](https://github.com/open-meteo/open-meteo/issues/2507)) ([2ca3666](https://github.com/open-meteo/open-meteo/commit/2ca3666dcbbcacbcc88a60cb6cdaf1da2d42eb5d))
+* use 2 m temperature for snowfall when NCEP reports a negative CPOFP ([#2519](https://github.com/open-meteo/open-meteo/issues/2519)) ([cb8253f](https://github.com/open-meteo/open-meteo/commit/cb8253f6b00bbf22edcbca460421ab85a434cae3))
+* use hourly NBM precipitation over CONUS through hour 48 ([#2517](https://github.com/open-meteo/open-meteo/issues/2517)) ([4acc6e6](https://github.com/open-meteo/open-meteo/commit/4acc6e6dc5098f66ad164b5a600a50408c708eb9))
+* use the higher of hourly and 24h SO2 for US AQI ([#2493](https://github.com/open-meteo/open-meteo/issues/2493)) ([3306f36](https://github.com/open-meteo/open-meteo/commit/3306f36cb498fc51f3890ab4d28b8b058d621ea0))
+
+
+### Performance Improvements
+
+* Add automated CI benchmarks ([#2497](https://github.com/open-meteo/open-meteo/issues/2497)) ([9085ad3](https://github.com/open-meteo/open-meteo/commit/9085ad33bfb52a8f3eba154e1439a5f1d02e9cfc))
+* Decode GRIB messages directly to Float arrays without using double precision and skip bitmap ([#2545](https://github.com/open-meteo/open-meteo/issues/2545)) ([2f31216](https://github.com/open-meteo/open-meteo/commit/2f31216b66963a9620b63649fbefb292d772fede))
+* fixed-type tree but separate local and remote file systems ([#2503](https://github.com/open-meteo/open-meteo/issues/2503)) ([27adf10](https://github.com/open-meteo/open-meteo/commit/27adf1082f1816f77ae11ad6fb5ed00fc0604f2f))
+* solar interpolation and reader construction ([#2502](https://github.com/open-meteo/open-meteo/issues/2502)) ([6bf4270](https://github.com/open-meteo/open-meteo/commit/6bf4270f347982503b41a5aea45f268d9a14d0fb))
+* update benchmark tests timings ([#2498](https://github.com/open-meteo/open-meteo/issues/2498)) ([a974c73](https://github.com/open-meteo/open-meteo/commit/a974c73816a1b690d3e457b94a36f4bd2a6d8bb1))
+
 ## [1.10.1](https://github.com/open-meteo/open-meteo/compare/1.10.0...1.10.1) (2026-12-22)
 
 
