@@ -8,6 +8,7 @@ import OmFileIO
  Modifications / Calculations:
  - Deaccumulate precipitation and snow
  - Deaverage radiation
+ - Sum up shortwave radiation from ASWDIR_S + ASWDIFD_S
  - Relative humidity 2m from temperature and dew point
  - Sum up snowfall from SNOW_CON + SNOW_GSP
  - Correct weather code for temperature, precipitation and snowfall height
@@ -158,6 +159,15 @@ struct ItaliaMeteoArpaeDownload: AsyncCommand {
                 if v.variable.keepInMemory {
                     //print("keep in memory \(v), \(time.iso8601_YYYY_MM_dd_HH_mm), \(member)")
                     await inMemory.set(variable: v, timestamp: attributes.timestamp, member: member, data: array2d.array)
+                }
+
+                /// Calculate downward shortwave radiation. `ASOB_S` can not be used, because it is net radiation
+                if v.variable == .ASWDIFD_S {
+                    guard let direct = await inMemory.remove(.init(variable: .init(variable: .ASWDIR_S, level: v.level), timestamp: time, member: member)) else {
+                        fatalError("ASWDIR_S must be loaded before \(v.variable), level \(v.level), time \(time.iso8601_YYYY_MM_dd_HH_mm)")
+                    }
+                    let shortwave = zip(direct.data, array2d.array.data).map(+)
+                    try await writer.write(time: time, member: 0, variable: ItaliaMeteoArpaeSurfaceVariable.shortwave_radiation, data: shortwave)
                 }
 
                 /// Calculate 10m wind

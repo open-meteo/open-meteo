@@ -3,8 +3,8 @@ import Foundation
 enum ItaliaMeteoArpaeVariablesDownload: String, StringEnumHashable, CaseIterable {
     case T_2M
     case TD_2M
-    case ASOB_S
     case ASWDIR_S
+    case ASWDIFD_S
     case CAPE_ML
     case CIN_ML
     case CLCH
@@ -37,7 +37,7 @@ enum ItaliaMeteoArpaeVariablesDownload: String, StringEnumHashable, CaseIterable
 
     var levels: [String] {
         switch self {
-        case .ASOB_S, .ASWDIR_S, .H_SNOW, .LPI, .WW, .RAIN_CON, .RAIN_GSP, .SNOW_CON, .SNOW_GSP, .TOT_PREC, .TQV:
+        case .ASWDIR_S, .ASWDIFD_S, .H_SNOW, .LPI, .WW, .RAIN_CON, .RAIN_GSP, .SNOW_CON, .SNOW_GSP, .TOT_PREC, .TQV:
             return ["surface-0"]
         case .CAPE_ML, .CIN_ML:
             return ["atmML-0"]
@@ -68,7 +68,7 @@ enum ItaliaMeteoArpaeVariablesDownload: String, StringEnumHashable, CaseIterable
 
     var keepInMemory: Bool {
         switch self {
-        case .RAIN_GSP, .RAIN_CON, .SNOW_CON, .SNOWLMT, .T_2M, .U, .U_10M, .T:
+        case .ASWDIR_S, .RAIN_GSP, .RAIN_CON, .SNOW_CON, .SNOWLMT, .T_2M, .U, .U_10M, .T:
             return true
         default:
             return false
@@ -77,10 +77,10 @@ enum ItaliaMeteoArpaeVariablesDownload: String, StringEnumHashable, CaseIterable
 
     func getGenericVariable(attributes: GribAttributes) -> (any GenericVariable)? {
         switch self {
-        case .ASOB_S:
-            return ItaliaMeteoArpaeSurfaceVariable.shortwave_radiation
         case .ASWDIR_S:
             return ItaliaMeteoArpaeSurfaceVariable.direct_radiation
+        case .ASWDIFD_S:
+            return nil
         case .CAPE_ML:
             return ItaliaMeteoArpaeSurfaceVariable.cape
         case .CIN_ML:
