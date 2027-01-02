@@ -74,6 +74,62 @@ import Testing
         #expect(fields.contains { $0.gribIndexName == ":APCP:surface:47-53 hour acc fcst:prob >0.254:prob fcst 255/255" })
     }
 
+    @Test func hourlySnowFollowsPrecipitation() async throws {
+        // NBM 2026-12-31 01 UTC at 37.9 N, 107.2 W. The grid cell is above
+        // the snow line. Uniform interpolation reports rain for f062–065.
+        let time = Timestamp(2026, 12, 31, 1).add(hours: 65)
+        let storage = VariablePerMemberStorage<NbmSurfaceVariable>()
+        let inputs: [NbmSurfaceVariable: Float] = [
+            .snowfall: 6.2, .snowfall_water_equivalent: 14.1, .snowfall_height: 1968, .precipitation: 6.858
+        ]
+        for (variable, value) in inputs {
+            await storage.set(variable: variable, timestamp: time, member: 0, data: Array2D(data: [value], nx: 1, ny: 1))
+        }
+        let result = await storage.takeSnowfallWaterEquivalent(
+            snowfall: .snowfall, liquidRatio: .snowfall_water_equivalent, precipitation: .precipitation,
+            snowfallHeight: .snowfall_height, domainElevation: [3299], timestamp: time
+        )
+        let snow = try #require(result)
+        let amounts: [Float] = [0.254, 0.508, 1.27, 1.27, 1.524, 2.032]
+        var window = NbmSnowWindow(precipitation: amounts.map { [$0] }, previousSnow: [0])
+        let water = window.distribute(snow: snow.water, total: snow.precipitation, hours: 6)
+        #expect(water.map { $0[0] } == amounts)
+    }
+
+    @Test func mixedSnowAtHourlyTransition() {
+        // f048 already accounted for 2 mm of the 5 mm of snow water.
+        // Split the remaining 3 mm over 6 mm of precipitation at f049–053.
+        var window = NbmSnowWindow(precipitation: [[0], [2], [1], [3], [0]], previousSnow: [2])
+        let water = window.distribute(snow: [5], total: [8], hours: 5)
+        #expect(water == [[0], [1], [0.5], [1.5], [0]])
+    }
+
+    @Test func dryAndMissingSnowCells() {
+        var window = NbmSnowWindow(precipitation: Array(repeating: [0, 1, 2, 1], count: 6), previousSnow: [0, 0, 0, 0])
+        let water = window.distribute(snow: [0, 0, 6, .nan], total: [0, 6, 12, 6], hours: 6)
+        for hour in water {
+            #expect(hour.prefix(3).elementsEqual([0, 0, 1]))
+            #expect(hour[3].isNaN)
+        }
+    }
+
+    @Test func missingHourlyPrecipitationAtTransition() {
+        var window = NbmSnowWindow(precipitation: Array(repeating: [1, 1], count: 4), previousSnow: [2, 3])
+        let water = window.distribute(snow: [5, 2], total: [8, 5], hours: 5)
+        #expect(water == [[3, 0]])
+    }
+
+    @Test func missingSnowEndpointRetainsAccumulation() {
+        var window = NbmSnowWindow(precipitation: Array(repeating: [1], count: 6))
+        let water = window.distribute(snow: [6], total: [6], hours: 6)
+        #expect(water == [[6]])
+        var values = [Float](repeating: .nan, count: 13)
+        values[0] = 0
+        values[12] = water[0][0]
+        values.interpolateInplaceBackwards(nTime: values.count, isSummation: true)
+        #expect(values.dropFirst().elementsEqual(Array(repeating: Float(0.5), count: 12)))
+    }
+
     @Test func useHourlyAmountsUntilHour48() {
         let precipitation = NbmSurfaceVariable.precipitation
         #expect(precipitation.gribIndexName(for: .nbm_conus, timestep: 37, run: 0) == ":APCP:surface:36-37 hour acc fcst:")

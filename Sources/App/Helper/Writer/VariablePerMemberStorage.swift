@@ -266,23 +266,22 @@ extension VariablePerMemberStorage {
     }
     
     /// Calculate snow water equivalent from snow height and liquid ratio. Limit to precipitation amount. If domain elevation is higher than snowfall height, set snowfall amount to snow
-    nonisolated func calculateSnowfallWaterEquivalent(snowfall: V, liquidRatio: V, precipitation: V, snowfallHeight: V, domainElevation: [Float], outVariable: any GenericVariable, writer: OmSpatialTimestepWriter) async throws {
-        while let (snowfall, liquidRatio, precipitation, snowfallHeight, member) = await getFourRemoving(first: snowfall, second: liquidRatio, third: precipitation, fourth: snowfallHeight, timestamp: writer.time) {
-            let waterEquivalent = zip(zip(snowfall.data, zip(snowfallHeight.data, domainElevation)), zip(liquidRatio.data, precipitation.data)).map({
-                let liquidRatio = $1.0
-                let precipitation = $1.1
-                let snowfall = $0.0
-                let snowfallHeight = $0.1.0
-                let domainElevation = $0.1.1
-                if snowfallHeight + 200 < domainElevation {
-                    return precipitation
-                }
-                return liquidRatio <= 0 ? 0 : min(snowfall / liquidRatio * 10, precipitation)
-            })
-            try await writer.write(member: member, variable: outVariable, data: waterEquivalent)
-        }
+    func takeSnowfallWaterEquivalent(snowfall: V, liquidRatio: V, precipitation: V, snowfallHeight: V, domainElevation: [Float], timestamp: Timestamp) -> (water: [Float], precipitation: [Float], member: Int)? {
+        guard let (snowfall, liquidRatio, precipitation, snowfallHeight, member) = getFourRemoving(first: snowfall, second: liquidRatio, third: precipitation, fourth: snowfallHeight, timestamp: timestamp) else { return nil }
+        let waterEquivalent = zip(zip(snowfall.data, zip(snowfallHeight.data, domainElevation)), zip(liquidRatio.data, precipitation.data)).map({
+            let liquidRatio = $1.0
+            let precipitation = $1.1
+            let snowfall = $0.0
+            let snowfallHeight = $0.1.0
+            let domainElevation = $0.1.1
+            if snowfallHeight + 200 < domainElevation {
+                return precipitation
+            }
+            return liquidRatio <= 0 ? 0 : min(snowfall / liquidRatio * 10, precipitation)
+        })
+        return (waterEquivalent, precipitation.data, member)
     }
-    
+
     /// Calculate snow depth from snow depth water equivalent and snow density. Removes both after use.
     /// Expects water equivalent in mm
     /// Density in kg/m3
